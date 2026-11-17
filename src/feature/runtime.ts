@@ -480,8 +480,36 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                 reason: 'required checks are missing or pending',
             }
         }
-        // Merge directly: `--auto` fails where a repo disables auto-merge. `checks --required` omits
-        // required checks that have not reported yet, so a policy refusal is still pending (CI deadline bounds it).
+        // `checks --required` omits required checks that have not reported yet (e.g. an aggregator job),
+        // so compare against the base branch's classic required checks before merging.
+        const protection = z
+            .object({checks: z.array(z.object({context: z.string()}))})
+            .parse(
+                JSON.parse(
+                    await this.checked(
+                        'gh',
+                        [
+                            'api',
+                            `repos/${run.repo}/branches/${encodeURIComponent(run.base_branch)}/protection/required_status_checks`,
+                        ],
+                        run.worktree,
+                        true
+                    )
+                )
+            )
+        const reported = new Set(checks.map((check) => check.name))
+        const absent = protection.checks.map((check) => check.context).filter((name) => !reported.has(name))
+        if (absent.length > 0) {
+            return {
+                kind: 'pending',
+                number: pr.number,
+                url: pr.url,
+                head,
+                reason: `required checks not reported yet: ${absent.join(', ')}`,
+            }
+        }
+        // Merge directly: `--auto` fails where a repo disables auto-merge. A policy refusal here comes from
+        // rules this read cannot see (reviews, rulesets); it stays pending and the CI deadline bounds it.
         const merge = await this.command(
             'gh',
             ['pr', 'merge', String(pr.number), '--repo', run.repo, '--squash', '--match-head-commit', head],
@@ -493,7 +521,9 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                 number: pr.number,
                 url: pr.url,
                 head,
-                reason: 'base branch policy blocks the merge',
+                reason:
+                    'required checks passed, but the base branch policy still refuses the merge ' +
+                    '(typically a required review the authenticated gh user cannot bypass)',
             }
         }
         if (merge.code !== 0 || merge.truncated) {

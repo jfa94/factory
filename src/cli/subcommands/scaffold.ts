@@ -470,9 +470,14 @@ interface WorkflowFacts {
     readonly nodeRuntime: NodeRuntime
 }
 
+/** Lockfile-detect the package manager: a `pnpm-lock.yaml` means pnpm, anything else npm. */
+function detectPackageManager(targetRoot: string): 'pnpm' | 'npm' {
+    return existsSync(join(targetRoot, 'pnpm-lock.yaml')) ? 'pnpm' : 'npm'
+}
+
 /** Lockfile-detect the package manager + read the scripts/next facts from package.json. */
 async function readWorkflowFacts(targetRoot: string): Promise<WorkflowFacts> {
-    const pnpm = existsSync(join(targetRoot, 'pnpm-lock.yaml'))
+    const pnpm = detectPackageManager(targetRoot) === 'pnpm'
     const raw = await readFile(join(targetRoot, 'package.json'), 'utf8')
     let pkg: {
         scripts?: Record<string, string>
@@ -971,10 +976,10 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     await ensureGitignore(opts.targetRoot, lists)
 
     // 3b. E1 (F-perm): emit / idempotently merge TWO target-repo settings files
-    //     (Decision 17, corrected): the COMMITTED `.claude/settings.json` (factory
-    //     allow-list + baked TILDE-form data-dir rules + worktree.baseRef:"head";
-    //     NO statusLine — that belongs to E2's inline autonomous settings) and the GITIGNORED
-    //     `.claude/settings.local.json` (the absolute `additionalDirectories`
+    //     (Decision 17, amended): the COMMITTED `.claude/settings.json` (only
+    //     worktree.baseRef:"head"; NO allow rules, NO statusLine) and the GITIGNORED
+    //     `.claude/settings.local.json` (the package-manager-tailored allow-list,
+    //     the TILDE-form data-dir rules and the absolute `additionalDirectories`
     //     entry — Claude Code never expands `~/` there, so it must never be
     //     committed). Non-destructive: a user's existing keys in either file
     //     (incl. their own statusLine, their own extra additionalDirectories) are
@@ -984,6 +989,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     const settings = await ensureTargetSettings({
         targetRoot: opts.targetRoot,
         dataDirRules: opts.dataDirRules,
+        packageManager: detectPackageManager(opts.targetRoot),
     })
     // Surface the committed .claude/settings.json path in the file lists for
     // transparency (git add/commit visibility). settings.local.json is NOT

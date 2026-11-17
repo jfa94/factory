@@ -1026,7 +1026,8 @@ export class FeatureEngine {
             run.status = 'awaiting-merge'
             run.wait_since ??= this.runtime.now()
             if (Date.parse(this.runtime.now()) - Date.parse(run.wait_since) > this.runtime.ciWaitMinutes * 60_000) {
-                this.park(run, 'ci', 'CI/merge wait deadline reached; work preserved, resume to recheck')
+                const last = result.reason !== undefined && result.reason !== '' ? ` (last: ${result.reason})` : ''
+                this.park(run, 'ci', `CI/merge wait deadline reached${last}; work preserved, resume to recheck`)
                 return this.parked(run)
             }
             run.stop_reason = {kind: 'ci', message: result.reason ?? 'waiting for required CI and merge'}

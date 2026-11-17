@@ -6,12 +6,14 @@
  * `/factory:run` in the scaffolded repo runs the CLI + agents WITHOUT a
  * permission prompt per call. It writes (or non-destructively MERGES into) TWO
  * files, split by what is safe to commit:
- *   - `.claude/settings.json` (COMMITTED): unions {@link FACTORY_TARGET_BASE_ALLOWLIST}
- *     + the baked, TILDE-form data-dir allow globs (from {@link buildTargetDataDirRules})
- *     into `permissions.allow`, and forces `worktree.baseRef: "head"` (the
- *     staging-determinism invariant — CLAUDE.md "Worktree base invariant",
- *     Decision 12). Carries NO `additionalDirectories` — see below.
- *   - `.claude/settings.local.json` (GITIGNORED, per-machine): the factory-managed
+ *   - `.claude/settings.json` (COMMITTED): only forces `worktree.baseRef: "head"`
+ *     (the staging-determinism invariant, Decision 12) and strips dead path-form
+ *     `Write(...)` rules. It never gains allow rules: scaffold re-runs before every
+ *     run, and repos that keep allow rules out of git had to remove them each time.
+ *   - `.claude/settings.local.json` (GITIGNORED, per-machine): unions
+ *     {@link targetBaseAllowlist} (package-manager tailored) + the baked, TILDE-form
+ *     data-dir allow globs (from {@link buildTargetDataDirRules}) into
+ *     `permissions.allow`, and holds the factory-managed
  *     `permissions.additionalDirectories` entry, ALWAYS ABSOLUTE. Claude Code does
  *     not expand `~/` there (verified live: the tilde form left the
  *     working-directory-boundary prompt firing on task-worktree writes,
@@ -46,30 +48,26 @@ import {tildeShorten} from '../../shared/paths.js'
 const log = createLogger('cli:target-settings')
 
 /**
- * The data-dir-INDEPENDENT half of the permission allow-list an interactive
- * factory run needs in the TARGET repo. Each entry maps to a concrete pipeline
- * action:
+ * The data-dir- and package-manager-INDEPENDENT part of the permission allow-list
+ * an interactive factory run needs in the TARGET repo. Each entry maps to a
+ * concrete pipeline action:
  *
  *   - `Bash(factory:*)`        — the runner shells `factory next-task/next-action/…`.
  *   - `Bash(git:*)` / `Bash(gh:*)` — preflight `git rev-parse`, reviewer
  *                                 `git -C <wt> diff`, scaffold's `gh repo view`,
  *                                 plus producers' commit/branch plumbing.
- *   - `Bash(npm:*)` / `Bash(npx:*)` — test-writer/implementer run the project
- *                                 test runner + the GateRunner's npm/npx tools.
  *   - `Read`/`Write`/`Edit`/`Grep`/`Glob`/`Agent` — the agent tools every
  *                                 producer + reviewer (and the runner's
  *                                 Agent() spawns) use.
  *
- * The data-dir-SCOPED rules (`Read|Edit(<data-dir>/**)`) are NOT here —
- * they are baked per-install from the CLI-resolved data dir by
- * {@link buildTargetDataDirRules} (see below for why).
+ * The package-manager rule (producers run the project test runner) is added by
+ * {@link targetBaseAllowlist}. The data-dir-SCOPED rules (`Read|Edit(<data-dir>/**)`)
+ * are baked per-install by {@link buildTargetDataDirRules} (see below for why).
  */
 export const FACTORY_TARGET_BASE_ALLOWLIST: readonly string[] = [
     'Bash(factory:*)',
     'Bash(git:*)',
     'Bash(gh:*)',
-    'Bash(npm:*)',
-    'Bash(npx:*)',
     'Read',
     'Write',
     'Edit',
@@ -77,6 +75,12 @@ export const FACTORY_TARGET_BASE_ALLOWLIST: readonly string[] = [
     'Glob',
     'Agent',
 ]
+
+/** The base allow-list for the repo's lockfile-detected package manager. */
+export function targetBaseAllowlist(packageManager: 'pnpm' | 'npm'): readonly string[] {
+    const manager = packageManager === 'pnpm' ? ['Bash(pnpm:*)'] : ['Bash(npm:*)', 'Bash(npx:*)']
+    return [...FACTORY_TARGET_BASE_ALLOWLIST, ...manager]
+}
 
 /**
  * The verbs scoped to the data dir in the baked `Read|Edit(<dir>/**)` rules.
@@ -155,7 +159,7 @@ export interface EnsureFileResult extends MergeResult {
 
 /** Result of {@link ensureTargetSettings} (the on-disk wrapper). */
 export interface EnsureResult extends EnsureFileResult {
-    /** The sibling, GITIGNORED `.claude/settings.local.json` (additionalDirectories only). */
+    /** The sibling, GITIGNORED `.claude/settings.local.json` (allow rules + additionalDirectories). */
     readonly local: EnsureFileResult
 }
 
@@ -163,41 +167,35 @@ function isObject(v: unknown): v is Record<string, unknown> {
     return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/** String entries of `permissions.allow`, or `[]` when absent/malformed. */
+function allowEntries(permissions: Record<string, unknown>): string[] {
+    return Array.isArray(permissions.allow) ? permissions.allow.filter((e): e is string => typeof e === 'string') : []
+}
+
 /**
- * Union the factory permission rules into `existing` and force
- * `worktree.baseRef:"head"`, preserving every other key. Pure: clones the input
- * and never mutates it.
- *
- * `permissions.allow` UNIONS the target entries ({@link FACTORY_TARGET_BASE_ALLOWLIST}
- * + the baked data-dir rules from `dataDirRules`), order-preserving, deduped,
- * after stripping any dead path-form `Write(...)` rule an older scaffold baked
- * ({@link DEAD_WRITE_RULE} — bare `Write` is kept). Idempotent: re-merging an
- * already-baked settings reports `changed:false`.
+ * Force `worktree.baseRef:"head"` in `existing` (the COMMITTED `.claude/settings.json`)
+ * and strip any dead path-form `Write(...)` allow rule an older scaffold baked
+ * ({@link DEAD_WRITE_RULE} — bare `Write` is kept). Adds NO allow rule and removes
+ * nothing else, so a committed file that keeps allow rules out stays untouched.
+ * Pure: clones the input and never mutates it. Idempotent.
  *
  * Deliberately does NOT touch `permissions.additionalDirectories` — that entry is
  * always absolute (never tilde-expanded by Claude Code) and so must never land in
  * this COMMITTED file; see {@link mergeLocalSettings}.
  */
-export function mergeTargetSettings(existing: Record<string, unknown>, dataDirRules: TargetDataDirRules): MergeResult {
+export function mergeTargetSettings(existing: Record<string, unknown>): MergeResult {
     // Structured clone so the caller's object is never mutated (test isolation +
     // safe re-merge of an already-merged object).
     const settings: Record<string, unknown> = structuredClone(existing)
     let changed = false
 
-    // permissions.allow — union the base allow-list + the baked data-dir rules.
-    // User entries kept first.
-    const permissions = isObject(settings.permissions) ? settings.permissions : {}
-    const currentAllow = Array.isArray(permissions.allow)
-        ? permissions.allow.filter((e): e is string => typeof e === 'string')
-        : []
-    const keptAllow = currentAllow.filter((e) => !DEAD_WRITE_RULE.test(e))
-    const targetAllow = [...FACTORY_TARGET_BASE_ALLOWLIST, ...dataDirAllowRules(dataDirRules.allowGlobBase)]
-    const have = new Set(keptAllow)
-    const additions = targetAllow.filter((e) => !have.has(e))
-    if (additions.length > 0 || keptAllow.length !== currentAllow.length) {
-        permissions.allow = [...keptAllow, ...additions]
-        settings.permissions = permissions
-        changed = true
+    if (isObject(settings.permissions) && Array.isArray(settings.permissions.allow)) {
+        const currentAllow = allowEntries(settings.permissions)
+        const keptAllow = currentAllow.filter((e) => !DEAD_WRITE_RULE.test(e))
+        if (keptAllow.length !== currentAllow.length) {
+            settings.permissions.allow = keptAllow
+            changed = true
+        }
     }
 
     // worktree.baseRef: "head" — the staging-determinism invariant. Only mutate when
@@ -227,29 +225,50 @@ function staleLocalDirs(dataDirRules: TargetDataDirRules): Set<string> {
 }
 
 /**
- * Merge the factory `permissions.additionalDirectories` entry into `existing`
- * (the target repo's GITIGNORED `.claude/settings.local.json`). Prune-then-add:
- * strips any {@link staleLocalDirs} entry, then appends the current absolute
- * `dataDirRules.additionalDir`. User-added directories outside that stale set are
- * kept, in place. Pure: clones the input and never mutates it. Idempotent: a
- * second merge against its own output reports `changed:false`.
+ * Merge the factory permission rules into `existing` (the target repo's GITIGNORED
+ * `.claude/settings.local.json`):
+ *   - `permissions.allow` UNIONS {@link targetBaseAllowlist} for `packageManager`
+ *     + the baked data-dir rules: user entries first, additions appended, nothing
+ *     removed.
+ *   - `permissions.additionalDirectories` is prune-then-add: strips any
+ *     {@link staleLocalDirs} entry, then appends the current absolute
+ *     `dataDirRules.additionalDir`. User-added directories are kept, in place.
+ * Pure: clones the input and never mutates it. Idempotent: a second merge against
+ * its own output reports `changed:false`.
  */
-export function mergeLocalSettings(existing: Record<string, unknown>, dataDirRules: TargetDataDirRules): MergeResult {
+export function mergeLocalSettings(
+    existing: Record<string, unknown>,
+    dataDirRules: TargetDataDirRules,
+    packageManager: 'pnpm' | 'npm'
+): MergeResult {
     const settings: Record<string, unknown> = structuredClone(existing)
     const permissions = isObject(settings.permissions) ? settings.permissions : {}
+    let changed = false
+
+    const currentAllow = allowEntries(permissions)
+    const have = new Set(currentAllow)
+    const additions = [...targetBaseAllowlist(packageManager), ...dataDirAllowRules(dataDirRules.allowGlobBase)].filter(
+        (e) => !have.has(e)
+    )
+    if (additions.length > 0) {
+        permissions.allow = [...currentAllow, ...additions]
+        changed = true
+    }
+
     const currentDirs = Array.isArray(permissions.additionalDirectories)
         ? permissions.additionalDirectories.filter((e): e is string => typeof e === 'string')
         : []
-
     const stale = staleLocalDirs(dataDirRules)
     const nextDirs = [...currentDirs.filter((e) => !stale.has(e)), dataDirRules.additionalDir]
-
-    const changed = JSON.stringify(nextDirs) !== JSON.stringify(currentDirs)
-    if (changed) {
+    if (JSON.stringify(nextDirs) !== JSON.stringify(currentDirs)) {
         permissions.additionalDirectories = nextDirs
-        settings.permissions = permissions
+        changed = true
     }
 
+    // Attach a possibly fresh permissions object only when either part changed.
+    if (changed) {
+        settings.permissions = permissions
+    }
     return {settings, changed}
 }
 
@@ -283,22 +302,26 @@ async function readExistingSettings(path: string): Promise<Record<string, unknow
  * `.claude/` as needed. Idempotent: a second call reports `changed:false` on both
  * and rewrites nothing.
  *
- * The split (Decision 17, corrected): `.claude/settings.json` is COMMITTED (allow-list
- * + tilde-form data-dir globs + `worktree.baseRef`, via {@link mergeTargetSettings});
- * `.claude/settings.local.json` is GITIGNORED and per-machine (the absolute
- * `additionalDirectories` entry, via {@link mergeLocalSettings}) — Claude Code
- * doesn't expand `~/` there, so that entry always leaks `$HOME`/username and must
- * never be committed.
+ * The split (Decision 17, corrected and amended 2026-11-13): `.claude/settings.json`
+ * is COMMITTED (`worktree.baseRef` only, via {@link mergeTargetSettings});
+ * `.claude/settings.local.json` is GITIGNORED and per-machine (the allow-list, the
+ * tilde-form data-dir globs and the absolute `additionalDirectories` entry, via
+ * {@link mergeLocalSettings}) — Claude Code doesn't expand `~/` in
+ * `additionalDirectories`, so that entry leaks `$HOME`/username and must never be
+ * committed.
  *
  * @param opts.targetRoot   The target repo working tree.
  * @param opts.dataDirRules The baked, CLI-resolved data-dir permission rules
  *   (from {@link buildTargetDataDirRules}). REQUIRED — there is no placeholder
  *   fallback by design, so a misresolved dir fails loud instead of silently
  *   re-emitting the broken `${CLAUDE_PLUGIN_DATA}` rule.
+ * @param opts.packageManager Lockfile-detected package manager; picks the
+ *   `Bash(pnpm:*)` vs `Bash(npm:*)`/`Bash(npx:*)` allow rules.
  */
 export async function ensureTargetSettings(opts: {
     readonly targetRoot: string
     readonly dataDirRules: TargetDataDirRules
+    readonly packageManager: 'pnpm' | 'npm'
 }): Promise<EnsureResult> {
     const dir = join(opts.targetRoot, '.claude')
     const path = join(dir, 'settings.json')
@@ -307,8 +330,12 @@ export async function ensureTargetSettings(opts: {
     const localCreated = !existsSync(localPath)
 
     const [existing, existingLocal] = await Promise.all([readExistingSettings(path), readExistingSettings(localPath)])
-    const {settings, changed} = mergeTargetSettings(existing, opts.dataDirRules)
-    const {settings: localSettings, changed: localChanged} = mergeLocalSettings(existingLocal, opts.dataDirRules)
+    const {settings, changed} = mergeTargetSettings(existing)
+    const {settings: localSettings, changed: localChanged} = mergeLocalSettings(
+        existingLocal,
+        opts.dataDirRules,
+        opts.packageManager
+    )
 
     // Write when creating OR when the merge altered something. A no-op merge of an
     // existing file leaves the file byte-for-byte untouched (idempotent on disk).

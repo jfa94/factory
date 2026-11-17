@@ -151,7 +151,7 @@ describe('renderQualityGate — npm stack', () => {
     it('renders the GateRunner built-ins (local/CI parity)', () => {
         const out = renderQualityGate(template, NPM_OPTS)
         expect(out).toContain('- run: npx tsc --noEmit')
-        expect(out).toContain('- run: npx eslint .')
+        expect(out).toContain('- run: npx eslint . --max-warnings 0')
         expect(out).toContain('- run: npx vitest run')
         expect(out).toContain('- run: npm run build')
     })
@@ -172,7 +172,7 @@ describe('renderQualityGate — npm stack', () => {
         // Every CI-rendered gate emits its command (mutation via its own region → the job name).
         const rendered: Record<Exclude<GateId, never>, string> = {
             type: '- run: npx tsc --noEmit',
-            lint: '- run: npx eslint .',
+            lint: '- run: npx eslint . --max-warnings 0',
             test: '- run: npx vitest run',
             build: '- run: npm run build',
             mutation: 'Mutation Testing',
@@ -205,7 +205,7 @@ describe('renderQualityGate — npm stack', () => {
             scripts: {typecheck: 't', lint: 'l', test: 'vitest run', build: 'b'},
         })
         expect(out).toContain('- run: npx tsc --noEmit')
-        expect(out).toContain('- run: npx eslint .')
+        expect(out).toContain('- run: npx eslint . --max-warnings 0')
         expect(out).toContain('- run: npx vitest run')
         expect(out).not.toContain('- run: npm run typecheck')
         expect(out).not.toContain('- run: npm test')
@@ -384,6 +384,20 @@ describe('renderQualityGate — structure invariants', () => {
         expect(out).not.toContain('# factory:gate-env')
     })
 
+    it.each([
+        ['pnpm', PNPM_OPTS, 'pnpm audit --prod --audit-level=high'],
+        ['npm', NPM_OPTS, 'npm audit --omit=dev --audit-level=high'],
+    ] as const)('renders a blocking %s audit of production dependencies at high severity', (_pm, opts, command) => {
+        const lines = renderQualityGate(template, opts).split('\n')
+        const run = lines.findIndex((line) => line.trim() === `run: ${command}`)
+        expect(run).toBeGreaterThan(-1)
+        expect(lines[run - 1]).toContain('production dependencies, high severity')
+        expect(lines[run + 1] ?? '').not.toContain('continue-on-error')
+        const out = lines.join('\n')
+        expect(out).not.toContain('non-blocking')
+        expect(out).not.toContain('410')
+    })
+
     it('is deterministic: same inputs render byte-identical output', () => {
         expect(renderQualityGate(template, PNPM_OPTS)).toBe(renderQualityGate(template, PNPM_OPTS))
     })
@@ -396,13 +410,12 @@ describe('renderQualityGate — pnpm stack', () => {
         expect(out).toContain('cache: pnpm')
         expect(out).toContain('- run: pnpm install --frozen-lockfile')
         expect(out).toContain('- run: pnpm exec tsc --noEmit')
-        expect(out).toContain('- run: pnpm exec eslint .')
+        expect(out).toContain('- run: pnpm exec eslint . --max-warnings 0')
         expect(out).toContain('- run: pnpm exec vitest run')
         expect(out).toContain('- run: pnpm run build')
         expect(out).toContain('run: pnpm next typegen')
         expect(out).toContain('- run: pnpm deps:validate')
         expect(out).toContain('pnpm exec stryker run \\')
-        expect(out).toContain('pnpm audit --audit-level=high')
         expect(out.match(/node-version-file: '\.nvmrc'/g)).toHaveLength(2)
         expect(out).not.toContain('node-version: 20')
     })

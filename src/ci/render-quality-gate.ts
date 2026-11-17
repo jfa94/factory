@@ -45,7 +45,7 @@ export const LOCAL_ONLY_GATES: readonly GateId[] = ['tdd', 'coverage', 'sast'] a
 function ciBuiltins(run: string, pm: 'pnpm' | 'npm'): Partial<Record<GateId, string>> {
     return {
         type: `${run} tsc --noEmit`,
-        lint: `${run} eslint .`,
+        lint: `${run} eslint . --max-warnings 0`,
         test: `${run} vitest run`,
         build: `${pm} run build`,
     }
@@ -222,19 +222,10 @@ function gatesBlock(opts: RenderQualityGateOpts): readonly string[] {
     if (opts.scripts['deps:validate'] !== undefined) {
         lines.push(`- run: ${pm === 'pnpm' ? 'pnpm deps:validate' : 'npm run deps:validate'}`)
     }
-    if (pm === 'pnpm') {
-        lines.push(
-            '- name: pnpm audit (non-blocking; pnpm legacy endpoint 410, Snyk covers vulns)',
-            '  run: pnpm audit --audit-level=high',
-            '  continue-on-error: true'
-        )
-    } else {
-        lines.push(
-            '- name: npm audit (non-blocking)',
-            '  run: npm audit --audit-level=high',
-            '  continue-on-error: true'
-        )
-    }
+    lines.push(
+        `- name: ${pm} audit (production dependencies, high severity)`,
+        pm === 'pnpm' ? '  run: pnpm audit --prod --audit-level=high' : '  run: npm audit --omit=dev --audit-level=high'
+    )
     return lines
 }
 

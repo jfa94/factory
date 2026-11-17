@@ -118,8 +118,11 @@ Vague name, tests mock not code
 
 **MANDATORY. Never skip.**
 
+Run the test through the repository's package manager:
+
 ```bash
-npm test path/to/test.test.ts
+pnpm test path/to/test.test.ts   # pnpm repo
+npm test path/to/test.test.ts    # otherwise
 ```
 
 Confirm:
@@ -174,8 +177,11 @@ Don't add features, refactor other code, or "improve" beyond the test.
 
 **MANDATORY.**
 
+Run the test through the repository's package manager:
+
 ```bash
-npm test path/to/test.test.ts
+pnpm test path/to/test.test.ts   # pnpm repo
+npm test path/to/test.test.ts    # otherwise
 ```
 
 Confirm:

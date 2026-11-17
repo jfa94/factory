@@ -146,7 +146,14 @@ pins that split explicitly so local-green can never silently diverge from CI-gre
     - `coverage` compares a head and a base measurement taken in local worktrees —
       no CI analogue.
     - `sast` is deliberately local for now (a plain command gate, so a future CI step
-      is possible — a classification choice, not a hard constraint).
+      is possible — a classification choice, not a hard constraint). The CI
+      `Security Scan` job (Semgrep + TruffleHog) is fixed template content and does
+      not read the contract's `sast` entry.
+
+The built-in lint command is `eslint . --max-warnings 0` in both the local gate and
+CI, so a warning fails it; a contract `command` override replaces it in both. The
+Quality job also runs a blocking audit of production dependencies at high severity
+(`pnpm audit --prod --audit-level=high` or `npm audit --omit=dev --audit-level=high`).
 
 A cross-check test asserts `[...CI_RENDERED_GATES, ...LOCAL_ONLY_GATES]` equals the
 canonical `GATE_IDS`. A **9th** gate id therefore fails the partition test until it is
@@ -220,7 +227,7 @@ preflight refuses to start when protection does not satisfy it. See
 | `mutation` | Mutation score (derived in-engine from the stock json report's per-file mutants) meets `quality.mutationScoreTarget`. Scope = mutable `.ts` under the contracted `gates.mutation.roots` (default `["src"]`).                                   | Score below target, or no score is derivable from a present report (non-empty scope).                                                                                           |
 | `sast`     | `quality.securityCommand` (allowlisted runners only) exits 0. Skipped when unset.                                                                                                                                                              | Findings present (unless `quality.securityAllowFailures`).                                                                                                                      |
 | `type`     | The project type-check passes.                                                                                                                                                                                                                 | Type errors.                                                                                                                                                                    |
-| `lint`     | The linter passes.                                                                                                                                                                                                                             | Lint errors.                                                                                                                                                                    |
+| `lint`     | The linter passes with zero warnings.                                                                                                                                                                                                          | Lint errors.                                                                                                                                                                    |
 | `build`    | The project builds.                                                                                                                                                                                                                            | Build fails.                                                                                                                                                                    |
 
 ## The coverage gate in detail

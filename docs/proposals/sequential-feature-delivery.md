@@ -143,6 +143,10 @@ leaves `deliver`, for example on a CI-failure repair.
 240, then 480 seconds). `2.0.0-rc.11` (`2d927b83`): after an observed merge the
 engine closes the PRD issue, since `develop` merges never auto-closed it; a failed
 close is audited, not parked.
+`2.0.0-rc.15`: delivery compares the PR's reported checks with the base branch's
+classic required checks and waits while one has not reported, instead of trusting
+`gh pr checks --required` alone (Decision 78); a CI deadline park names the last
+wait reason.
 Canary #9 (issue #17, 2026-10-08, `2.0.0-rc.11`) passed: PR #18 merged into
 `develop` and was observed, with zero manual recovers, zero `environment` parks,
 zero rejected results, two runner compactions, snapshots cleaned and no live fixes.

@@ -319,12 +319,12 @@ describe('Default command tools: local-bin resolution + test-gate coverage', () 
         expect(result.stderr).toContain('vitest')
     })
 
-    it('DefaultEslintTool execs the resolved local eslint over `.`', async () => {
+    it('DefaultEslintTool execs the resolved local eslint over `.` with zero warnings allowed', async () => {
         execMock.mockResolvedValue(res(''))
         await new DefaultEslintTool(found('/wt/node_modules/.bin/eslint')).lint({cwd: '/wt'})
         const [cmd, args] = lastCall()
         expect(cmd).toBe('/wt/node_modules/.bin/eslint')
-        expect(args).toEqual(['.'])
+        expect(args).toEqual(['.', '--max-warnings', '0'])
     })
 
     it('DefaultStrykerTool execs the resolved local stryker with the mutate CSV', async () => {

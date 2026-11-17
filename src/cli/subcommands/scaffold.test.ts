@@ -202,36 +202,35 @@ describe('runScaffold', () => {
         expect(gate).not.toContain('auto-merge')
         expect(gate).toContain('name: Mutation Testing')
 
-        // E1: a target-repo .claude/settings.json is emitted with the factory
-        // allow-list + the BAKED data-dir rules + worktree.baseRef:"head", and NO
-        // statusLine — and crucially NO literal ${CLAUDE_PLUGIN_DATA} placeholder,
-        // and NO additionalDirectories (Decision 17, corrected: that entry is
-        // always absolute and lives ONLY in the gitignored settings.local.json,
-        // never in this committed file).
+        // E1: the COMMITTED .claude/settings.json carries only worktree.baseRef:"head" —
+        // no allow rules, no statusLine, no literal ${CLAUDE_PLUGIN_DATA}, and NO
+        // additionalDirectories (Decision 17, corrected + 2026-11-13 amendment: allow
+        // rules and the absolute data-dir entry live ONLY in the gitignored
+        // settings.local.json).
         expect(report.settings.created).toBe(true)
         const settingsRaw = await readFile(join(root, '.claude', 'settings.json'), 'utf8')
         expect(settingsRaw).not.toContain('${CLAUDE_PLUGIN_DATA}') // the bug we fixed
         const settings = JSON.parse(settingsRaw) as Record<string, unknown>
-        expect((settings.worktree as {baseRef: string}).baseRef).toBe('head')
-        const allow = (settings.permissions as {allow: string[]}).allow
-        expect(allow).toContain('Bash(factory:*)')
-        expect(allow).toContain(`Read(${DATA_DIR_RULES.allowGlobBase}/**)`) // baked, resolved dir
-        expect(settings.permissions).not.toHaveProperty('additionalDirectories')
-        expect(settings).not.toHaveProperty('statusLine')
+        expect(settings).toEqual({worktree: {baseRef: 'head'}})
         expect(report.files_created).toContain('.claude/settings.json')
         // settings.local.json is gitignored — never listed as a committable file.
         expect(report.files_created).not.toContain('.claude/settings.local.json')
 
-        // The sibling GITIGNORED .claude/settings.local.json carries the ABSOLUTE
-        // additionalDirectories entry instead.
+        // The sibling GITIGNORED .claude/settings.local.json carries the allow rules
+        // (npm here: no pnpm lockfile) and the ABSOLUTE additionalDirectories entry.
         expect(report.settings.local.created).toBe(true)
         const localRaw = await readFile(join(root, '.claude', 'settings.local.json'), 'utf8')
         const local = JSON.parse(localRaw) as Record<string, unknown>
         const dirs = (local.permissions as {additionalDirectories: string[]}).additionalDirectories
         expect(dirs).toContain(DATA_DIR_RULES.additionalDir)
+        const localAllow = (local.permissions as {allow: string[]}).allow
+        expect(localAllow).toContain('Bash(factory:*)')
+        expect(localAllow).toContain('Bash(npx:*)')
+        expect(localAllow).toContain(`Read(${DATA_DIR_RULES.allowGlobBase}/**)`) // baked, resolved dir
     })
 
-    it('E1: merges non-destructively into an existing target .claude/settings.json', async () => {
+    it('E1: leaves an existing committed allow-list alone and tailors local rules to pnpm', async () => {
+        await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n", 'utf8')
         await mkdir(join(root, '.claude'), {recursive: true})
         await writeFile(
             join(root, '.claude', 'settings.json'),
@@ -256,10 +255,13 @@ describe('runScaffold', () => {
             unknown
         >
         expect(settings.statusLine).toEqual({command: 'mine'}) // user's own kept
-        const allow = (settings.permissions as {allow: string[]}).allow
-        expect(allow).toContain('Bash(make:*)')
-        expect(allow).toContain('Bash(factory:*)')
+        expect((settings.permissions as {allow: string[]}).allow).toEqual(['Bash(make:*)']) // nothing added
         expect(report.files_present).toContain('.claude/settings.json')
+        const local = JSON.parse(await readFile(join(root, '.claude', 'settings.local.json'), 'utf8')) as {
+            permissions: {allow: string[]}
+        }
+        expect(local.permissions.allow).toContain('Bash(pnpm:*)')
+        expect(local.permissions.allow).not.toContain('Bash(npx:*)')
     })
 
     it('copies the Node gate configs ONLY when package.json exists', async () => {

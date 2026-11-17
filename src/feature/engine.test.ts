@@ -281,10 +281,42 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         f.runtime.now = () => new Date(clock).toISOString()
         expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
         clock += (f.runtime.ciWaitMinutes + 1) * 60_000
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+            kind: 'park',
+            reason: 'CI/merge wait deadline reached; work preserved, resume to recheck',
+        })
         expect((await f.store.read('run')).attempts).toEqual({})
         await f.engine.resume('run')
         expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+    })
+
+    it('names the last wait reason when the CI deadline parks the run', async () => {
+        const f = await fixture('live')
+        await f.engine.advance('run', 'driver')
+        const run = await f.store.read('run')
+        delete run.in_flight
+        run.stage = 'deliver'
+        await writeFile(join(run.worktree, 'value.js'), 'export const value = 1\n')
+        await git(run.worktree, 'add', 'value.js')
+        await git(run.worktree, 'commit', '-m', '[first] CI fixture')
+        run.verified_feature = {head_sha: await f.runtime.head(run.worktree), spec_digest: run.spec_digest}
+        await f.store.write(run)
+        const reason = 'required checks passed, but the base branch policy still refuses the merge'
+        f.runtime.deliver = async (current) => ({
+            kind: 'pending',
+            number: 1,
+            url: 'https://example.invalid/pr/1',
+            head: await f.runtime.head(current.worktree),
+            reason,
+        })
+        let clock = Date.parse('2026-09-05T00:00:00Z')
+        f.runtime.now = () => new Date(clock).toISOString()
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        clock += (f.runtime.ciWaitMinutes + 1) * 60_000
+        const parked = await f.engine.advance('run', 'driver')
+        expect(parked).toMatchObject({kind: 'park'})
+        expect((parked as {reason: string}).reason).toContain(reason)
+        expect((parked as {reason: string}).reason).toContain('resume to recheck')
     })
 
     it('recovers a lost PR-create response without creating another PR or changing protection', async () => {
@@ -310,6 +342,13 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                     return exec(name, args, {cwd})
                 }
                 calls.push([...args])
+                if (
+                    args.length === 2 &&
+                    args[0] === 'api' &&
+                    args[1] === 'repos/example/app/branches/develop/protection/required_status_checks'
+                ) {
+                    return reply({strict: true, contexts: ['Quality'], checks: [{context: 'Quality', app_id: null}]})
+                }
                 if (args[0] !== 'pr') {
                     throw new Error('unexpected protection/API mutation')
                 }

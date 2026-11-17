@@ -31,7 +31,11 @@ available at each execution boundary; waiting does not spend a repair pass.
 `--no-ship` ends with the feature PR ready for review. Live execution completes only
 after observing the reviewed HEAD merged. Starting a live run is the confirmation to
 push, open the PR and merge into `develop`; the runner does not ask again. A run
-based on `main` is never merged and ends ready for review. No-change completion requires independent
+based on `main` is never merged and ends ready for review. Factory never forces a merge: it
+waits until every required check of the base branch has reported and passed, then sends a
+plain squash merge (never `--admin`). If the base branch requires a review, the gh user must
+be allowed to merge without one (the pull-request bypass list); otherwise the run waits and
+parks at the CI deadline with the reason. No-change completion requires independent
 acceptance evidence and creates no empty PR. `--e2e` adds test authoring and an
 executed Playwright suite before final acceptance. Ship and quota policy persist.
 

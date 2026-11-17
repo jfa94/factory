@@ -383,7 +383,7 @@ export class DefaultTscTool implements TscTool {
     }
 }
 
-/** Default EslintTool: local `eslint .`. */
+/** Default EslintTool: local `eslint . --max-warnings 0` (same built-in as the CI render). */
 export class DefaultEslintTool implements EslintTool {
     constructor(
         private readonly resolve: LocalBinResolver = defaultLocalBinResolver,
@@ -391,7 +391,7 @@ export class DefaultEslintTool implements EslintTool {
     ) {}
 
     async lint(opts: ToolRunOpts): Promise<ProcResult> {
-        return toProc(await runTool(this.resolve, 'eslint', ['.'], opts, this.env))
+        return toProc(await runTool(this.resolve, 'eslint', ['.', '--max-warnings', '0'], opts, this.env))
     }
 }
 

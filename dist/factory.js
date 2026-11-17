@@ -7236,7 +7236,7 @@ var CI_RENDERED_GATES = ["type", "lint", "test", "build", "mutation"];
 function ciBuiltins(run5, pm) {
   return {
     type: `${run5} tsc --noEmit`,
-    lint: `${run5} eslint .`,
+    lint: `${run5} eslint . --max-warnings 0`,
     test: `${run5} vitest run`,
     build: `${pm} run build`
   };
@@ -7358,19 +7358,10 @@ function gatesBlock(opts) {
   if (opts.scripts["deps:validate"] !== void 0) {
     lines.push(`- run: ${pm === "pnpm" ? "pnpm deps:validate" : "npm run deps:validate"}`);
   }
-  if (pm === "pnpm") {
-    lines.push(
-      "- name: pnpm audit (non-blocking; pnpm legacy endpoint 410, Snyk covers vulns)",
-      "  run: pnpm audit --audit-level=high",
-      "  continue-on-error: true"
-    );
-  } else {
-    lines.push(
-      "- name: npm audit (non-blocking)",
-      "  run: npm audit --audit-level=high",
-      "  continue-on-error: true"
-    );
-  }
+  lines.push(
+    `- name: ${pm} audit (production dependencies, high severity)`,
+    pm === "pnpm" ? "  run: pnpm audit --prod --audit-level=high" : "  run: npm audit --omit=dev --audit-level=high"
+  );
   return lines;
 }
 function mutationSetupBlock(opts) {
@@ -8480,8 +8471,6 @@ var FACTORY_TARGET_BASE_ALLOWLIST = [
   "Bash(factory:*)",
   "Bash(git:*)",
   "Bash(gh:*)",
-  "Bash(npm:*)",
-  "Bash(npx:*)",
   "Read",
   "Write",
   "Edit",
@@ -8489,6 +8478,10 @@ var FACTORY_TARGET_BASE_ALLOWLIST = [
   "Glob",
   "Agent"
 ];
+function targetBaseAllowlist(packageManager) {
+  const manager = packageManager === "pnpm" ? ["Bash(pnpm:*)"] : ["Bash(npm:*)", "Bash(npx:*)"];
+  return [...FACTORY_TARGET_BASE_ALLOWLIST, ...manager];
+}
 var DATA_DIR_VERBS = ["Read", "Edit"];
 var DEAD_WRITE_RULE = /^Write\(.+\)$/;
 function buildTargetDataDirRules(opts) {
@@ -8503,19 +8496,19 @@ function dataDirAllowRules(allowGlobBase) {
 function isObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
-function mergeTargetSettings(existing, dataDirRules) {
+function allowEntries(permissions) {
+  return Array.isArray(permissions.allow) ? permissions.allow.filter((e) => typeof e === "string") : [];
+}
+function mergeTargetSettings(existing) {
   const settings = structuredClone(existing);
   let changed = false;
-  const permissions = isObject(settings.permissions) ? settings.permissions : {};
-  const currentAllow = Array.isArray(permissions.allow) ? permissions.allow.filter((e) => typeof e === "string") : [];
-  const keptAllow = currentAllow.filter((e) => !DEAD_WRITE_RULE.test(e));
-  const targetAllow = [...FACTORY_TARGET_BASE_ALLOWLIST, ...dataDirAllowRules(dataDirRules.allowGlobBase)];
-  const have = new Set(keptAllow);
-  const additions = targetAllow.filter((e) => !have.has(e));
-  if (additions.length > 0 || keptAllow.length !== currentAllow.length) {
-    permissions.allow = [...keptAllow, ...additions];
-    settings.permissions = permissions;
-    changed = true;
+  if (isObject(settings.permissions) && Array.isArray(settings.permissions.allow)) {
+    const currentAllow = allowEntries(settings.permissions);
+    const keptAllow = currentAllow.filter((e) => !DEAD_WRITE_RULE.test(e));
+    if (keptAllow.length !== currentAllow.length) {
+      settings.permissions.allow = keptAllow;
+      changed = true;
+    }
   }
   const worktree = isObject(settings.worktree) ? settings.worktree : {};
   if (worktree.baseRef !== "head") {
@@ -8528,15 +8521,27 @@ function mergeTargetSettings(existing, dataDirRules) {
 function staleLocalDirs(dataDirRules) {
   return /* @__PURE__ */ new Set(["${CLAUDE_PLUGIN_DATA}", dataDirRules.allowGlobBase, dataDirRules.additionalDir]);
 }
-function mergeLocalSettings(existing, dataDirRules) {
+function mergeLocalSettings(existing, dataDirRules, packageManager) {
   const settings = structuredClone(existing);
   const permissions = isObject(settings.permissions) ? settings.permissions : {};
+  let changed = false;
+  const currentAllow = allowEntries(permissions);
+  const have = new Set(currentAllow);
+  const additions = [...targetBaseAllowlist(packageManager), ...dataDirAllowRules(dataDirRules.allowGlobBase)].filter(
+    (e) => !have.has(e)
+  );
+  if (additions.length > 0) {
+    permissions.allow = [...currentAllow, ...additions];
+    changed = true;
+  }
   const currentDirs = Array.isArray(permissions.additionalDirectories) ? permissions.additionalDirectories.filter((e) => typeof e === "string") : [];
   const stale = staleLocalDirs(dataDirRules);
   const nextDirs = [...currentDirs.filter((e) => !stale.has(e)), dataDirRules.additionalDir];
-  const changed = JSON.stringify(nextDirs) !== JSON.stringify(currentDirs);
-  if (changed) {
+  if (JSON.stringify(nextDirs) !== JSON.stringify(currentDirs)) {
     permissions.additionalDirectories = nextDirs;
+    changed = true;
+  }
+  if (changed) {
     settings.permissions = permissions;
   }
   return { settings, changed };
@@ -8562,8 +8567,12 @@ async function ensureTargetSettings(opts) {
   const created = !existsSync4(path3);
   const localCreated = !existsSync4(localPath);
   const [existing, existingLocal] = await Promise.all([readExistingSettings(path3), readExistingSettings(localPath)]);
-  const { settings, changed } = mergeTargetSettings(existing, opts.dataDirRules);
-  const { settings: localSettings, changed: localChanged } = mergeLocalSettings(existingLocal, opts.dataDirRules);
+  const { settings, changed } = mergeTargetSettings(existing);
+  const { settings: localSettings, changed: localChanged } = mergeLocalSettings(
+    existingLocal,
+    opts.dataDirRules,
+    opts.packageManager
+  );
   if (created || changed || localCreated || localChanged) {
     await mkdir5(dir, { recursive: true });
   }
@@ -9188,8 +9197,11 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
   await writeFile3(dest, rendered, "utf8");
   lists.updated.push(entry.rel);
 }
+function detectPackageManager(targetRoot) {
+  return existsSync7(join8(targetRoot, "pnpm-lock.yaml")) ? "pnpm" : "npm";
+}
 async function readWorkflowFacts(targetRoot) {
-  const pnpm = existsSync7(join8(targetRoot, "pnpm-lock.yaml"));
+  const pnpm = detectPackageManager(targetRoot) === "pnpm";
   const raw = await readFile7(join8(targetRoot, "package.json"), "utf8");
   let pkg;
   try {
@@ -9504,7 +9516,8 @@ async function runScaffold(opts) {
   await ensureGitignore(opts.targetRoot, lists);
   const settings = await ensureTargetSettings({
     targetRoot: opts.targetRoot,
-    dataDirRules: opts.dataDirRules
+    dataDirRules: opts.dataDirRules,
+    packageManager: detectPackageManager(opts.targetRoot)
   });
   const settingsRel = relative(opts.targetRoot, settings.path);
   if (settings.created) {
@@ -11914,7 +11927,8 @@ var FeatureEngine = class {
       run5.status = "awaiting-merge";
       run5.wait_since ??= this.runtime.now();
       if (Date.parse(this.runtime.now()) - Date.parse(run5.wait_since) > this.runtime.ciWaitMinutes * 6e4) {
-        this.park(run5, "ci", "CI/merge wait deadline reached; work preserved, resume to recheck");
+        const last = result.reason !== void 0 && result.reason !== "" ? ` (last: ${result.reason})` : "";
+        this.park(run5, "ci", `CI/merge wait deadline reached${last}; work preserved, resume to recheck`);
         return this.parked(run5);
       }
       run5.stop_reason = { kind: "ci", message: result.reason ?? "waiting for required CI and merge" };
@@ -12484,7 +12498,7 @@ var DefaultEslintTool = class {
     this.env = env;
   }
   async lint(opts) {
-    return toProc(await runTool(this.resolve, "eslint", ["."], opts, this.env));
+    return toProc(await runTool(this.resolve, "eslint", [".", "--max-warnings", "0"], opts, this.env));
   }
 };
 var DefaultBuildTool = class {
@@ -13332,6 +13346,30 @@ Spec ${run5.spec_digest}.`
         reason: "required checks are missing or pending"
       };
     }
+    const protection = external_exports.object({ checks: external_exports.array(external_exports.object({ context: external_exports.string() })) }).parse(
+      JSON.parse(
+        await this.checked(
+          "gh",
+          [
+            "api",
+            `repos/${run5.repo}/branches/${encodeURIComponent(run5.base_branch)}/protection/required_status_checks`
+          ],
+          run5.worktree,
+          true
+        )
+      )
+    );
+    const reported = new Set(checks.map((check) => check.name));
+    const absent = protection.checks.map((check) => check.context).filter((name) => !reported.has(name));
+    if (absent.length > 0) {
+      return {
+        kind: "pending",
+        number: pr.number,
+        url: pr.url,
+        head,
+        reason: `required checks not reported yet: ${absent.join(", ")}`
+      };
+    }
     const merge = await this.command(
       "gh",
       ["pr", "merge", String(pr.number), "--repo", run5.repo, "--squash", "--match-head-commit", head],
@@ -13343,7 +13381,7 @@ Spec ${run5.spec_digest}.`
         number: pr.number,
         url: pr.url,
         head,
-        reason: "base branch policy blocks the merge"
+        reason: "required checks passed, but the base branch policy still refuses the merge (typically a required review the authenticated gh user cannot bypass)"
       };
     }
     if (merge.code !== 0 || merge.truncated) {

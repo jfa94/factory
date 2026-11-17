@@ -588,6 +588,8 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 
 **Amendment (2026-08-17, v1.47.0).** The coarse `Bash(*)` allow now travels inside the inline `--settings` JSON instead of `merged-settings.json` (Decision 13 amendment); scope and rationale unchanged. The 2026-08-17 spike confirmed the hook-enforced defense-in-depth fires identically under the inline form.
 
+**Amendment (2026-11-13, v2.0.0-rc.15 — E1 allow rules move to the local file).** `factory scaffold` no longer writes allow rules to the committed `.claude/settings.json`; that file now carries only `worktree.baseRef: "head"` (and scaffold still strips a dead path-form `Write(...)` rule). The factory allow-list and the tilde-form data-dir `Read`/`Edit` globs are unioned into the gitignored `.claude/settings.local.json` by `mergeLocalSettings`, next to `additionalDirectories`: user entries first, additions appended, nothing removed. The base list follows the lockfile-detected package manager (`targetBaseAllowlist`): pnpm repos get `Bash(pnpm:*)` instead of `Bash(npm:*)`/`Bash(npx:*)`; npm repos are unchanged. Factory entries already in a committed file are left alone and can be deleted by hand. Why: scaffold re-runs before every run, so repos that keep allow rules out of git (Comms Centre) had them re-added each time, and nothing in the plugin reads the committed allow-list. A fresh clone gets its rules on its first scaffold. This supersedes the "committed `.claude/settings.json` carries the allow-list + tilde-form data-dir globs" wording above.
+
 ---
 
 ## Decision 18: Reviewer Model is Fixed, Not Quota-Routed
@@ -2087,7 +2089,7 @@ The CI workflow was a second, hardcoded source of truth for the same facts.
    template loop: seeds → contract → managed CI net), then threads it plus
    lockfile-detected package manager, `package.json` scripts, and a `next`-dep
    flag into the render. Each quality-job gate step is **override > GateRunner
-   built-in** (`npx`/`pnpm exec` + `tsc --noEmit`, `eslint .`, `vitest run`;
+   built-in** (`npx`/`pnpm exec` + `tsc --noEmit`, `eslint . --max-warnings 0`, `vitest run`;
    build renders `npm run build`/`pnpm run build` — the local `DefaultBuildTool`
    runs the script by name) — exactly the two tiers the local GateRunner
    resolves, so CI and the local gate run the same command. There is
@@ -2145,6 +2147,18 @@ scaffold`. An
 **Consequence:** Scaffolding a repo whose `develop` protection lacks the three
 default contexts now refuses unless `--provision` is passed (the default list is
 no longer empty). This is intentional: required-by-default is the point.
+
+**Amendment (2026-11-13, v2.0.0-rc.15 — strict lint, blocking production audit).**
+The built-in lint is `eslint . --max-warnings 0` in both consumers (the local
+`DefaultEslintTool` and the CI render), so a warning fails the gate as it already
+did in every scaffolded repo's own lint script. The Quality job's audit step is now
+blocking and covers production dependencies at high severity: `pnpm audit --prod
+--audit-level=high` or `npm audit --omit=dev --audit-level=high`, with no
+`continue-on-error`. The old "pnpm legacy endpoint 410" reason no longer holds: pnpm
+11.21.0 and 10.32.1 returned audit results in CI (Comms Centre runs 43410158507 and
+43430331258, outsidey run 42598664408). "Snyk covers vulns" was never true for target
+repos, which render no Snyk step. A contract `command` override still replaces the
+lint built-in in both places.
 
 ---
 
@@ -3666,6 +3680,34 @@ denies only data-dir `runs*` and `specs`, so `spec-build/` is writable.
 and prompt-exempt path. Scratch survives reboots but stays transient and discardable.
 Running `factory spec` outside a git checkout now fails at wiring, as the repository
 snapshot already required a checkout.
+
+---
+
+## Decision 78 — Delivery Waits for Every Protected-Branch Required Check
+
+**Date:** 2026-11-13
+
+**Context:** On Comms Centre PR #1, `gh pr checks --required` listed four passing
+checks and exited 0 while the `Mutation Testing` aggregator had not reported yet:
+gh omits a required check until it reports. `deliver()` treated "every listed check
+passes" as green, and only gh's client-side refusal ("base branch policy prohibits
+the merge") kept the merge from being sent: an English-substring guard that depends
+on gh seeing a fresh status. The base branch's required contexts were read only at
+run start. Separately, the merging gh user was bypass-listed for the code-owner
+review: GitHub reported `CLEAN` to that user with no approving review, and in gh
+2.103.3 `--admin` only changes behaviour for `BLOCKED`/`BEHIND` or a merge queue.
+
+**Decision:** Once every listed required check passes, `deliver()` reads the base
+branch's classic required checks (`GET repos/{repo}/branches/{branch}/protection/required_status_checks`,
+`checks[].context`) and returns `pending` naming any context that has not reported.
+An unreadable reply is a transient failure. The merge stays a plain squash merge
+pinned to the reviewed head, never `--admin`. Where the base branch requires a
+review, the gh user must be allowed to merge without one (the pull-request bypass
+list); otherwise the run waits, and the CI deadline park names the last wait reason.
+
+**Consequences:** A merge is never requested while a classic required check is
+absent. Checks required only by rulesets are not read; the merge-refusal fallback
+still maps them, and unbypassable reviews, to a wait. No setting is added.
 
 ---
 

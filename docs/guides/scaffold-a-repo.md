@@ -99,11 +99,14 @@ This is idempotent. It:
   sandboxes) and `.github/scripts/**` (the generated bundle);
 - emits / idempotently merges TWO target settings files, split by what is safe to
   commit:
-    - `.claude/settings.json` (**committed**): the factory allow-list +
-      `Read|Write|Edit(<data-dir>/**)` rules (tilde form when the data dir is under
-      `$HOME`, absolute otherwise) + `worktree.baseRef:"head"`. Carries NO
-      `additionalDirectories` — see below.
-    - `.claude/settings.local.json` (**gitignored**, per-machine): the
+    - `.claude/settings.json` (**committed**): only `worktree.baseRef:"head"`. It
+      never gains allow rules or `additionalDirectories`. Factory allow rules an older
+      scaffold wrote here are left alone; delete them by hand if you want, scaffold no
+      longer re-adds them.
+    - `.claude/settings.local.json` (**gitignored**, per-machine): the factory
+      allow-list (`Bash(pnpm:*)` in a pnpm repo, `Bash(npm:*)`/`Bash(npx:*)`
+      otherwise) + `Read|Edit(<data-dir>/**)` rules (tilde form when the data dir is
+      under `$HOME`, absolute otherwise), appended after your own entries, and the
       `permissions.additionalDirectories` entry so the built-in file tools reach the
       out-of-tree plugin data dir without tripping the
       working-directory-boundary prompt. ALWAYS absolute — `~/` does not expand in

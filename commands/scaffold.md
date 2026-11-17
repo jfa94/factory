@@ -57,10 +57,12 @@ This is idempotent. It:
   customized seed is project-owned and never touched (delete it and re-scaffold to re-adopt
   the latest baseline). Refreshes land in `files_updated`;
 - guarantees the `.gitignore` entries that keep factory state un-committed;
-- emits (or non-destructively MERGES into) the target repo's `.claude/settings.json` — the
-  factory permission allow-list (the `factory` CLI, git/gh, the agent tools, the data dir) plus
-  `worktree.baseRef:"head"` — so an interactive `/factory:run` in this repo runs without a
-  permission prompt per call. It does **not** write a `statusLine` (that would clobber yours);
+- emits (or non-destructively MERGES into) the target repo's committed `.claude/settings.json`
+  (only `worktree.baseRef:"head"`) and its gitignored `.claude/settings.local.json` (the factory
+  permission allow-list: the `factory` CLI, git/gh, the repo's package manager, the agent tools,
+  the data dir) so an interactive `/factory:run` in this repo runs without a permission prompt
+  per call. Factory allow rules an older scaffold put in the committed file are left alone; you
+  can delete them by hand, scaffold no longer re-adds them. It does **not** write a `statusLine` (that would clobber yours);
   the factory statusline belongs only to the autonomous relaunch (`factory autonomy ensure`).
   Re-running is safe: existing keys (including your own statusLine) are preserved and entries
   are never duplicated;

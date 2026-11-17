@@ -103,12 +103,29 @@ describe('feature runtime external evidence', () => {
         'unavailable',
         'truncated',
         'policy-blocked',
+        'absent-required',
+        'contexts-unavailable',
     ])('observes required CI and merge truth: %s', async (scenario) => {
         const f = setup()
         let mergeRequested = false
+        let requiredRead = false
         f.command.mockImplementation((name, args) => {
             if (name === 'git') {
                 return reply(args[0] === 'rev-parse' ? sha : '')
+            }
+            if (args[0] === 'api') {
+                // A plain GET of the base branch's classic required checks; never a write.
+                expect(args).toEqual(['api', 'repos/owner/repo/branches/develop/protection/required_status_checks'])
+                requiredRead = true
+                const required = scenario === 'absent-required' ? ['Quality', 'Mutation Testing'] : ['Quality']
+                return reply(
+                    JSON.stringify({
+                        strict: true,
+                        contexts: required,
+                        checks: required.map((context) => ({context, app_id: null})),
+                    }),
+                    scenario === 'contexts-unavailable' ? 1 : 0
+                )
             }
             if (args[1] === 'list') {
                 return reply(
@@ -156,14 +173,56 @@ describe('feature runtime external evidence', () => {
             }
             throw new Error('unexpected command')
         })
-        if (['changed', 'unavailable', 'truncated'].includes(scenario)) {
+        if (scenario === 'contexts-unavailable') {
+            await expect(f.runtime.deliver(run)).rejects.toBeInstanceOf(TransientFailure)
+            expect(requiredRead).toBe(true)
+        } else if (['changed', 'unavailable', 'truncated'].includes(scenario)) {
             await expect(f.runtime.deliver(run)).rejects.toThrow()
         } else {
-            expect(await f.runtime.deliver(run)).toMatchObject({
+            const result = await f.runtime.deliver(run)
+            expect(result).toMatchObject({
                 kind: scenario === 'merged' ? 'merged' : scenario === 'failed' ? 'failed' : 'pending',
             })
+            if (scenario === 'absent-required') {
+                expect(result.reason).toContain('Mutation Testing')
+            }
+            if (scenario === 'policy-blocked') {
+                expect(result.reason).toMatch(/required checks passed/)
+                expect(result.reason).toMatch(/required review/)
+            }
         }
         expect(mergeRequested).toBe(['merged', 'changed', 'policy-blocked'].includes(scenario))
+    })
+    it('reads required checks for a slashed base branch through its URL-encoded name', async () => {
+        const f = setup()
+        const slashed = {...run, base_branch: 'release/2026'}
+        f.command.mockImplementation((name, args) => {
+            if (name === 'git') {
+                return reply(args[0] === 'rev-parse' ? sha : '')
+            }
+            if (args[1] === 'list') {
+                return reply(JSON.stringify([{...pr, baseRefName: 'release/2026'}]))
+            }
+            if (args[1] === 'checks') {
+                return reply(JSON.stringify([{name: 'Quality', bucket: 'pass'}]))
+            }
+            if (args[0] === 'api') {
+                return reply(
+                    JSON.stringify({
+                        strict: true,
+                        contexts: ['Quality', 'Build'],
+                        checks: [{context: 'Quality'}, {context: 'Build'}],
+                    })
+                )
+            }
+            throw new Error('unexpected command')
+        })
+        expect(await f.runtime.deliver(slashed)).toMatchObject({kind: 'pending'})
+        expect(f.command).toHaveBeenCalledWith(
+            'gh',
+            ['api', 'repos/owner/repo/branches/release%2F2026/protection/required_status_checks'],
+            expect.anything()
+        )
     })
     it('recognizes an already merged reviewed PR without pushing again', async () => {
         const f = setup()

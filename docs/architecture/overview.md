@@ -123,7 +123,12 @@ replacement evidence without discarding work.
 ## Delivery and protection
 
 The engine recovers PR identity by branch, pushes normally and observes the exact
-reviewed HEAD. Live runs complete only after an observed merge. Factory never
+reviewed HEAD. A live merge waits until every `gh pr checks --required` check has
+passed and every classic required status check of the base branch has reported;
+an absent check keeps the run pending and an unreadable protection reply is a
+transient failure. The merge is a plain squash, never `--admin`, so a policy
+refusal (for example a required review) stays pending until the CI deadline parks
+the run with the last wait reason. Live runs complete only after an observed merge. Factory never
 merges into `main`: a live run based on `main` ends ready for review, as do no-ship
 and debug runs. Local runs park after full verification and before any
 remote write until resume authorizes live or no-ship delivery. A verified empty feature completes without an empty PR.

@@ -131,11 +131,13 @@ literal>")` against a source/migration file). If the artifact under test is **no
    not a typo or an unrelated import error.
 6. **Lint-clean the tests you wrote.** If the repo opts into eslint (an eslint config plus
    `node_modules/.bin/eslint` resolve in the worktree), run `eslint --fix` on the test files
-   you authored this attempt, then re-run the test command to confirm every new test still
-   FAILS for the right reason. `--fix` only touches auto-fixable style (curly, quotes,
-   semicolons) — it must not change any assertion. If the repo has no eslint setup, skip this
-   step. The lint gate runs over the whole worktree later and the implementer cannot edit your
-   tests, so style you leave dirty here can fail an otherwise-green task.
+   you authored this attempt, then re-run ESLint on those files with `--max-warnings 0`
+   through the repository's package manager (`pnpm exec eslint` in a pnpm repo, `npx eslint`
+   otherwise) and clear anything left by hand without changing an assertion. Then re-run the
+   test command to confirm every new test still FAILS for the right reason. `--fix` only
+   touches auto-fixable style (curly, quotes, semicolons). If the repo has no eslint setup,
+   skip this step. The lint gate runs over the whole worktree later with zero warnings allowed
+   and the implementer cannot edit your tests, so a warning you leave here fails the task.
 7. **Commit (tests only)** in the feature worktree on its current branch:
    `test(<scope>): failing tests for <task_id> [<task_id>]`. Leave the tree clean.
 
@@ -157,7 +159,7 @@ source-presence pin asserts what the code _says_, not what it _does_. See Iron L
 - [ ] Did NOT modify any existing test; did NOT write or commit implementation files
 - [ ] No try/catch swallowing failures; no shared mutable state between tests
 - [ ] Ran the suite and observed every new test FAIL for the correct reason (by assertion, or by importing a declared not-yet-existing module; no stubs)
-- [ ] If the repo lints, ran `eslint --fix` on the authored test files and re-confirmed RED (no assertion changed)
+- [ ] If the repo lints, ran `eslint --fix` then `eslint --max-warnings 0` on the authored test files (zero warnings left) and re-confirmed RED (no assertion changed)
 - [ ] Committed the tests in the feature worktree with the `[<task_id>]` tag; `git status` clean
 
 ## Result (REQUIRED)

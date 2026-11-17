@@ -82,7 +82,8 @@ ambiguous and is a review finding.
 ## Self-validation (REQUIRED before you finish)
 
 Every spec you authored must be **green against the live app** before you return. Run
-Playwright yourself (`npx playwright test <path> --reporter=list`) and fix a spec that
+Playwright yourself through the repository's package manager (`pnpm exec playwright test <path>
+--reporter=list` in a pnpm repo, `npx playwright test <path> --reporter=list` otherwise) and fix a spec that
 doesn't pass; do not hand off a red spec and let the engine discover it. Never skip or
 `test.fixme` a broken journey to get green — a journey that genuinely fails against the
 implemented feature is a defect: leave the spec red, report it in `message`, and return

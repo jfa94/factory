@@ -54,7 +54,7 @@ These are the keys the schema actually reads. Run `factory configure` to see liv
 | -------------------------------- | ------- | ----------------------------------------------------- |
 | `mutationScoreTarget`            | 80      | Min mutation score (%)                                |
 | `coverageRegressionTolerancePct` | 0.5     | Max coverage drop (pp) before the gate fails          |
-| `securityCommand`                | —       | Custom SAST command (else built-in semgrep)           |
+| `securityCommand`                | —       | Local `sast` gate command (unset: skipped)            |
 | `securityAllowFailures`          | false   | Treat security findings as non-blocking               |
 | `securityRedactFindings`         | true    | Redact secrets from the persisted findings artifact   |
 | `gateEnv`                        | {}      | Env vars injected into every gate command (CI parity) |

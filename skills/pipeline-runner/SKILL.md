@@ -144,5 +144,7 @@ Starting a live run (no `--no-ship` or `--local`, or `resume --ship live`) is th
 user's confirmation to push the feature branch, open its PR and merge it into
 `develop`; do not ask again. Factory never merges into `main`: a run based on
 `main` ends ready for review. Other GitHub writes remain subject to the user's
-authorization. Do not bypass a required approval. A local terminal status never
+authorization. Do not bypass a required approval: the engine merges without `--admin` and
+waits for every required check, so a review the gh user cannot bypass parks the run at the
+CI deadline. A local terminal status never
 authorizes unrelated repository writes.

@@ -1,4 +1,4 @@
-<!-- last-documented: cbf81bf1bc39fd751bb0ec0f5e700be86fbba467 -->
+<!-- last-documented: 296aa5d3d54d45006ac36c003289eb28a8363c19 -->
 
 # Dark Factory Plugin
 
