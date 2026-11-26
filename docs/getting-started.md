@@ -87,8 +87,9 @@ Read these files in order:
 1. `commands/run.md`: the `/factory:run` entry point.
 2. `skills/pipeline-runner/SKILL.md`: the runner loop. It calls
    `factory next-action --run <id>`, and for an `execute` action spawns each named
-   role with the prompt it was given, writes the reply verbatim to that role's
-   staged path, and calls again. `wait`, `park` and `terminal` tell it to sleep,
+   role with the prompt it was given; each agent writes its JSON result to its
+   role's staged path (the runner writes the reply there only when the agent did
+   not), and the runner calls again. `wait`, `park` and `terminal` tell it to sleep,
    stop or report.
 3. `src/feature/engine.ts`: the transitions behind the seam.
 

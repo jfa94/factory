@@ -143,7 +143,7 @@ Ubiquitous-language terms for the Dark Factory domain. Vocabulary only — no im
 - **examples**:
     - Test coverage below the configured floor blocks the Task; a gate that errors internally still blocks.
     - Counter-example: a gate reporting success because it failed to run — that contradicts what a gate is for.
-- **relationships**: applies to a Task; objective counterpart to Review; the TDD Gate is one specific Automated Gate.
+- **relationships**: applies to a Task; objective counterpart to Review; the TDD Gate is checked beside the Automated Gates at task-check but is not a gate id.
 - **synonyms**: —
 - **code anchor**: `src/verifier/deterministic/gate-runner.ts`
 
@@ -158,9 +158,9 @@ Ubiquitous-language terms for the Dark Factory domain. Vocabulary only — no im
 - **examples**:
     - An implementation commit with no preceding failing-test commit is blocked.
     - Counter-example: a task explicitly marked exempt in the Spec legitimately skips the gate.
-- **relationships**: a specific Automated Gate; enforces the Test Writer → Implementer ordering.
+- **relationships**: checked at task-check beside the Automated Gates (not a gate id); enforces the Test Writer → Implementer ordering.
 - **synonyms**: —
-- **code anchor**: `src/verifier/deterministic/strategies/tdd.ts`
+- **code anchor**: `src/verifier/deterministic/tdd-classify.ts:deriveTddVerdict`
 
 ## E2E Testing
 

@@ -10,13 +10,14 @@ its output has drained, so piped JSON is never cut off.
 | ---- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `0`  | `OK`    | Success, including every `next-action` result (execute, wait, park, terminal).                                                  |
 | `1`  | `ERROR` | An uncaught error, or a command-specific failure listed below.                                                                  |
-| `2`  | `USAGE` | Unknown subcommand, unknown or bad flag, missing required argument, retired command, or a run driven from the wrong repository. |
+| `2`  | `USAGE` | Unknown subcommand, unknown or bad flag, missing required argument, a retired config key passed to `configure --set`, or a run driven from the wrong repository. |
 
 ## Command-specific `ERROR` results
 
 | Command                 | Returns `ERROR` when                                                       |
 | ----------------------- | -------------------------------------------------------------------------- |
 | `factory spec <action>` | The envelope is `unspecifiable` or `spec-defect` (regeneration exhausted). |
+| `factory resume`, `factory run cancel` | The repository lock is held by a running check ("run is busy; retry when the current check finishes"); nothing changes. |
 
 ## How a subcommand maps to a code
 

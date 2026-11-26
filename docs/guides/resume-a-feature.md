@@ -7,7 +7,7 @@ factory state --run <id> --ledger
 ```
 
 Some failures do not need you. A transient git, `gh` or worktree provisioning
-failure, or a test failure that passes when its files rerun, leaves the run `waiting` and is retried with exponential backoff (60, 120, 240,
+failure, an unavailable quota reading, or a test failure that passes when its files rerun, leaves the run `waiting` and is retried with exponential backoff (60, 120, 240,
 then 480 seconds, about 15 minutes in total); only the fifth consecutive failure
 parks it as `environment`. An invalid agent result is
 re-issued to that role with the reason, at most twice; a third rejection parks the
@@ -29,6 +29,29 @@ future prompts and the audit ledger:
 factory resume --run <id> --answer "The requested behavior is ..."
 ```
 
+When a task, slice, feature or spec runs out of repair passes, the run parks with a
+question. Answer it with guidance to grant one more, final pass:
+
+```sh
+factory resume --run <id> --answer "Fix the parser first; the fixture is correct"
+```
+
+If the park happened while review claims were being confirmed, you may instead
+accept the remaining confirmed claims and continue past that review:
+
+```sh
+factory resume --run <id> --answer "Accepted: the claim is out of scope" --accept
+```
+
+A run parked as `environment` because quota readings were unavailable needs a
+statusline: run `factory scaffold` in the repository, keep a Claude Code session
+open, then resume. To continue without pacing, resume with `--ignore-quota`; it
+turns quota pacing off for the run and is audited.
+
+An attempt that produced no result within `run.attemptTimeoutMinutes` (default 90)
+parks as `environment`, naming the missing roles. Once that agent has stopped,
+recover as below.
+
 If an attempt is still leased, first stop its worker. Then recover explicitly:
 
 ```sh
@@ -42,6 +65,10 @@ staged path (shown in the ledger) before recovering. Rejected evidence stays on 
 and the rejection reason is audited; the replacement attempt must provide valid
 evidence. The next action must still pass all checks and independent review.
 Never run two workers for the same attempt.
+
+If `resume` or `run cancel` exits 1 with "run is busy", a check holds the
+repository lock; retry when it finishes. `run stop` in the same situation records
+a request, and the run parks when the check finishes.
 
 Continue through `/factory:resume --run <id>` or the
 [next-action protocol](../../skills/pipeline-runner/SKILL.md). An ordinary Stop

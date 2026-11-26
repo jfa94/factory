@@ -1,4 +1,4 @@
-<!-- last-documented: 296aa5d3d54d45006ac36c003289eb28a8363c19 -->
+<!-- last-documented: 6ecf06819bda48a7192cae66030be6ddce869410 -->
 
 # Dark Factory Plugin
 
@@ -31,7 +31,7 @@ checks and reviews already passed.
 
 - **Brain in code, hands in the LLM.** A deterministic CLI decides every
   transition, gate, repair budget and state write. The in-session runner only
-  spawns the agents an action names and writes their replies to disk. See
+  spawns the agents an action names; the agents write their own results to disk. See
   [Model A](explanation/model-a.md).
 - **Evidence, not claims.** A producer saying "done" proves nothing. Gates must
   execute; reviewers must cite code; evaluators are independent of producers. See

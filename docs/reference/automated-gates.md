@@ -61,8 +61,8 @@ test-only commit. Exempt tasks skip this requirement.
 
 ### Playwright at feature-check
 
-With `--e2e`, feature-check runs `pnpm exec playwright test --reporter=json` in the
-feature worktree. It passes only when the command exits 0 and the report shows
+With `--e2e`, feature-check runs the contract's `e2e.command` (default
+`pnpm exec playwright test --reporter=json`) in the feature worktree. It passes only when the command exits 0 and the report shows
 `expected > 0`, `unexpected = 0` and `skipped = 0`. Truncated output is an error.
 
 ## How a gate sweep works
@@ -197,12 +197,12 @@ rather than by generating YAML wholesale. A silently missed substitution would r
 workflow that looks valid and gates the wrong thing, so each of these throws when its
 marker is absent:
 
-| Marker                                                | Substitution                                                                  |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `# factory:setup`                                     | package-manager setup and install, then the contract's `setup_steps`          |
-| `# factory:gates`                                     | one step per CI-rendered gate                                                 |
-| `# factory:mutation-begin` / `# factory:mutation-end` | kept when mutation is contracted; replaced by the waived job when it is not   |
-| `# factory:mutation-setup`                            | the shard's package-manager setup and install                                 |
+| Marker                                                | Substitution                                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `# factory:setup`                                     | package-manager setup and install, then the contract's `setup_steps`           |
+| `# factory:gates`                                     | one step per CI-rendered gate                                                  |
+| `# factory:mutation-begin` / `# factory:mutation-end` | kept when mutation is contracted; replaced by the waived job when it is not    |
+| `# factory:mutation-setup`                            | the shard's package-manager setup and install                                  |
 | `__MUTATION_ROOTS__`                                  | the contract's `gates.mutation.roots`, shell-quoted (contracted mutation only) |
 
 `# factory:gate-env` markers become job-level `env:` blocks, or are removed when the
@@ -248,9 +248,9 @@ preflight refuses to start when protection does not satisfy it. See
 
 | Gate       | Checks                                                                                                                                                                                                                                         | Fail-closed when                                                                                                                                                                |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`     | The vitest-runnable changed test files pass (diff-scoped). Pure non-JS/non-runnable test sets (pgTAP, Go…) are **skipped** (not applicable — execution-only gate; RED evidence owns existence).                                                         | Runnable tests fail or cannot run.                                                                                                                                              |
+| `test`     | The vitest-runnable changed test files pass (diff-scoped). Pure non-JS/non-runnable test sets (pgTAP, Go…) are **skipped** (not applicable — execution-only gate; RED evidence owns existence).                                                | Runnable tests fail or cannot run.                                                                                                                                              |
 | `coverage` | Measures head (task worktree) and base (ephemeral detached worktree) with vitest's json-summary coverage reporter; no metric (`lines`, `branches`, `functions`, `statements`) regressed by more than `quality.coverageRegressionTolerancePct`. | Either measurement fails (command error, summary missing/invalid), the base ref is unresolvable, or no coverage command is derivable from a non-vitest test command. See below. |
-| `mutation` | Mutation score (derived in-engine from the stock json report's per-file mutants) meets the contract's `mutationScoreTarget` (default 80). Scope = mutable `.ts` under the contracted `gates.mutation.roots` (default `["src"]`).                                   | Score below target, or no score is derivable from a present report (non-empty scope).                                                                                           |
+| `mutation` | Mutation score (derived in-engine from the stock json report's per-file mutants) meets the contract's `mutationScoreTarget` (default 80). Scope = mutable `.ts` under the contracted `gates.mutation.roots` (default `["src"]`).               | Score below target, or no score is derivable from a present report (non-empty scope).                                                                                           |
 | `sast`     | The contract's `securityCommand` (allowlisted runners only) exits 0. Skipped when unset.                                                                                                                                                       | Findings present (exit 1 is non-blocking under `quality.securityAllowFailures`), or any other non-zero exit.                                                                    |
 | `type`     | The project type-check passes.                                                                                                                                                                                                                 | Type errors.                                                                                                                                                                    |
 | `lint`     | The linter passes with zero warnings.                                                                                                                                                                                                          | Lint errors.                                                                                                                                                                    |

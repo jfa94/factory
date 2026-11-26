@@ -28,8 +28,9 @@ trust, that is unacceptable.
   `wait`, `park` or `terminal`. All transition logic sits behind it.
 - **The runner is the hands.** The in-session runner
   (`skills/pipeline-runner/SKILL.md`) calls `next-action`, spawns exactly the roles
-  an `execute` names with the prompts it was given, writes each agent's reply
-  verbatim to the staged path, and calls again. It decides nothing.
+  an `execute` names with the prompts it was given, checks that each agent wrote
+  its result to its staged path (writing the agent's reply there verbatim only when
+  the file is absent or blank), and calls again. It decides nothing.
 
 The runner runs in the invoking Claude Code session, the only place that can spawn
 `Agent()`s. There is no headless `claude -p` or API-token path.
@@ -57,21 +58,21 @@ decision lives behind the seam in code.
   verdicts come from executed gates and independent reviewers.
 - **No prompt assembly in the runner.** The engine writes a per-role brief file and
   hands the runner a two-line prompt naming it. The runner pastes it verbatim.
-  Spec envelopes work the same way, and spec agents write their own result file,
-  so the runner never relays a large reply.
+  Spec envelopes work the same way. Every agent writes its own result file and
+  replies `wrote <path>`, so the runner rarely relays a large reply.
 - **Self-correcting results.** An invalid result is moved aside and the role is
   re-issued with the reason, up to twice, instead of stalling or being "fixed" by
   the runner.
 - **Restart from disk.** Every attempt is persisted before dispatch, and any later
-  driver can consume its staged results. A crashed or compacted session loses no
-  work. After compaction, the `SessionStart` hook reminds the session of the
+  session can consume its staged results. A crashed, resumed or compacted session
+  loses no work. After a resume or compaction, the `SessionStart` hook reminds the session of the
   active run, its next command and the runner skill path (see
   [hooks.md](../reference/hooks.md)).
 
 ## The cost
 
-The runner must obey the actions faithfully: spawn what an action names, write
-replies verbatim, and keep calling. That discipline lives in the runner skill. It
+The runner must obey the actions faithfully: spawn what an action names, make sure
+each result reaches its staged path without editing it, and keep calling. That discipline lives in the runner skill. It
 cannot diverge on a transition because it makes none.
 
 ## See also

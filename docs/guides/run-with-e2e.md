@@ -13,10 +13,13 @@ pass at the feature check. This guide assumes you already know how to
    `playwright.config.ts` and `e2e/example.spec.ts` when they are missing. Without
    it, scaffold logs that it is not seeding them.
 3. Fill in the seeded config's `webServer.command` with the app's start command,
-   or leave it for the `e2e-author` to configure. Keep `testDir` as `./e2e`: the
-   feature-guards protects only the literal `e2e/` directory.
+   or leave it for the `e2e-author` to configure. Keep `testDir` as `./e2e`, or
+   set the contract's `e2e.dir` to the directory you use: feature-guards lets only
+   the `e2e-author` write that directory.
 4. Make sure `pnpm exec playwright test` works in the repo. The feature check runs
-   exactly that command.
+   it with `--reporter=json`. To run the suite differently, set `e2e.command` in
+   `.factory/gates.json` to a command that prints Playwright's JSON report (see
+   [the repository contract](../reference/configuration.md#repository-contract-factorygatesjson)).
 
 ## 2. Start the run
 
@@ -33,11 +36,12 @@ pass at the feature check. This guide assumes you already know how to
 2. After `docs`, the run enters the `e2e-author` stage. The agent works in the
    feature worktree, explores the running app through the Playwright MCP tools
    (or falls back to the acceptance criteria and code), and commits a few
-   journey specs under `e2e/`. Each spec has one `control:` assertion that passes
+   journey specs under the suite directory (`e2e/` by default). Each spec has one `control:` assertion that passes
    whenever the app boots, so "app did not start" is distinguishable from "feature
    is broken".
 3. The run moves to `feature-check`. Besides the usual feature gates, it runs
-   `pnpm exec playwright test --reporter=json` in the feature worktree. The check
+   the contract's `e2e.command` (default `pnpm exec playwright test --reporter=json`)
+   in the feature worktree. The check
    passes only when the command exits 0 and the report shows at least one expected
    test, no unexpected results and no skipped tests.
 4. A failing feature check takes a feature-scope repair pass like any other gate

@@ -36,10 +36,11 @@ They are bundled to `dist/factory.js` and `dist/factory-hook.js`.
 
 `main.ts` holds the subcommand registry and `dispatch()`. `args.ts` parses flags
 (unknown flags are usage errors) and `io.ts` emits JSON. The feature commands
-(`run`, `resume`, `debug`, `next-action`, `next-task`, `state`) are built by
+(`run`, `resume`, `debug`, `next-action`, `state`) are built by
 `featureCommand` in `src/feature/cli.ts`. `subcommands/` holds `spec`, `scaffold`
-(with `scaffold-gates.ts` and `scaffold-lock.ts`), `configure` and
-`statusline`. See [reference/cli.md](../reference/cli.md).
+(with `scaffold-gates.ts`, `scaffold-lock.ts`, `scaffold-writer.ts`, the single
+writer behind `--dry-run`, and `target-settings.ts`), `configure`, `statusline` and
+`wait`. See [reference/cli.md](../reference/cli.md).
 
 ## Feature engine (`src/feature`)
 
@@ -72,10 +73,12 @@ fetch) and `agents.ts` (the pinned generator and reviewer model).
 
 ## Verifier (`src/verifier/deterministic`)
 
-The `GateRunner`, per-gate strategies (test, tdd, coverage, mutation, sast, type,
-lint, build), tool wrappers that resolve local binaries, the gate contract
-(`.factory/gates.json`) schema and loaders, the TDD classifier, test-path scoping,
-and `db-detect.ts` for the database reviewer trigger. See
+The `GateRunner`, per-gate strategies (test, coverage, mutation, sast, type, lint,
+build), tool wrappers that resolve local binaries, the gate contract
+(`.factory/gates.json`) schema and loaders, the TDD classifier (`tdd-classify.ts`,
+which the feature runtime calls at `task-check`; TDD is not a gate id), test-path
+scoping, the local mutation scope (`mutation-scope.ts`, shared with the CI shard
+helper), and `db-detect.ts` for the database reviewer trigger. See
 [reference/automated-gates.md](../reference/automated-gates.md).
 
 ## Git (`src/git`)
@@ -103,7 +106,7 @@ contract and base branch; `inject-gate-env.ts` writes the contract's `env` into 
 The `factory-hook` dispatcher (`main.ts`) and its guards: `feature-guards`
 (producer scope, TCB paths via `tcb.ts` and `bash-write-targets.ts`, publication
 ownership, plus the Stop hook), `branch-protection`, `secret-guard` and
-`session-start` (the post-compaction run reminder). See
+`session-start` (the run reminder after a resume or compaction). See
 [reference/hooks.md](../reference/hooks.md).
 
 ## Config and shared (`src/config`, `src/shared`, `src/types`)

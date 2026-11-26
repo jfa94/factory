@@ -23,9 +23,9 @@ Atomic state writes are serialized by a repository lock. Agents write their raw 
 per role under `staged-v2/`, validated, and journaled once accepted.
 `ledger.md` is the human-readable audit.
 
-An attempt binds its driver, stage, spec digest, base SHA, HEAD SHA and worktree.
-Repeated next-action calls wait for the existing attempt. A fresh process resumes
-from disk and may consume the staged results of an earlier driver. Explicit
+An attempt binds its stage, spec digest, base SHA, HEAD SHA, worktree and roles.
+Repeated next-action calls wait for the existing attempt. A fresh process or
+session resumes from disk and may consume the staged results of an earlier one. Explicit
 recovery consumes a complete staged result, redispatches only a partial panel's
 missing roles, or retires a stopped worker's lease, preserving work. Stale
 results are rejected.
@@ -116,13 +116,18 @@ write. An invalid staged result is set aside and re-issued with the reason, at m
 twice, then parked. Its files are retained, and repair passes are not spent.
 Transient failures are waited out with exponential backoff (60, 120, 240, then 480
 seconds) and retried, up to five in a row, before the run parks. These include git fetch and push, gh PR and check reads, worktree
-installs and flaky tests. A Vitest test-gate failure with executed tests on an
+installs and flaky tests. Authentication failures and an install whose lockfile does
+not match `package.json` park as `environment` at once, because waiting cannot fix
+them. An attempt with a role still missing after `run.attemptTimeoutMinutes` parks
+the same way. A Vitest test-gate failure with executed tests on an
 expected-green tree (any check stage except a RED tests stage; the pre-test
 baseline counts) reruns only the failing test files. If they pass, the whole check
-is retried as transient; a repeated failure is repaired as before. The gate passes
+is retried as transient; a second such flake at the same HEAD, or a failure that
+repeats on rerun, spends a repair pass. The gate passes
 only on a clean full run, and contract-command test gates are not rerun. A clean
 call resets the count. Quota waits last until the next
-usage-window boundary, clamped to 60 to 3600 seconds; unreadable usage is rechecked every 60 seconds.
+usage-window boundary, clamped to 60 to 3600 seconds. Unreadable usage is a transient failure with the same
+backoff; the fifth in a row parks the run as `environment`, naming the remedy.
 Quota is checked only when work is outside the `deliver` stage. Delivery dispatches
 no agent and never waits on quota, while a CI-failure repair that leaves delivery is
 checked first.

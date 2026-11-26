@@ -23,6 +23,10 @@ Scaffold targets the resolved base branch: `git.baseBranch` when set (it must ex
 on `origin`), else `develop` when `origin` has it, else `origin`'s default branch.
 The base branch must already exist; scaffold does not create it.
 
+Factory supports npm and pnpm only. Before writing anything, scaffold refuses a Node
+package whose only lockfile is `yarn.lock`, `bun.lockb` or `bun.lock`, and a pnpm
+repository whose `package.json` lacks a `"packageManager": "pnpm@<version>"` field.
+
 `--repo` is **optional**: when omitted it is auto-derived from the repo's `origin`
 remote. Pass it only to override; an explicit value that disagrees with `origin`
 fails loud.
@@ -115,7 +119,10 @@ This is idempotent. It:
       Written prune-then-add: a stale factory-managed entry (a literal
       `${CLAUDE_PLUGIN_DATA}` placeholder, a tilde form, or a previously-baked path
       that moved) is stripped and replaced on the next `factory scaffold`; the user's
-      own entries are kept.
+      own entries are kept. It also points `statusLine` at this plugin's
+      `factory statusline` by absolute path and sets `env.FACTORY_DATA_DIR`; a
+      statusline you already had is kept in `env.FACTORY_ORIGINAL_STATUSLINE` and
+      chained. Your other `statusLine` and `env` keys are kept.
 
     Neither file ever ships the literal `${CLAUDE_PLUGIN_DATA}` placeholder — env-var
     interpolation in permission rules is unsupported and the var is hijackable by
@@ -213,15 +220,18 @@ seeds). Nothing was written.
 The repo was last scaffolded by a **newer** plugin. Upgrade the plugin rather than
 working around it — the older engine cannot know the newer lock's shape, and
 rewriting it as v1 would destroy the record. Deleting the lock is the escape hatch
-of last resort: every seed then reads as customized (project-owned) until it is
-re-adopted.
+of last resort. Without a lock, an existing managed file that differs from the current
+template reads as customized, so scaffold refuses with `files_conflict` until you pass
+`--force-managed`.
 
 The refusal is by **value**, not by type: `"version": "2"` (a string) refuses exactly
 like `2`, and the message quotes the value as JSON so the two are distinguishable in
 the output. Do not "fix" the refusal by editing the `version` key — either upgrade the
-plugin or delete the lock. A lock with no `version` key at all, or an unparsable one,
-is not an unsupported version: it degrades fail-safe to an empty lock and every seed
-reads as project-owned until re-adopted.
+plugin or delete the lock. A lock with no `version` key at all is read as version 1.
+An unparsable lock is not an unsupported version: it degrades fail-safe to an empty
+lock in the same way, and a resulting `files_conflict` refusal says the lock is
+unreadable. Restore the lock from git, or pass
+`--force-managed` to re-adopt the managed files and rewrite it.
 
 ## 3. Handle a protection refusal
 
