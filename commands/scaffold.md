@@ -44,11 +44,14 @@ factory scaffold        # --repo is auto-derived from origin; pass --repo <owner
 
 This is idempotent. It:
 
-- **renders the configured `quality.gateEnv`** (set via
-  `factory configure --set quality.gateEnv.<KEY>=<value>`) **into the managed
+- **renders the contract's `env`** (`.factory/gates.json`) **into the managed
   `quality-gate.yml`** build step (the `# factory:gate-env` marker becomes a real `env:` block),
-  so the committed CI and the factory's local merge gate build with identical env — one config,
-  one source of truth. An empty `gateEnv` leaves the marker untouched;
+  so the committed CI and the factory's local merge gate build with identical env — one
+  contract, one source of truth. An empty `env` leaves the marker untouched;
+- **seeds the contract once from retired config**: when the install-wide `quality.gateEnv`,
+  `quality.setupCommand`, `quality.securityCommand`, `quality.mutationScoreTarget` or
+  `git.qualityGateExtraBranches` is still set and the contract lacks the matching key, the
+  value is copied in and reported (commit the contract, then `factory configure --unset` the key);
 - copies `.github/workflows/quality-gate.yml` (the CI net), and — when the target is a Node
   package — `.stryker.config.json` + `.dependency-cruiser.cjs` (gate configs);
 - **refreshes outdated files**: managed CI-net files are overwritten on any drift from the

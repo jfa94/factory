@@ -6698,33 +6698,20 @@ var NEVER = INVALID;
 
 // src/config/schema.ts
 var QualitySchema = external_exports.object({
-  /** Target mutation score (%) for the mutation gate. */
-  mutationScoreTarget: external_exports.number().min(0).max(100).default(80),
+  /** Retired: `mutationScoreTarget` in `.factory/gates.json`; read only to seed it. */
+  mutationScoreTarget: external_exports.number().min(0).max(100).optional(),
   /** Allowed coverage regression (percentage points) before the gate fails. */
   coverageRegressionTolerancePct: external_exports.number().min(0).default(0.5),
-  /** Optional custom SAST/security command (else the built-in semgrep run). */
+  /** Retired: `securityCommand` in `.factory/gates.json`; read only to seed it. */
   securityCommand: external_exports.string().optional(),
   /** Treat security findings as non-blocking when true. */
   securityAllowFailures: external_exports.boolean().default(false),
   /** Redact secrets from the persisted findings artifact (on by default). */
   securityRedactFindings: external_exports.boolean().default(true),
-  /**
-   * Per-worktree environment-prep command run once after the task worktree is
-   * created, BEFORE the deterministic command-gates (test/type/build). When
-   * unset, a lockfile in the worktree is auto-detected (`package-lock.json` →
-   * `npm ci`, `pnpm-lock.yaml`/`yarn.lock` → frozen install); a repo with no
-   * lockfile is a no-op. Set this for non-JS repos or custom setups. Optional.
-   */
+  /** Retired: `setupCommand` in `.factory/gates.json`; read only to seed it. */
   setupCommand: external_exports.string().optional(),
-  /**
-   * Env vars injected into EVERY deterministic gate command (build/test/type/
-   * lint/security), merged over `process.env`. Mirror the repo's CI build-step
-   * env (e.g. the placeholders a Next.js static prerender needs) so the verifier
-   * floor measures the code, not a missing-env build crash. Placeholders only —
-   * NOT a secret store. Values are required strings (an explicit "set this var");
-   * a numeric-looking value must be quoted as JSON at the `--set` boundary.
-   */
-  gateEnv: external_exports.record(external_exports.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "valid POSIX env name"), external_exports.string()).default({})
+  /** Retired: `env` in `.factory/gates.json`; read only to seed it. */
+  gateEnv: external_exports.record(external_exports.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "valid POSIX env name"), external_exports.string()).optional()
 }).default({});
 function nonDecreasing(xs) {
   return xs.every((x, i) => i === 0 || x >= at(xs, i - 1));
@@ -6759,17 +6746,13 @@ var GitSchema = external_exports.object({
    * `git/base-branch.ts`): `develop` if the remote has it, else the remote HEAD.
    */
   baseBranch: external_exports.string().min(1).optional(),
-  /**
-   * Extra PR target branches for the rendered quality-gate workflow only (e.g. a
-   * repo that also gates release PRs into `main`). The base branch is always included.
-   * GitHub glob patterns (`release/*`) pass through; negation (`!x`) is rejected.
-   */
+  /** Retired: `branches` in `.factory/gates.json`; read only to seed it. */
   qualityGateExtraBranches: external_exports.array(
     external_exports.string().regex(
       /^[^!\s]\S*$/,
       "qualityGateExtraBranches: branch names must not start with ! or contain whitespace"
     )
-  ).default([]),
+  ).optional(),
   /**
    * Required status-check contexts of the resolved base branch's protection
    * profile, asserted by scaffold and run preflight and provisioned with `--provision`.
@@ -7888,6 +7871,221 @@ function isTcbProtected(candidatePath, ctx = {}, cwd = process.cwd()) {
   return null;
 }
 
+// src/shared/command-allowlist.ts
+var SAFE_TOKEN = /^[A-Za-z0-9._/=:+-]+$/;
+function runnerName(argv) {
+  const bin = argv[0] ?? "";
+  return bin.includes("/") ? bin.slice(bin.lastIndexOf("/") + 1) : bin;
+}
+function validateCommand(command, isAllowedRunner) {
+  const tokens = command.split(/\s+/).filter((t) => t.length > 0);
+  for (const t of tokens) {
+    if (!SAFE_TOKEN.test(t)) {
+      return { ok: false, reason: "unsafe_command", detail: `unsafe token '${t}'` };
+    }
+  }
+  if (tokens[0] === void 0) {
+    return { ok: false, reason: "unsafe_command", detail: "empty command" };
+  }
+  if (!isAllowedRunner(tokens)) {
+    return {
+      ok: false,
+      reason: "unallowed_runner",
+      detail: `runner '${runnerName(tokens)}' not allowlisted`
+    };
+  }
+  return { ok: true, argv: tokens };
+}
+
+// src/verifier/deterministic/gate-id.ts
+var GATE_IDS = ["test", "coverage", "mutation", "sast", "type", "lint", "build"];
+
+// src/verifier/deterministic/gate-contract.ts
+var GATE_CONTRACT_REL = ".factory/gates.json";
+var MUTATION_CHECK_CONTEXT = "Mutation Testing";
+var GATE_CONTRACT_STACKS = ["npm", "deno", "custom"];
+var COMMAND_GATES = ["test", "type", "build", "lint", "coverage"];
+function isAllowedGateRunner(argv) {
+  const runner = runnerName(argv);
+  const a1 = argv[1];
+  switch (runner) {
+    case "deno":
+      return a1 === "test" || a1 === "check" || a1 === "task" || a1 === "lint" || a1 === "fmt";
+    case "go":
+      return a1 === "test";
+    case "cargo":
+      return a1 === "test" || a1 === "check" || a1 === "build";
+    case "npm":
+    case "pnpm":
+    case "yarn":
+      return a1 === "run" && argv[2] !== void 0;
+    case "vitest":
+    case "tsc":
+    case "eslint":
+    case "jest":
+    case "mocha":
+    case "pytest":
+      return true;
+    default:
+      return false;
+  }
+}
+function validateGateCommand(command) {
+  return validateCommand(command, isAllowedGateRunner);
+}
+function isAllowedSecurityRunner(argv) {
+  const runner = runnerName(argv);
+  const a1 = argv[1];
+  switch (runner) {
+    case "semgrep":
+    case "pytest":
+    case "vitest":
+    case "jest":
+    case "mocha":
+    case "phpunit":
+    case "rspec":
+      return true;
+    case "go":
+    case "cargo":
+    case "deno":
+      return a1 === "test";
+    case "bundle":
+      return a1 === "exec" && argv[2] === "rspec";
+    default:
+      return false;
+  }
+}
+function validateSecurityCommand(command) {
+  return validateCommand(command, isAllowedSecurityRunner);
+}
+var ROOT_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+var directorySchema = (what) => external_exports.string().refine((r) => r.split("/").every((seg) => ROOT_SEGMENT_RE.test(seg)), {
+  message: `${what} must be a plain repo-relative directory path (no globs, no leading /)`
+}).refine((r) => r.split("/").every((seg) => seg !== ".." && seg !== "."), {
+  message: `${what} must not contain '.' or '..' segments`
+});
+var RootsSchema = external_exports.array(directorySchema("mutation root")).nonempty("mutation roots must name at least one directory");
+var commandSchema = (validate) => external_exports.string().superRefine((command, issues) => {
+  const v = validate(command);
+  if (!v.ok) {
+    issues.addIssue({ code: external_exports.ZodIssueCode.custom, message: `${v.reason}: ${v.detail}` });
+  }
+});
+var LineSchema = external_exports.string().refine((s) => s.trim() !== "", { message: "must not be blank" }).refine((s) => !/[\r\n]/.test(s), { message: "must be a single line" });
+var ContractedSchema = external_exports.object({
+  contracted: external_exports.literal(true),
+  /** Stack-specific command override; validated + only on {@link COMMAND_GATES}. */
+  command: external_exports.string().optional(),
+  /** Mutable-source roots (mutation gate ONLY); defaults to {@link MUTATION_DEFAULT_ROOTS}. */
+  roots: RootsSchema.optional()
+}).strict();
+var UncontractedSchema = external_exports.object({
+  contracted: external_exports.literal(false),
+  /** Why this gate is waived — required; the committed audit trail. */
+  reason: external_exports.string().min(1, "uncontracted gate requires a non-empty reason")
+}).strict();
+var EntrySchema = external_exports.discriminatedUnion("contracted", [ContractedSchema, UncontractedSchema]);
+var SetupStepSchema = external_exports.object({
+  name: external_exports.string().min(1).optional(),
+  uses: external_exports.string().min(1).optional(),
+  with: external_exports.record(external_exports.string()).optional(),
+  run: external_exports.string().min(1).optional()
+}).strict().superRefine((step, issues) => {
+  if (step.uses === void 0 === (step.run === void 0)) {
+    issues.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      message: "setup step requires exactly one of 'uses' or 'run'"
+    });
+  }
+  if (step.with !== void 0 && step.uses === void 0) {
+    issues.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      message: "'with' is only allowed on a 'uses' step"
+    });
+  }
+});
+var GateContractSchema = external_exports.object({
+  version: external_exports.literal(1),
+  stack: external_exports.enum(GATE_CONTRACT_STACKS),
+  gates: external_exports.object({
+    ...Object.fromEntries(GATE_IDS.map((id) => [id, EntrySchema])),
+    /** Retired with the inert tdd gate; accepted so committed contracts still load, and ignored. */
+    tdd: EntrySchema.optional()
+  }).strict(),
+  /** CI env-boot steps rendered into the managed workflow (Decision 73). */
+  setup_steps: external_exports.array(SetupStepSchema).optional(),
+  /**
+   * Extra required CI contexts for this repo's base branch, merged into the
+   * protection profile — additive-only per-repo required checks (e.g.
+   * outsidey's `pgTAP`). `'Mutation Testing'` is rejected: config owns it.
+   */
+  requiredChecks: external_exports.array(external_exports.string().min(1, "requiredChecks entries must be non-empty")).refine((cs) => !cs.includes(MUTATION_CHECK_CONTEXT), {
+    message: `'${MUTATION_CHECK_CONTEXT}' is managed by config git.developRequiredStatusChecks`
+  }).optional(),
+  /** Retired with the at-rest baseline profile; accepted so committed contracts still load, and ignored. */
+  requireMutationAtRest: external_exports.boolean().optional(),
+  /** Extra branches the managed quality-gate workflow runs on. */
+  branches: external_exports.array(external_exports.string().regex(/^[^!\s]\S*$/, "branch names must not start with ! or contain whitespace")).optional(),
+  /** Placeholder environment for gate commands, locally and in CI; never secrets. */
+  env: external_exports.record(external_exports.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "valid POSIX env name"), external_exports.string()).optional(),
+  /** Shell command that provisions a worktree; absent means the lockfile install. */
+  setupCommand: external_exports.string().refine((s) => s.trim() !== "", { message: "must not be blank" }).optional(),
+  /** Security scanner for the sast gate; absent means the gate skips. */
+  securityCommand: commandSchema(validateSecurityCommand).optional(),
+  /** Minimum mutation score; absent means 80. */
+  mutationScoreTarget: external_exports.number().min(0).max(100).optional(),
+  /** CI audit step; absent means the package manager's default, null means no audit step. */
+  auditCommand: LineSchema.nullable().optional(),
+  /** PR title template; `<title>` and `<issue>` are substituted at PR creation. */
+  prTitle: LineSchema.optional(),
+  /** End-to-end suite: a command printing Playwright's JSON report, and the directory it lives in. */
+  e2e: external_exports.object({ command: commandSchema(validateGateCommand), dir: directorySchema("e2e dir") }).strict().optional()
+}).strict().superRefine((contract, issues) => {
+  for (const id of GATE_IDS) {
+    const entry = contract.gates[id];
+    if (entry.contracted && entry.roots !== void 0 && id !== "mutation") {
+      issues.addIssue({
+        code: external_exports.ZodIssueCode.custom,
+        path: ["gates", id, "roots"],
+        message: `gate '${id}' does not use mutable-source roots (allowed on: mutation)`
+      });
+    }
+    if (!entry.contracted || entry.command === void 0) {
+      continue;
+    }
+    if (!COMMAND_GATES.includes(id)) {
+      issues.addIssue({
+        code: external_exports.ZodIssueCode.custom,
+        path: ["gates", id, "command"],
+        message: `gate '${id}' does not execute a command override (allowed on: ${COMMAND_GATES.join(", ")})`
+      });
+      continue;
+    }
+    const v = validateGateCommand(entry.command);
+    if (!v.ok) {
+      issues.addIssue({
+        code: external_exports.ZodIssueCode.custom,
+        path: ["gates", id, "command"],
+        message: `${v.reason}: ${v.detail}`
+      });
+    }
+  }
+});
+function parseGateContract(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return { state: "invalid", error: `not JSON: ${err.message}` };
+  }
+  const result = GateContractSchema.safeParse(parsed);
+  if (!result.success) {
+    const issues = result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    return { state: "invalid", error: issues };
+  }
+  return { state: "ok", contract: result.data };
+}
+
 // src/hooks/feature-guards.ts
 function inside(root, path, platform = process.platform) {
   const fold = platform === "darwin" || platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
@@ -7936,7 +8134,7 @@ function inRunWorktree(id, path) {
     (name, index) => segments[index - 2] === ".claude" && segments[index - 1] === "worktrees" && (name === `feature-${id}` || name.startsWith(`review-${id}-`))
   );
 }
-function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot) {
+function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot, e2eDirs = /* @__PURE__ */ new Map()) {
   if (input === null) {
     return allow();
   }
@@ -7975,7 +8173,7 @@ function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot) {
       }
       const e2eWriter = attempt?.stage === "e2e-author" && inside(run.worktree, target);
       const e2eHit = [run.root, run.worktree].some((root) => {
-        const suite = resolve5(root, "e2e");
+        const suite = resolve5(root, e2eDirs.get(run.run_id) ?? "e2e");
         return inside(suite, target) || isTree(target) && inside(target, suite);
       });
       if (e2eHit && !e2eWriter) {
@@ -8008,13 +8206,27 @@ function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot) {
   }
   return allow();
 }
+async function e2eDirOf(run) {
+  try {
+    const shown = await exec("git", ["show", `${run.spec.base_sha}:${GATE_CONTRACT_REL}`], {
+      cwd: run.root,
+      timeoutMs: 5e3
+    });
+    const load = shown.code === 0 ? parseGateContract(shown.stdout) : void 0;
+    return load?.state === "ok" ? load.contract.e2e?.dir ?? "e2e" : "e2e";
+  } catch {
+    return "e2e";
+  }
+}
 async function runFeatureGuard(_argv = []) {
   let decision;
   try {
     const input = await readHookInput();
     const dataDir = resolveDataDir();
     const { runs, skipped } = await new FeatureStore(dataDir).listWithSkipped();
-    decision = decideFeatureGuard(input, runs, dataDir, skipped, resolvePluginRoot());
+    const live = runs.filter((run) => !terminal(run));
+    const e2eDirs = new Map(await Promise.all(live.map(async (run) => [run.run_id, await e2eDirOf(run)])));
+    decision = decideFeatureGuard(input, runs, dataDir, skipped, resolvePluginRoot(), e2eDirs);
   } catch (error) {
     decision = deny(
       `Factory feature state cannot be checked: ${error instanceof Error ? error.message : String(error)}`

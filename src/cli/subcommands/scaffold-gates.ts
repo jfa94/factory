@@ -90,11 +90,23 @@ async function denoHasBuildTask(targetRoot: string): Promise<boolean> {
     return typeof tasks?.build === 'string'
 }
 
+/** The contract keys that replaced install-wide config keys (Decision 18). */
+export type ContractSeed = Partial<
+    Pick<GateContract, 'branches' | 'env' | 'setupCommand' | 'securityCommand' | 'mutationScoreTarget'>
+>
+
+/** The seed keys `contract` lacks, with their values. */
+function missingSeed(contract: GateContract, seed: ContractSeed | undefined): ContractSeed {
+    return Object.fromEntries(
+        Object.entries(seed ?? {}).filter(([key, value]) => value !== undefined && !(key in contract))
+    )
+}
+
 /** Inputs to contract resolution — pure of process/argv, unit-testable. */
 export interface ResolveGatesOptions {
     readonly targetRoot: string
-    /** `config.quality.securityCommand` — contracts the sast gate when set. */
-    readonly securityCommand?: string | undefined
+    /** Values from the retired install-wide config keys, added to the contract where it lacks them. */
+    readonly seed?: ContractSeed
     /** `--waive mutation`: record mutation as deliberately waived instead of refusing. */
     readonly waiveMutation: boolean
     /** `--waive coverage`: record coverage as deliberately waived instead of refusing. */
@@ -223,13 +235,9 @@ async function resolveNpm(opts: ResolveGatesOptions): Promise<GateContract> {
         stack: 'npm',
         gates: {
             test: yes,
-            tdd: yes,
             coverage,
             mutation,
-            sast:
-                opts.securityCommand != null && opts.securityCommand.length > 0
-                    ? yes
-                    : no('no quality.securityCommand configured'),
+            sast: opts.seed?.securityCommand !== undefined ? yes : no('no securityCommand in the contract'),
             type: yes,
             lint,
             build: yes,
@@ -246,16 +254,12 @@ async function resolveDeno(opts: ResolveGatesOptions): Promise<GateContract> {
         stack: 'deno',
         gates: {
             test: {contracted: true, command: 'deno test'},
-            tdd: yes,
             coverage: no(
                 'waived-by-stack: deno coverage emits lcov, no json-summary — contract a coverage ' +
                     'command that writes coverage/coverage-summary.json or keep waived'
             ),
             mutation: no('waived-by-stack: stryker does not support deno'),
-            sast:
-                opts.securityCommand != null && opts.securityCommand.length > 0
-                    ? yes
-                    : no('no quality.securityCommand configured'),
+            sast: opts.seed?.securityCommand !== undefined ? yes : no('no securityCommand in the contract'),
             type: {contracted: true, command: 'deno check .'},
             lint: {contracted: true, command: 'deno lint'},
             build,
@@ -279,7 +283,7 @@ export async function resolveGateContract(opts: ResolveGatesOptions): Promise<Ga
     }
     const contract = stack === 'npm' ? await resolveNpm(opts) : await resolveDeno(opts)
     // Structural self-check: scaffold must never emit a contract the loader rejects.
-    return GateContractSchema.parse(contract)
+    return withSeed(GateContractSchema.parse(contract), opts.seed)
 }
 
 /**
@@ -297,6 +301,8 @@ export async function recommendFastCheck(targetRoot: string): Promise<boolean> {
 /** Outcome of {@link ensureGateContract} for the scaffold report. */
 export interface GateContractResult {
     readonly status: 'created' | 'present'
+    /** Keys added to a present contract from the retired install-wide config. */
+    readonly seeded: readonly string[]
     readonly stack: GateContractStack
     /** The effective contract (loaded or freshly resolved) — drives the CI render (Decision 53). */
     readonly contract: GateContract
@@ -320,9 +326,23 @@ export async function preflightGateContract(opts: ResolveGatesOptions): Promise<
         throw invalidContractError(load.error)
     }
     if (load.state === 'ok') {
-        return load.contract
+        return withSeed(load.contract, opts.seed)
     }
     return resolveGateContract(opts)
+}
+
+/** A valid contract plus the seed keys it lacks; validated so a bad config value refuses. */
+function withSeed(contract: GateContract, seed: ContractSeed | undefined): GateContract {
+    const missing = missingSeed(contract, seed)
+    if (Object.keys(missing).length === 0) {
+        return contract
+    }
+    const merged = GateContractSchema.safeParse({...contract, ...missing})
+    if (!merged.success) {
+        const issues = merged.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')
+        throw new Error(`scaffold: the retired config values cannot be seeded into ${GATE_CONTRACT_REL} (${issues})`)
+    }
+    return merged.data
 }
 
 /**
@@ -335,12 +355,17 @@ export async function ensureGateContract(opts: ResolveGatesOptions): Promise<Gat
     if (load.state === 'invalid') {
         throw invalidContractError(load.error)
     }
+    const dest = join(opts.targetRoot, GATE_CONTRACT_REL)
     if (load.state === 'ok') {
-        return {status: 'present', stack: load.contract.stack, contract: load.contract}
+        const seeded = Object.keys(missingSeed(load.contract, opts.seed))
+        const contract = withSeed(load.contract, opts.seed)
+        if (seeded.length > 0) {
+            await writeFile(dest, JSON.stringify(contract, null, 2) + '\n', 'utf8')
+        }
+        return {status: 'present', seeded, stack: contract.stack, contract}
     }
     const contract = await resolveGateContract(opts)
-    const dest = join(opts.targetRoot, GATE_CONTRACT_REL)
     await mkdir(dirname(dest), {recursive: true})
     await writeFile(dest, JSON.stringify(contract, null, 2) + '\n', 'utf8')
-    return {status: 'created', stack: contract.stack, contract}
+    return {status: 'created', seeded: [], stack: contract.stack, contract}
 }

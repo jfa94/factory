@@ -23,6 +23,8 @@ import {
     type HookDecision,
 } from './hook-io.js'
 import {EXIT, type ExitCode} from '../shared/exit-codes.js'
+import {exec} from '../shared/exec.js'
+import {GATE_CONTRACT_REL, parseGateContract} from '../verifier/deterministic/gate-contract.js'
 
 export function inside(root: string, path: string, platform: NodeJS.Platform = process.platform): boolean {
     const fold = platform === 'darwin' || platform === 'win32' ? (p: string) => p.toLowerCase() : (p: string) => p
@@ -94,7 +96,8 @@ export function decideFeatureGuard(
     runs: readonly FeatureRun[],
     dataDir?: string,
     skipped: readonly string[] = [],
-    pluginRoot?: string
+    pluginRoot?: string,
+    e2eDirs: ReadonlyMap<string, string> = new Map()
 ): HookDecision {
     if (input === null) {
         return allow()
@@ -136,7 +139,7 @@ export function decideFeatureGuard(
             }
             const e2eWriter = attempt?.stage === 'e2e-author' && inside(run.worktree, target)
             const e2eHit = [run.root, run.worktree].some((root) => {
-                const suite = resolve(root, 'e2e')
+                const suite = resolve(root, e2eDirs.get(run.run_id) ?? 'e2e')
                 return inside(suite, target) || (isTree(target) && inside(target, suite))
             })
             if (e2eHit && !e2eWriter) {
@@ -170,13 +173,29 @@ export function decideFeatureGuard(
     return allow()
 }
 
+/** The e2e directory the run's base contract names; any failure reading it means `e2e`. */
+async function e2eDirOf(run: FeatureRun): Promise<string> {
+    try {
+        const shown = await exec('git', ['show', `${run.spec.base_sha}:${GATE_CONTRACT_REL}`], {
+            cwd: run.root,
+            timeoutMs: 5_000,
+        })
+        const load = shown.code === 0 ? parseGateContract(shown.stdout) : undefined
+        return load?.state === 'ok' ? (load.contract.e2e?.dir ?? 'e2e') : 'e2e'
+    } catch {
+        return 'e2e'
+    }
+}
+
 export async function runFeatureGuard(_argv: string[] = []): Promise<ExitCode> {
     let decision: HookDecision
     try {
         const input = await readHookInput()
         const dataDir = resolveDataDir()
         const {runs, skipped} = await new FeatureStore(dataDir).listWithSkipped()
-        decision = decideFeatureGuard(input, runs, dataDir, skipped, resolvePluginRoot())
+        const live = runs.filter((run) => !terminal(run))
+        const e2eDirs = new Map(await Promise.all(live.map(async (run) => [run.run_id, await e2eDirOf(run)] as const)))
+        decision = decideFeatureGuard(input, runs, dataDir, skipped, resolvePluginRoot(), e2eDirs)
     } catch (error) {
         decision = deny(
             `Factory feature state cannot be checked: ${error instanceof Error ? error.message : String(error)}`

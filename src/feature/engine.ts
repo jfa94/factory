@@ -1077,7 +1077,7 @@ export class FeatureEngine {
             return this.parked(run)
         }
         if (run.stage === 'prepare') {
-            await this.runtime.prepare(run.root, run.worktree, run.branch, run.accepted_sha)
+            await this.runtime.prepare(run)
             run.stage = run.debug ? 'feature-check' : 'tests'
             return
         }

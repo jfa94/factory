@@ -9,7 +9,7 @@
  * since silently skipping the test gate would degrade the merge gate.)
  *
  * This module makes the worktree a runnable environment BEFORE the gates run:
- * resolve a setup command (operator-configured `quality.setupCommand`, else the
+ * resolve a setup command (the base contract's `setupCommand`, else the
  * lockfile-detected install), run it once in the worktree, and FAIL LOUD on a
  * non-zero exit so a broken environment halts at preflight rather than surfacing
  * as an opaque downstream gate failure (Iron Law 3: fail loud, never blind-retry).
@@ -43,7 +43,7 @@ export interface ProvisionRunResult {
 export interface ProvisionWorktreeArgs {
     /** Absolute worktree path — the cwd the setup command runs in. */
     readonly path: string
-    /** `quality.setupCommand`; when set and non-blank it wins over lockfile detection. */
+    /** The base contract's `setupCommand`; when set and non-blank it wins over lockfile detection. */
     readonly setupCommand?: string | undefined
     /** Injectable file-exists predicate (default: real `fs.access`). */
     readonly fileExists?: (absPath: string) => Promise<boolean>
@@ -58,8 +58,8 @@ export type ProvisionWorktreeFn = (args: ProvisionWorktreeArgs) => Promise<void>
 export const INSTALL_TIMEOUT_MS = 20 * 60_000
 
 async function defaultRun(command: string, cwd: string): Promise<ProvisionRunResult> {
-    // The command is trusted — operator `quality.setupCommand` or a fixed
-    // lockfile-install string — so the `shell` escape hatch is acceptable here.
+    // The command has the trust of the repo's own scripts: the base contract's
+    // `setupCommand` (never the worktree's) or a fixed lockfile-install string — so the `shell` escape hatch is acceptable here.
     const r = await exec(command, [], {cwd, shell: true, timeoutMs: INSTALL_TIMEOUT_MS})
     return {code: r.code, stderr: r.stderr, stdout: r.stdout}
 }

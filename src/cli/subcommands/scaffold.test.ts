@@ -59,7 +59,14 @@ interface GateEntryFixture {
 interface GateContractFixture {
     // The scaffolder always emits an entry per known gate, so these are required
     // (not `Record<string, …>` — that would make every `.contracted` read `| undefined`).
-    gates: Record<'test' | 'type' | 'build' | 'tdd' | 'mutation' | 'coverage' | 'sast' | 'lint', GateEntryFixture>
+    gates: Record<'test' | 'type' | 'build' | 'mutation' | 'coverage' | 'sast' | 'lint', GateEntryFixture> & {
+        tdd?: unknown
+    }
+    securityCommand?: string
+    mutationScoreTarget?: number
+    setupCommand?: string
+    branches?: string[]
+    env?: Record<string, string>
 }
 
 let root: string
@@ -1106,7 +1113,7 @@ describe('runScaffold', () => {
             expect(contract.gates.test).toEqual({contracted: true})
             expect(contract.gates.type).toEqual({contracted: true})
             expect(contract.gates.build).toEqual({contracted: true})
-            expect(contract.gates.tdd).toEqual({contracted: true})
+            expect(contract.gates.tdd).toBeUndefined()
             expect(contract.gates.mutation).toEqual({contracted: true}) // stryker devDep in fixture
             expect(contract.gates.coverage).toEqual({contracted: true}) // coverage-v8 devDep (S8)
             expect(contract.gates.sast.contracted).toBe(false) // no securityCommand configured
@@ -1124,6 +1131,34 @@ describe('runScaffold', () => {
             expect(report.gates_contract).toBe('created')
             const contract = JSON.parse(await readFile(gatesPath(), 'utf8')) as GateContractFixture
             expect(contract.gates.sast).toEqual({contracted: true})
+            expect(contract.securityCommand).toBe('semgrep --config auto --error')
+        })
+
+        it('seeds only the absent contract keys from retired config and reports them', async () => {
+            await runScaffold(baseArgs())
+            const before = JSON.parse(await readFile(gatesPath(), 'utf8')) as GateContractFixture
+            await writeFile(gatesPath(), JSON.stringify({...before, mutationScoreTarget: 70}), 'utf8')
+            const legacy = {
+                ...cfg,
+                quality: {...cfg.quality, mutationScoreTarget: 90, setupCommand: 'pnpm i', gateEnv: {API_URL: 'x'}},
+            }
+            const report = await runScaffold({...baseArgs(), config: legacy})
+            expect(report.gates_contract).toBe('present')
+            expect(report.files_updated).toContain('.factory/gates.json')
+            const after = JSON.parse(await readFile(gatesPath(), 'utf8')) as GateContractFixture
+            expect(after.mutationScoreTarget).toBe(70)
+            expect(after.setupCommand).toBe('pnpm i')
+            expect(after.env).toEqual({API_URL: 'x'})
+            expect(after.branches).toBeUndefined()
+
+            const again = await runScaffold({...baseArgs(), config: legacy})
+            expect(again.files_updated).not.toContain('.factory/gates.json')
+        })
+
+        it('refuses an invalid retired value instead of writing it into the contract', async () => {
+            const bad = {...cfg, git: {...cfg.git, qualityGateExtraBranches: ['!main']}}
+            await expect(runScaffold({...baseArgs(), config: bad})).rejects.toThrow(/cannot be seeded[\s\S]*branches/)
+            expect(existsSync(gatesPath())).toBe(false)
         })
 
         it('REFUSES below the npm floor, naming every shortfall; writes nothing', async () => {

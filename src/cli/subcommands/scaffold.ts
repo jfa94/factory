@@ -59,7 +59,7 @@ import {
 import {FeatureStore} from '../../feature/store.js'
 import {terminal} from '../../feature/schema.js'
 import {ensureTargetSettings, buildTargetDataDirRules, type TargetDataDirRules} from './target-settings.js'
-import {ensureGateContract, preflightGateContract, recommendFastCheck} from './scaffold-gates.js'
+import {ensureGateContract, preflightGateContract, recommendFastCheck, type ContractSeed} from './scaffold-gates.js'
 import {loadScaffoldLock, saveScaffoldLock, sha256Hex, SCAFFOLD_LOCK_REL, type ScaffoldLock} from './scaffold-lock.js'
 import {GATE_CONTRACT_REL, mutationRoots, requiredCheckExtras} from '../../verifier/deterministic/gate-contract.js'
 import type {GateContract, GateContractStack} from '../../verifier/deterministic/gate-contract.js'
@@ -91,7 +91,7 @@ creating a run. Existing valid contracts and customized seed configs are preserv
 Pristine managed files update automatically; customized managed files refuse before
 writes unless --force-managed is supplied. Playwright seeds require a declared
 @playwright/test dependency; scaffold does not install it.
-Build environment comes from quality.gateEnv.`
+Build environment comes from the contract's env.`
 /**
  * The `.gitignore` lines scaffold guarantees. Two invariants drive the list:
  *
@@ -352,7 +352,7 @@ interface LockState {
  *                        else `present`
  *
  * `transform` renders the template text before write/compare (managed files only,
- * e.g. injecting the resolved gateEnv into `quality-gate.yml`). Because drift is
+ * e.g. injecting the contract's env into `quality-gate.yml`). Because drift is
  * measured against the RENDERED template, an injected managed file stays
  * byte-identical across re-runs — no spurious `updated` flag.
  */
@@ -598,20 +598,30 @@ async function ensurePrettierignore(root: string, lists: FileLists): Promise<voi
     await ensureIgnoreFile(root, '.prettierignore', PRETTIERIGNORE_ENTRIES, lists)
 }
 
+/** The retired install-wide config values (Decision 18) that scaffold seeds into the contract. */
+function contractSeed(config: Config): ContractSeed {
+    return {
+        branches: config.git.qualityGateExtraBranches,
+        env: config.quality.gateEnv,
+        setupCommand: config.quality.setupCommand,
+        securityCommand: config.quality.securityCommand,
+        mutationScoreTarget: config.quality.mutationScoreTarget,
+    }
+}
+
 /** The render transform for a managed CI-net file (shared by preflight + pass 2b). */
 function managedTransform(
     rel: string,
     contract: GateContract,
     facts: WorkflowFacts,
-    config: Config,
     baseBranch: string
 ): ((text: string) => string) | undefined {
     if (rel === QUALITY_GATE_REL) {
-        const extraBranches = config.git.qualityGateExtraBranches
+        const extraBranches = contract.branches ?? []
         return (text) =>
             injectGateEnvIntoWorkflow(
                 renderQualityGate(text, {contract, ...facts, baseBranch, extraBranches}),
-                config.quality.gateEnv
+                contract.env ?? {}
             )
     }
     if (rel === MUTATION_NIGHTLY_REL) {
@@ -682,7 +692,7 @@ async function preflightManagedFiles(
             continue
         }
         const destText = await readFile(dest, 'utf8')
-        const transform = managedTransform(entry.rel, contract, facts, opts.config, opts.baseBranch)
+        const transform = managedTransform(entry.rel, contract, facts, opts.baseBranch)
         const text = await readFile(src, 'utf8')
         const rendered = transform ? transform(text) : text
         if (destText === rendered) {
@@ -792,7 +802,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     ).map((e) => e.rel)
     const preflightContract = await preflightGateContract({
         targetRoot: opts.targetRoot,
-        securityCommand: opts.config.quality.securityCommand,
+        seed: contractSeed(opts.config),
         waiveMutation: opts.waiveMutation === true,
         waiveCoverage: opts.waiveCoverage === true,
         projectedSeedFiles,
@@ -864,11 +874,17 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     //    (test/type/build equivalents uncontractable).
     const gates = await ensureGateContract({
         targetRoot: opts.targetRoot,
-        securityCommand: opts.config.quality.securityCommand,
+        seed: contractSeed(opts.config),
         waiveMutation: opts.waiveMutation === true,
         waiveCoverage: opts.waiveCoverage === true,
     })
-    if (gates.status === 'created') {
+    if (gates.seeded.length > 0) {
+        lists.updated.push(GATE_CONTRACT_REL)
+        log.info(
+            `seeded ${gates.seeded.join(', ')} into ${GATE_CONTRACT_REL} from the retired install-wide config — ` +
+                'COMMIT it, then remove those config keys'
+        )
+    } else if (gates.status === 'created') {
         lists.created.push(GATE_CONTRACT_REL)
         log.info(
             `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) — COMMIT it; 'factory run' requires the contract tracked`
@@ -907,7 +923,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
 
     // 2b. The managed CI net, RENDERED from the contract (Decision 53): one source
     //     of truth for the local GateRunner and CI. quality-gate.yml gets the
-    //     per-stack setup + gate steps plus the configured quality.gateEnv. Non-npm
+    //     per-stack setup + gate steps plus the contract's env. Non-npm
     //     stacks get no CI net — the render supports npm-stack repos only, and a
     //     hardcoded workflow would fail at its install step (fail loud, not broken).
     if (gates.contract.stack === 'npm') {
@@ -929,7 +945,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             if (entry.rel === MUTATION_NIGHTLY_REL && !gates.contract.gates.mutation.contracted) {
                 continue
             }
-            const transform = managedTransform(entry.rel, gates.contract, facts, opts.config, opts.baseBranch)
+            const transform = managedTransform(entry.rel, gates.contract, facts, opts.baseBranch)
             await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock, transform)
         }
         // Persist the CI-net hashes now, before the stale-nightly removal below can

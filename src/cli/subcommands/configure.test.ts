@@ -69,19 +69,19 @@ describe('factory configure', () => {
         const code = await configureCommand.run([])
         expect(code).toBe(EXIT.OK)
         const cfg = out()
-        expect(cfg).toHaveProperty('quality.mutationScoreTarget')
+        expect(cfg).toHaveProperty('quality.coverageRegressionTolerancePct')
         expect(cfg).toHaveProperty('quota.hourlyThresholds')
         expect(existsSync(join(dataDir, 'config.json'))).toBe(false) // read-only path wrote nothing
     })
 
     it('--set persists a SPARSE overlay (only the edited key) and echoes the resolved config', async () => {
-        const code = await configureCommand.run(['--set', 'quality.mutationScoreTarget=25'])
+        const code = await configureCommand.run(['--set', 'quality.coverageRegressionTolerancePct=25'])
         expect(code).toBe(EXIT.OK)
-        expect(out().quality.mutationScoreTarget).toBe(25)
+        expect(out().quality.coverageRegressionTolerancePct).toBe(25)
 
         // On-disk overlay is sparse: it contains ONLY the edited path, not all defaults.
         const overlay = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
-        expect(overlay).toEqual({quality: {mutationScoreTarget: 25}})
+        expect(overlay).toEqual({quality: {coverageRegressionTolerancePct: 25}})
     })
 
     it('--set developRequiredStatusChecks persists only the edited key', async () => {
@@ -104,28 +104,23 @@ describe('factory configure', () => {
         expect(overlay.git.baseBranch).toBe('develop') // bare string
     })
 
-    it('--set creates a nested gateEnv record leaf and round-trips it', async () => {
-        const code = await configureCommand.run([
-            '--set',
-            'quality.gateEnv.NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321',
-            '--set',
-            'quality.gateEnv.NEXT_PUBLIC_SUPABASE_KEY=ci-placeholder',
-        ])
-        expect(code).toBe(EXIT.OK)
-        expect(out().quality.gateEnv).toEqual({
-            NEXT_PUBLIC_SUPABASE_URL: 'http://localhost:54321',
-            NEXT_PUBLIC_SUPABASE_KEY: 'ci-placeholder',
-        })
-        // Sparse overlay holds only the nested leaves.
-        const overlay = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
-        expect(overlay).toEqual({
-            quality: {
-                gateEnv: {
-                    NEXT_PUBLIC_SUPABASE_URL: 'http://localhost:54321',
-                    NEXT_PUBLIC_SUPABASE_KEY: 'ci-placeholder',
-                },
-            },
-        })
+    it.each([
+        ['quality.gateEnv.NEXT_PUBLIC_URL=x', 'quality.gateEnv', 'env'],
+        ['quality.setupCommand=pnpm i', 'quality.setupCommand', 'setupCommand'],
+        ['quality.securityCommand=semgrep scan', 'quality.securityCommand', 'securityCommand'],
+        ['quality.mutationScoreTarget=85', 'quality.mutationScoreTarget', 'mutationScoreTarget'],
+        ['git.qualityGateExtraBranches=["main"]', 'git.qualityGateExtraBranches', 'branches'],
+    ])('--set %s is refused: the key moved to the contract', async (token, key, contractKey) => {
+        await writeFile(join(dataDir, 'config.json'), '{"git":{"baseBranch":"develop"}}')
+        expect(await configureCommand.run(['--set', token])).toBe(EXIT.USAGE)
+        expect(stderr.join('')).toContain(`'${key}' is retired: set '${contractKey}' in .factory/gates.json`)
+        expect(await readFile(join(dataDir, 'config.json'), 'utf8')).toBe('{"git":{"baseBranch":"develop"}}')
+    })
+
+    it('--unset still removes a retired key', async () => {
+        await writeFile(join(dataDir, 'config.json'), '{"quality":{"gateEnv":{"A":"1"}}}')
+        expect(await configureCommand.run(['--unset', 'quality.gateEnv'])).toBe(EXIT.OK)
+        expect(JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8'))).toEqual({})
     })
 
     it('--get prints a single resolved value', async () => {
@@ -137,21 +132,22 @@ describe('factory configure', () => {
     })
 
     it('--unset reverts a key to its default and prunes the empty parent', async () => {
-        await configureCommand.run(['--set', 'quality.mutationScoreTarget=25'])
-        const defaultPct = (await import('../../config/index.js')).defaultConfig().quality.mutationScoreTarget
+        await configureCommand.run(['--set', 'quality.coverageRegressionTolerancePct=25'])
+        const defaultPct = (await import('../../config/index.js')).defaultConfig().quality
+            .coverageRegressionTolerancePct
 
         stdout.length = 0
-        const code = await configureCommand.run(['--unset', 'quality.mutationScoreTarget'])
+        const code = await configureCommand.run(['--unset', 'quality.coverageRegressionTolerancePct'])
         expect(code).toBe(EXIT.OK)
-        expect(out().quality.mutationScoreTarget).toBe(defaultPct)
+        expect(out().quality.coverageRegressionTolerancePct).toBe(defaultPct)
         // The now-empty `quality` overlay object is pruned.
         const overlay = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
         expect(overlay).toEqual({})
     })
 
     it('rejects an out-of-schema value LOUDLY without persisting it', async () => {
-        // mutationScoreTarget must be 0..100; 999 is a schema violation → throw (not USAGE).
-        await expect(configureCommand.run(['--set', 'quality.mutationScoreTarget=999'])).rejects.toThrow()
+        // coverageRegressionTolerancePct must be >= 0; -1 is a schema violation → throw (not USAGE).
+        await expect(configureCommand.run(['--set', 'quality.coverageRegressionTolerancePct=-1'])).rejects.toThrow()
         // Nothing persisted.
         expect(existsSync(join(dataDir, 'config.json'))).toBe(false)
     })
@@ -159,13 +155,13 @@ describe('factory configure', () => {
     it('multiple --set tokens apply in one atomic write', async () => {
         const code = await configureCommand.run([
             '--set',
-            'quality.mutationScoreTarget=30',
+            'quality.coverageRegressionTolerancePct=30',
             '--set',
             'git.rollupCiWaitMinutes=5',
         ])
         expect(code).toBe(EXIT.OK)
         const overlay = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
-        expect(overlay).toEqual({quality: {mutationScoreTarget: 30}, git: {rollupCiWaitMinutes: 5}})
+        expect(overlay).toEqual({quality: {coverageRegressionTolerancePct: 30}, git: {rollupCiWaitMinutes: 5}})
     })
 
     it('--get combined with --set is a USAGE error', async () => {
@@ -179,7 +175,7 @@ describe('factory configure', () => {
     })
 
     it('--get rejects traversing into a non-object leaf', async () => {
-        await expect(configureCommand.run(['--get', 'quality.mutationScoreTarget.foo'])).rejects.toThrow(
+        await expect(configureCommand.run(['--get', 'quality.coverageRegressionTolerancePct.foo'])).rejects.toThrow(
             /not an object/
         )
     })

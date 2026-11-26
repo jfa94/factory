@@ -4,8 +4,10 @@ import {ConfigSchema, defaultConfig} from './schema.js'
 describe('ConfigSchema', () => {
     it('an empty object parses to a fully-defaulted config', () => {
         const cfg = ConfigSchema.parse({})
-        // Quality defaults (from the bash gate scripts).
-        expect(cfg.quality.mutationScoreTarget).toBe(80)
+        // Quality defaults; the retired contract keys have none.
+        expect(cfg.quality.mutationScoreTarget).toBeUndefined()
+        expect(cfg.quality.gateEnv).toBeUndefined()
+        expect(cfg.git.qualityGateExtraBranches).toBeUndefined()
         expect(cfg.quality.coverageRegressionTolerancePct).toBe(0.5)
         expect(cfg.quality.securityRedactFindings).toBe(true)
         // Quota defaults.
@@ -75,8 +77,7 @@ describe('ConfigSchema', () => {
         expect(cfg.quality.setupCommand).toBe('pnpm install --frozen-lockfile')
     })
 
-    it('quality.gateEnv defaults to {} and round-trips a string map', () => {
-        expect(ConfigSchema.parse({}).quality.gateEnv).toEqual({})
+    it('quality.gateEnv is optional and round-trips a string map', () => {
         const cfg = ConfigSchema.parse({
             quality: {
                 gateEnv: {

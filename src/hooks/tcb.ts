@@ -24,9 +24,9 @@
  *                                     reviews), `specs/**` (the durable spec
  *                                     store), and `config.json` (the operator
  *                                     config — protecting it closes the vector
- *                                     where an implementer could write a
- *                                     `quality.setupCommand` that runs arbitrary
- *                                     shell code at provision time). The holdout
+ *                                     where an implementer could change
+ *                                     which plugin data directory or config the
+ *                                     next run reads). The holdout
  *                                     answer-key lives under
  *                                     `runs/<run>/holdouts/**` (Δ Y) and must be
  *                                     neither writable nor (via holdout-guard)

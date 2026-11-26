@@ -10,7 +10,7 @@ The single `GateRunner` orchestrates the per-gate strategies. The gate ids, in
 canonical order:
 
 ```
-test → tdd → coverage → mutation → sast → type → lint → build
+test → coverage → mutation → sast → type → lint → build
 ```
 
 ## Gates by stage
@@ -34,9 +34,9 @@ repair; output with no recognised summary parks the run as an environment fault.
 A test path is a file with a test suffix, or any file under a root `spec/`
 directory, a `tests/`, `test/`, `__tests__/` or `__mocks__/` directory, or a
 `test-utils.*`, `vitest.setup.*` or `jest.setup.*` helper; under a nested `spec/`
-directory only suffixed files count. The `tdd` gate id is not run as a gate strategy by the feature
-engine; ordering is checked directly at `task-check` (see
-[The TDD check](#the-tdd-check)).
+directory only suffixed files count. Test-before-implementation ordering is not a gate id; the
+engine checks it directly at `task-check` (see [The TDD check](#the-tdd-check)). A contract
+that still carries a `gates.tdd` entry loads, and the entry is ignored.
 
 ### RED at the tests stage
 
@@ -139,17 +139,16 @@ Diff scoping applies only at the tests stage. Every other stage runs the full
 suite (see [Gates by stage](#gates-by-stage)). A contracted test command always
 runs as-is.
 
-## CI-parity gate env (`quality.gateEnv`)
+## CI-parity gate env (contract `env`)
 
-`quality.gateEnv` is a name→value map of **CI-parity placeholders, not a secret
-store**. Populate it with `factory configure --set quality.gateEnv.<KEY>=<value>`.
-`factory scaffold` renders it into the managed `quality-gate.yml` as an `env:` block,
-so the repo's GitHub CI builds with those values (for example `NEXT_PUBLIC_*` names a
-static prerender needs).
+The contract's `env` is a name→value map of **CI-parity placeholders, not a secret
+store**. `factory scaffold` renders it into the managed `quality-gate.yml` as an
+`env:` block, so the repo's GitHub CI builds with those values (for example
+`NEXT_PUBLIC_*` names a static prerender needs).
 
-The v2 feature runtime also merges the map over `process.env` for every local gate
-command and the TDD commit inspection (`defaultGateTools(gateEnv)`). See
-[configuration.md](./configuration.md#gateenv--ci-parity-placeholders).
+The feature runtime also merges the map, read from the run's base commit, over
+`process.env` for every local gate command. See
+[configuration.md](./configuration.md#env--ci-parity-placeholders).
 
 ## Which gates CI mirrors (the render partition, S2)
 
@@ -162,10 +161,9 @@ pins that split explicitly so local-green can never silently diverge from CI-gre
   steps (mutation via its own begin/end region, the other four as plain `- run:`
   steps). CI mirrors these so a task that passes the local gate also passes the repo's
   own CI on the shipped commit. See [Mutation in CI](#mutation-in-ci).
-- `LOCAL_ONLY_GATES` = `tdd`, `coverage`, `sast` — enforced locally but
-  **not** rendered into CI:
-    - `tdd` needs the unsquashed task history (commit ordering); CI only ever sees
-      the squashed merge, so the check cannot run there.
+- `LOCAL_ONLY_GATES` = `coverage`, `sast` — enforced locally but
+  **not** rendered into CI (the TDD ordering check, not a gate id, also runs only
+  locally: it needs the unsquashed task history):
     - `coverage` compares a head and a base measurement taken in local worktrees —
       no CI analogue.
     - `sast` is deliberately local for now (a plain command gate, so a future CI step
@@ -244,11 +242,10 @@ preflight refuses to start when protection does not satisfy it. See
 
 | Gate       | Checks                                                                                                                                                                                                                                         | Fail-closed when                                                                                                                                                                |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test`     | The vitest-runnable changed test files pass (diff-scoped). Pure non-JS/non-runnable test sets (pgTAP, Go, `.d.ts`…) are **skipped** (not applicable — execution-only gate, `tdd` owns existence).                                              | Runnable tests fail or cannot run.                                                                                                                                              |
-| `tdd`      | Tests precede implementation on the unsquashed task history (test-before-impl commit ordering).                                                                                                                                                | An impl commit lands with no preceding failing-test commit.                                                                                                                     |
+| `test`     | The vitest-runnable changed test files pass (diff-scoped). Pure non-JS/non-runnable test sets (pgTAP, Go…) are **skipped** (not applicable — execution-only gate; RED evidence owns existence).                                                         | Runnable tests fail or cannot run.                                                                                                                                              |
 | `coverage` | Measures head (task worktree) and base (ephemeral detached worktree) with vitest's json-summary coverage reporter; no metric (`lines`, `branches`, `functions`, `statements`) regressed by more than `quality.coverageRegressionTolerancePct`. | Either measurement fails (command error, summary missing/invalid), the base ref is unresolvable, or no coverage command is derivable from a non-vitest test command. See below. |
-| `mutation` | Mutation score (derived in-engine from the stock json report's per-file mutants) meets `quality.mutationScoreTarget`. Scope = mutable `.ts` under the contracted `gates.mutation.roots` (default `["src"]`).                                   | Score below target, or no score is derivable from a present report (non-empty scope).                                                                                           |
-| `sast`     | `quality.securityCommand` (allowlisted runners only) exits 0. Skipped when unset.                                                                                                                                                              | Findings present (exit 1 is non-blocking under `quality.securityAllowFailures`), or any other non-zero exit.                                                                    |
+| `mutation` | Mutation score (derived in-engine from the stock json report's per-file mutants) meets the contract's `mutationScoreTarget` (default 80). Scope = mutable `.ts` under the contracted `gates.mutation.roots` (default `["src"]`).                                   | Score below target, or no score is derivable from a present report (non-empty scope).                                                                                           |
+| `sast`     | The contract's `securityCommand` (allowlisted runners only) exits 0. Skipped when unset.                                                                                                                                                       | Findings present (exit 1 is non-blocking under `quality.securityAllowFailures`), or any other non-zero exit.                                                                    |
 | `type`     | The project type-check passes.                                                                                                                                                                                                                 | Type errors.                                                                                                                                                                    |
 | `lint`     | The linter passes with zero warnings.                                                                                                                                                                                                          | Lint errors.                                                                                                                                                                    |
 | `build`    | The project builds.                                                                                                                                                                                                                            | Build fails.                                                                                                                                                                    |
@@ -351,7 +348,7 @@ mutation` to opt out; `--waive mutation` wins even when Stryker is installed.
   honored as a fast path. No special reporter config is required.
 - **A derivable score overrides the exit code.** Target repos gate CI via Stryker's
   `break: N` threshold, which exits non-zero when CI's bar isn't met. That bar is
-  independent of `quality.mutationScoreTarget`, so a present report with a derivable
+  independent of the contract's `mutationScoreTarget`, so a present report with a derivable
   score is compared against the factory's target **regardless** of the exit code.
   Only when no score is derivable does a non-zero exit decide (`stryker-failed`) — a
   crash before scoring.
@@ -385,7 +382,7 @@ mutation` to opt out; `--waive mutation` wins even when Stryker is installed.
 ### Mutation in CI
 
 The scaffolded `quality-gate.yml` triggers on `pull_request` into the resolved
-base branch plus any `git.qualityGateExtraBranches`
+base branch plus the contract's `branches`
 (`branches: [<base branch>, <extra>...]`, duplicates collapsed). Its mutation jobs carry no base-ref
 condition, so mutation runs on every such PR, including the factory's feature PR.
 The `Mutation Testing` aggregator job reports the matrix outcome under that single

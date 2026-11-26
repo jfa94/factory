@@ -24,7 +24,7 @@ stay visible). You never hand-edit `config.json`.
 
 ```bash
 factory configure                 # print the full resolved config (defaults + overlay) as JSON
-factory configure --get <key>     # print one resolved value, e.g. --get quality.mutationScoreTarget
+factory configure --get <key>     # print one resolved value, e.g. --get git.rollupCiWaitMinutes
 ```
 
 ## Change
@@ -39,9 +39,9 @@ factory configure --unset <key>         # repeatable; reverts the key to its def
 error and **nothing is written**. Examples:
 
 ```bash
-factory configure --set quality.mutationScoreTarget=85
+factory configure --set quality.coverageRegressionTolerancePct=1
 factory configure --set git.rollupCiWaitMinutes=45
-factory configure --unset quality.securityCommand
+factory configure --unset quality.securityCommand   # a retired key: unset still works
 ```
 
 ## The settings (canonical keys + defaults)
@@ -52,29 +52,16 @@ These are the keys the schema actually reads. Run `factory configure` to see liv
 
 | Key                              | Default | Meaning                                                      |
 | -------------------------------- | ------- | ------------------------------------------------------------ |
-| `mutationScoreTarget`            | 80      | Min mutation score (%)                                       |
 | `coverageRegressionTolerancePct` | 0.5     | Max coverage drop (pp) before the gate fails                 |
-| `securityCommand`                | —       | Local `sast` gate command (unset: skipped)                   |
 | `securityAllowFailures`          | false   | Treat findings (exit 1) as non-blocking; a crash still fails |
 | `securityRedactFindings`         | true    | Redact secrets from the persisted findings artifact          |
-| `gateEnv`                        | {}      | Env vars injected into every gate command (CI parity)        |
 
-> **`quality.gateEnv`** mirrors your CI build step's env so the verifier floor measures the
-> code, not a missing-env build crash. The gates run `build`/`test`/`type`/`lint`/`security`
-> in a fresh worktree with no `.env.local`; if your CI injects placeholders for the same
-> build (e.g. a Next.js static prerender that needs `NEXT_PUBLIC_*`), set them here as a
-> name→value map. **Placeholders only — not a secret store.** Set each leaf individually:
->
-> ```bash
-> factory configure --set quality.gateEnv.NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321
-> factory configure --set quality.gateEnv.NEXT_PUBLIC_SUPABASE_KEY=ci-placeholder
-> ```
->
-> A purely numeric value is JSON-coerced to a number (rejected by the string-only schema) —
-> quote it: `--set quality.gateEnv.PORT='"54321"'`.
->
-> `factory scaffold` **renders the configured `gateEnv` into the managed `quality-gate.yml`**
-> so one config feeds both the local gate and CI (see [/factory:scaffold](./scaffold.md)).
+> **Moved to the repository contract.** `quality.gateEnv`, `quality.setupCommand`,
+> `quality.securityCommand`, `quality.mutationScoreTarget` and `git.qualityGateExtraBranches`
+> are retired: set `env`, `setupCommand`, `securityCommand`, `mutationScoreTarget` and
+> `branches` in the repo's committed `.factory/gates.json` instead (see
+> `docs/reference/configuration.md`). `--set` refuses them; `--unset` removes them. While one
+> is still set, `factory scaffold` copies it into a contract that lacks the key, once.
 
 ### Spec apex gate (`spec.*`)
 
@@ -98,7 +85,6 @@ These are the keys the schema actually reads. Run `factory configure` to see liv
 | ----------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `baseBranch`                  | unset                                    | Feature base and PR target; unset uses `develop` if origin has it, else origin's default branch. An explicit value must exist on origin                                                                                                                                                                |
 | `developRequiredStatusChecks` | Quality, Mutation Testing, Security Scan | Checks scaffold and run preflight require on the base branch                                                                                                                                                                                                                                           |
-| `qualityGateExtraBranches`    | []                                       | Extra PR targets for the rendered quality-gate workflow only, e.g. `["main"]` for release PRs; the base branch is always included. GitHub globs like `release/*` work; `!` negation is rejected. Mutation also runs on these PRs, so a release PR into `main` mutates the whole develop-to-main change |
 | `rollupCiWaitMinutes`         | 30                                       | Minutes delivery waits with no required check running before parking the run as `ci`; a running check restarts the clock                                                                                                                                                                               |
 
 ### Run (`run.*`)

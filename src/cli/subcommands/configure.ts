@@ -24,6 +24,7 @@ import {
     unsetAtPath,
     getAtPath,
     ConfigSchema,
+    retiredKeyMessage,
 } from '../../config/index.js'
 import {withUsageGuard, type Subcommand} from '../registry-types.js'
 
@@ -37,7 +38,7 @@ Usage:
 
 Values parse as JSON when possible (numbers, booleans, arrays); otherwise as a
 bare string. Examples:
-  factory configure --set quality.mutationScoreTarget=85
+  factory configure --set quality.coverageRegressionTolerancePct=1
   factory configure --set git.baseBranch=develop
   factory configure --set git.rollupCiWaitMinutes=45`
 
@@ -71,6 +72,10 @@ async function run(argv: string[]): Promise<ExitCode> {
     const setPaths: string[][] = []
     for (const token of sets) {
         const {path, value} = parseSetToken(token)
+        const retired = retiredKeyMessage(path.join('.'))
+        if (retired !== undefined) {
+            throw new UsageError(retired)
+        }
         raw = setAtPath(raw, path, value)
         setPaths.push(path)
     }

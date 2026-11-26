@@ -1,6 +1,6 @@
 /**
- * Render the resolved `quality.gateEnv` INTO the managed `quality-gate.yml` so one
- * config is the single source of truth for both the factory's local merge gate and
+ * Render the contract's `env` INTO the managed `quality-gate.yml` so one
+ * contract is the single source of truth for both the factory's local merge gate and
  * the repo's GitHub CI. `factory scaffold` genericized the shipped CI template (a
  * shared plugin template can't carry one project's placeholders), leaving the build
  * step with a marker comment; this fills that marker with a real `env:` block.

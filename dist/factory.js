@@ -6284,33 +6284,20 @@ var NEVER = INVALID;
 
 // src/config/schema.ts
 var QualitySchema = external_exports.object({
-  /** Target mutation score (%) for the mutation gate. */
-  mutationScoreTarget: external_exports.number().min(0).max(100).default(80),
+  /** Retired: `mutationScoreTarget` in `.factory/gates.json`; read only to seed it. */
+  mutationScoreTarget: external_exports.number().min(0).max(100).optional(),
   /** Allowed coverage regression (percentage points) before the gate fails. */
   coverageRegressionTolerancePct: external_exports.number().min(0).default(0.5),
-  /** Optional custom SAST/security command (else the built-in semgrep run). */
+  /** Retired: `securityCommand` in `.factory/gates.json`; read only to seed it. */
   securityCommand: external_exports.string().optional(),
   /** Treat security findings as non-blocking when true. */
   securityAllowFailures: external_exports.boolean().default(false),
   /** Redact secrets from the persisted findings artifact (on by default). */
   securityRedactFindings: external_exports.boolean().default(true),
-  /**
-   * Per-worktree environment-prep command run once after the task worktree is
-   * created, BEFORE the deterministic command-gates (test/type/build). When
-   * unset, a lockfile in the worktree is auto-detected (`package-lock.json` →
-   * `npm ci`, `pnpm-lock.yaml`/`yarn.lock` → frozen install); a repo with no
-   * lockfile is a no-op. Set this for non-JS repos or custom setups. Optional.
-   */
+  /** Retired: `setupCommand` in `.factory/gates.json`; read only to seed it. */
   setupCommand: external_exports.string().optional(),
-  /**
-   * Env vars injected into EVERY deterministic gate command (build/test/type/
-   * lint/security), merged over `process.env`. Mirror the repo's CI build-step
-   * env (e.g. the placeholders a Next.js static prerender needs) so the verifier
-   * floor measures the code, not a missing-env build crash. Placeholders only —
-   * NOT a secret store. Values are required strings (an explicit "set this var");
-   * a numeric-looking value must be quoted as JSON at the `--set` boundary.
-   */
-  gateEnv: external_exports.record(external_exports.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "valid POSIX env name"), external_exports.string()).default({})
+  /** Retired: `env` in `.factory/gates.json`; read only to seed it. */
+  gateEnv: external_exports.record(external_exports.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "valid POSIX env name"), external_exports.string()).optional()
 }).default({});
 function nonDecreasing(xs) {
   return xs.every((x, i) => i === 0 || x >= at(xs, i - 1));
@@ -6345,17 +6332,13 @@ var GitSchema = external_exports.object({
    * `git/base-branch.ts`): `develop` if the remote has it, else the remote HEAD.
    */
   baseBranch: external_exports.string().min(1).optional(),
-  /**
-   * Extra PR target branches for the rendered quality-gate workflow only (e.g. a
-   * repo that also gates release PRs into `main`). The base branch is always included.
-   * GitHub glob patterns (`release/*`) pass through; negation (`!x`) is rejected.
-   */
+  /** Retired: `branches` in `.factory/gates.json`; read only to seed it. */
   qualityGateExtraBranches: external_exports.array(
     external_exports.string().regex(
       /^[^!\s]\S*$/,
       "qualityGateExtraBranches: branch names must not start with ! or contain whitespace"
     )
-  ).default([]),
+  ).optional(),
   /**
    * Required status-check contexts of the resolved base branch's protection
    * profile, asserted by scaffold and run preflight and provisioned with `--provision`.
@@ -6494,9 +6477,26 @@ function loadConfig(opts = {}) {
 }
 var RETIRED_KEYS = [
   ["git", "stagingBranch"],
-  ["e2e", "testDir"]
+  ["e2e", "testDir"],
+  ["quality", "gateEnv", "env"],
+  ["quality", "setupCommand", "setupCommand"],
+  ["quality", "securityCommand", "securityCommand"],
+  ["quality", "mutationScoreTarget", "mutationScoreTarget"],
+  ["git", "qualityGateExtraBranches", "branches"]
 ];
 var retiredKeyWarned = /* @__PURE__ */ new Set();
+function retiredKeyMessage(path3) {
+  const entry = RETIRED_KEYS.find(
+    ([section3, key2]) => path3 === `${section3}.${key2}` || path3.startsWith(`${section3}.${key2}.`)
+  );
+  if (entry === void 0) {
+    return void 0;
+  }
+  const [section2, key, contractKey] = entry;
+  const retired = `${section2}.${key}`;
+  const instead = contractKey === void 0 ? "is retired and ignored" : `is retired: set '${contractKey}' in .factory/gates.json instead (factory scaffold seeds it once from this value)`;
+  return `config: '${retired}' ${instead} \u2014 remove it (factory configure --unset ${retired})`;
+}
 function warnRetiredKeys(raw, file) {
   if (typeof raw !== "object" || raw === null) {
     return;
@@ -6507,9 +6507,7 @@ function warnRetiredKeys(raw, file) {
       const id = `${file}:${section2}.${key}`;
       if (!retiredKeyWarned.has(id)) {
         retiredKeyWarned.add(id);
-        log3.warn(
-          `config: '${section2}.${key}' is retired and ignored (${file}) \u2014 remove it (factory configure --unset ${section2}.${key})`
-        );
+        log3.warn(`${retiredKeyMessage(`${section2}.${key}`) ?? ""} (${file})`);
       }
     }
   }
@@ -6646,7 +6644,7 @@ Usage:
 
 Values parse as JSON when possible (numbers, booleans, arrays); otherwise as a
 bare string. Examples:
-  factory configure --set quality.mutationScoreTarget=85
+  factory configure --set quality.coverageRegressionTolerancePct=1
   factory configure --set git.baseBranch=develop
   factory configure --set git.rollupCiWaitMinutes=45`;
 async function run(argv) {
@@ -6672,6 +6670,10 @@ async function run(argv) {
   const setPaths = [];
   for (const token of sets) {
     const { path: path3, value } = parseSetToken(token);
+    const retired = retiredKeyMessage(path3.join("."));
+    if (retired !== void 0) {
+      throw new UsageError(retired);
+    }
     raw = setAtPath(raw, path3, value);
     setPaths.push(path3);
   }
@@ -7139,16 +7141,7 @@ function validateCommand(command, isAllowedRunner) {
 }
 
 // src/verifier/deterministic/gate-id.ts
-var GATE_IDS = [
-  "test",
-  "tdd",
-  "coverage",
-  "mutation",
-  "sast",
-  "type",
-  "lint",
-  "build"
-];
+var GATE_IDS = ["test", "coverage", "mutation", "sast", "type", "lint", "build"];
 
 // src/verifier/deterministic/gate-contract.ts
 var GATE_CONTRACT_REL = ".factory/gates.json";
@@ -7183,15 +7176,46 @@ function isAllowedGateRunner(argv) {
 function validateGateCommand(command) {
   return validateCommand(command, isAllowedGateRunner);
 }
+function isAllowedSecurityRunner(argv) {
+  const runner = runnerName(argv);
+  const a1 = argv[1];
+  switch (runner) {
+    case "semgrep":
+    case "pytest":
+    case "vitest":
+    case "jest":
+    case "mocha":
+    case "phpunit":
+    case "rspec":
+      return true;
+    case "go":
+    case "cargo":
+    case "deno":
+      return a1 === "test";
+    case "bundle":
+      return a1 === "exec" && argv[2] === "rspec";
+    default:
+      return false;
+  }
+}
+function validateSecurityCommand(command) {
+  return validateCommand(command, isAllowedSecurityRunner);
+}
 var MUTATION_DEFAULT_ROOTS = ["src"];
 var ROOT_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
-var RootsSchema = external_exports.array(
-  external_exports.string().refine((r) => r.split("/").every((seg) => ROOT_SEGMENT_RE.test(seg)), {
-    message: "mutation root must be a plain repo-relative directory path (no globs, no leading /)"
-  }).refine((r) => r.split("/").every((seg) => seg !== ".." && seg !== "."), {
-    message: "mutation root must not contain '.' or '..' segments"
-  })
-).nonempty("mutation roots must name at least one directory");
+var directorySchema = (what) => external_exports.string().refine((r) => r.split("/").every((seg) => ROOT_SEGMENT_RE.test(seg)), {
+  message: `${what} must be a plain repo-relative directory path (no globs, no leading /)`
+}).refine((r) => r.split("/").every((seg) => seg !== ".." && seg !== "."), {
+  message: `${what} must not contain '.' or '..' segments`
+});
+var RootsSchema = external_exports.array(directorySchema("mutation root")).nonempty("mutation roots must name at least one directory");
+var commandSchema = (validate) => external_exports.string().superRefine((command, issues) => {
+  const v = validate(command);
+  if (!v.ok) {
+    issues.addIssue({ code: external_exports.ZodIssueCode.custom, message: `${v.reason}: ${v.detail}` });
+  }
+});
+var LineSchema = external_exports.string().refine((s) => s.trim() !== "", { message: "must not be blank" }).refine((s) => !/[\r\n]/.test(s), { message: "must be a single line" });
 var ContractedSchema = external_exports.object({
   contracted: external_exports.literal(true),
   /** Stack-specific command override; validated + only on {@link COMMAND_GATES}. */
@@ -7227,7 +7251,11 @@ var SetupStepSchema = external_exports.object({
 var GateContractSchema = external_exports.object({
   version: external_exports.literal(1),
   stack: external_exports.enum(GATE_CONTRACT_STACKS),
-  gates: external_exports.object(Object.fromEntries(GATE_IDS.map((id) => [id, EntrySchema]))).strict(),
+  gates: external_exports.object({
+    ...Object.fromEntries(GATE_IDS.map((id) => [id, EntrySchema])),
+    /** Retired with the inert tdd gate; accepted so committed contracts still load, and ignored. */
+    tdd: EntrySchema.optional()
+  }).strict(),
   /** CI env-boot steps rendered into the managed workflow (Decision 73). */
   setup_steps: external_exports.array(SetupStepSchema).optional(),
   /**
@@ -7239,7 +7267,23 @@ var GateContractSchema = external_exports.object({
     message: `'${MUTATION_CHECK_CONTEXT}' is managed by config git.developRequiredStatusChecks`
   }).optional(),
   /** Retired with the at-rest baseline profile; accepted so committed contracts still load, and ignored. */
-  requireMutationAtRest: external_exports.boolean().optional()
+  requireMutationAtRest: external_exports.boolean().optional(),
+  /** Extra branches the managed quality-gate workflow runs on. */
+  branches: external_exports.array(external_exports.string().regex(/^[^!\s]\S*$/, "branch names must not start with ! or contain whitespace")).optional(),
+  /** Placeholder environment for gate commands, locally and in CI; never secrets. */
+  env: external_exports.record(external_exports.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "valid POSIX env name"), external_exports.string()).optional(),
+  /** Shell command that provisions a worktree; absent means the lockfile install. */
+  setupCommand: external_exports.string().refine((s) => s.trim() !== "", { message: "must not be blank" }).optional(),
+  /** Security scanner for the sast gate; absent means the gate skips. */
+  securityCommand: commandSchema(validateSecurityCommand).optional(),
+  /** Minimum mutation score; absent means 80. */
+  mutationScoreTarget: external_exports.number().min(0).max(100).optional(),
+  /** CI audit step; absent means the package manager's default, null means no audit step. */
+  auditCommand: LineSchema.nullable().optional(),
+  /** PR title template; `<title>` and `<issue>` are substituted at PR creation. */
+  prTitle: LineSchema.optional(),
+  /** End-to-end suite: a command printing Playwright's JSON report, and the directory it lives in. */
+  e2e: external_exports.object({ command: commandSchema(validateGateCommand), dir: directorySchema("e2e dir") }).strict().optional()
 }).strict().superRefine((contract2, issues) => {
   for (const id of GATE_IDS) {
     const entry = contract2.gates[id];
@@ -7312,6 +7356,21 @@ function requiredCheckExtras(contract2) {
   return {
     requiredChecks: contract2?.requiredChecks ?? []
   };
+}
+function prTitle(contract2, title, issue) {
+  const template = contract2?.prTitle ?? "feat: <title> (#<issue>)";
+  return template.replace(/<title>|<issue>/g, (token) => token === "<title>" ? title : String(issue));
+}
+function e2eSuite(contract2) {
+  const e2e = contract2?.e2e;
+  if (e2e === void 0) {
+    return { argv: ["pnpm", "exec", "playwright", "test", "--reporter=json"], dir: "e2e" };
+  }
+  const v = validateGateCommand(e2e.command);
+  if (!v.ok) {
+    throw new Error(`gate contract: e2e command invalid (${v.reason}: ${v.detail})`);
+  }
+  return { argv: v.argv, dir: e2e.dir };
 }
 function contractCommand(contract2, id) {
   const entry = contract2?.gates[id];
@@ -7445,17 +7504,22 @@ function gatesBlock(opts) {
   lines.push(
     "  # Build-time env for CI parity with the factory's local merge gate. Managed by",
     "  # the factory: `factory scaffold` replaces the marker below with a real `env:`",
-    "  # block rendered from quality.gateEnv (set via `factory configure`). Placeholders",
-    "  # only \u2014 real secrets stay in ${{ secrets.* }}. An empty gateEnv leaves the marker.",
+    "  # block rendered from `env` in .factory/gates.json. Placeholders only \u2014 real",
+    "  # secrets stay in ${{ secrets.* }}. An empty env leaves the marker.",
     "  # factory:gate-env"
   );
   if (opts.scripts["deps:validate"] !== void 0) {
     lines.push(`- run: ${pm === "pnpm" ? "pnpm deps:validate" : "npm run deps:validate"}`);
   }
-  lines.push(
-    `- name: ${pm} audit (production dependencies, high severity)`,
-    pm === "pnpm" ? "  run: pnpm audit --prod --audit-level=high" : "  run: npm audit --omit=dev --audit-level=high"
-  );
+  const audit = opts.contract.auditCommand;
+  if (audit === void 0) {
+    lines.push(
+      `- name: ${pm} audit (production dependencies, high severity)`,
+      pm === "pnpm" ? "  run: pnpm audit --prod --audit-level=high" : "  run: npm audit --omit=dev --audit-level=high"
+    );
+  } else if (audit !== null) {
+    lines.push("- name: Audit (auditCommand in .factory/gates.json)", `  run: ${JSON.stringify(audit)}`);
+  }
   return lines;
 }
 function mutationSetupBlock(opts) {
@@ -9456,12 +9520,12 @@ var DefaultGitProbe = class {
     );
   }
   async commits(base, taskId, opts) {
-    const log15 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
-    if (log15.code !== 0) {
-      throw new Error(`git log ${base}..HEAD failed (code=${log15.code ?? "null"}): ${log15.stderr.trim()}`);
+    const log14 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
+    if (log14.code !== 0) {
+      throw new Error(`git log ${base}..HEAD failed (code=${log14.code ?? "null"}): ${log14.stderr.trim()}`);
     }
-    assertNotTruncated(log15, "git log (tdd classification)");
-    const shas = splitLines(log15.stdout).reverse();
+    assertNotTruncated(log14, "git log (tdd classification)");
+    const shas = splitLines(log14.stdout).reverse();
     const out = [];
     for (const sha of shas) {
       const parents = await this.git(["show", "-s", "--format=%P", sha], opts.cwd);
@@ -9633,6 +9697,11 @@ async function denoHasBuildTask(targetRoot) {
   const tasks = parsed.tasks;
   return typeof tasks?.build === "string";
 }
+function missingSeed(contract2, seed) {
+  return Object.fromEntries(
+    Object.entries(seed ?? {}).filter(([key, value]) => value !== void 0 && !(key in contract2))
+  );
+}
 var yes = { contracted: true };
 var no = (reason) => ({ contracted: false, reason });
 var MUTATION_ROOT_CANDIDATES = [
@@ -9719,10 +9788,9 @@ async function resolveNpm(opts) {
     stack: "npm",
     gates: {
       test: yes,
-      tdd: yes,
       coverage,
       mutation,
-      sast: opts.securityCommand != null && opts.securityCommand.length > 0 ? yes : no("no quality.securityCommand configured"),
+      sast: opts.seed?.securityCommand !== void 0 ? yes : no("no securityCommand in the contract"),
       type: yes,
       lint,
       build: yes
@@ -9736,12 +9804,11 @@ async function resolveDeno(opts) {
     stack: "deno",
     gates: {
       test: { contracted: true, command: "deno test" },
-      tdd: yes,
       coverage: no(
         "waived-by-stack: deno coverage emits lcov, no json-summary \u2014 contract a coverage command that writes coverage/coverage-summary.json or keep waived"
       ),
       mutation: no("waived-by-stack: stryker does not support deno"),
-      sast: opts.securityCommand != null && opts.securityCommand.length > 0 ? yes : no("no quality.securityCommand configured"),
+      sast: opts.seed?.securityCommand !== void 0 ? yes : no("no securityCommand in the contract"),
       type: { contracted: true, command: "deno check ." },
       lint: { contracted: true, command: "deno lint" },
       build
@@ -9756,7 +9823,7 @@ async function resolveGateContract(opts) {
     );
   }
   const contract2 = stack === "npm" ? await resolveNpm(opts) : await resolveDeno(opts);
-  return GateContractSchema.parse(contract2);
+  return withSeed(GateContractSchema.parse(contract2), opts.seed);
 }
 async function recommendFastCheck(targetRoot) {
   if (detectStack(targetRoot) !== "npm") {
@@ -9771,23 +9838,40 @@ async function preflightGateContract(opts) {
     throw invalidContractError(load.error);
   }
   if (load.state === "ok") {
-    return load.contract;
+    return withSeed(load.contract, opts.seed);
   }
   return resolveGateContract(opts);
+}
+function withSeed(contract2, seed) {
+  const missing = missingSeed(contract2, seed);
+  if (Object.keys(missing).length === 0) {
+    return contract2;
+  }
+  const merged = GateContractSchema.safeParse({ ...contract2, ...missing });
+  if (!merged.success) {
+    const issues = merged.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+    throw new Error(`scaffold: the retired config values cannot be seeded into ${GATE_CONTRACT_REL} (${issues})`);
+  }
+  return merged.data;
 }
 async function ensureGateContract(opts) {
   const load = await loadGateContract(opts.targetRoot);
   if (load.state === "invalid") {
     throw invalidContractError(load.error);
   }
+  const dest = join7(opts.targetRoot, GATE_CONTRACT_REL);
   if (load.state === "ok") {
-    return { status: "present", stack: load.contract.stack, contract: load.contract };
+    const seeded = Object.keys(missingSeed(load.contract, opts.seed));
+    const contract3 = withSeed(load.contract, opts.seed);
+    if (seeded.length > 0) {
+      await writeFile2(dest, JSON.stringify(contract3, null, 2) + "\n", "utf8");
+    }
+    return { status: "present", seeded, stack: contract3.stack, contract: contract3 };
   }
   const contract2 = await resolveGateContract(opts);
-  const dest = join7(opts.targetRoot, GATE_CONTRACT_REL);
   await mkdir6(dirname3(dest), { recursive: true });
   await writeFile2(dest, JSON.stringify(contract2, null, 2) + "\n", "utf8");
-  return { status: "created", stack: contract2.stack, contract: contract2 };
+  return { status: "created", seeded: [], stack: contract2.stack, contract: contract2 };
 }
 
 // src/cli/subcommands/scaffold-lock.ts
@@ -9885,7 +9969,7 @@ creating a run. Existing valid contracts and customized seed configs are preserv
 Pristine managed files update automatically; customized managed files refuse before
 writes unless --force-managed is supplied. Playwright seeds require a declared
 @playwright/test dependency; scaffold does not install it.
-Build environment comes from quality.gateEnv.`;
+Build environment comes from the contract's env.`;
 var GITIGNORE_ENTRIES = [
   "# Claude Code local state (factory scaffold guarantee)",
   ".claude/worktrees/",
@@ -10125,12 +10209,21 @@ var PRETTIERIGNORE_ENTRIES = [
 async function ensurePrettierignore(root, lists) {
   await ensureIgnoreFile(root, ".prettierignore", PRETTIERIGNORE_ENTRIES, lists);
 }
-function managedTransform(rel, contract2, facts, config, baseBranch) {
+function contractSeed(config) {
+  return {
+    branches: config.git.qualityGateExtraBranches,
+    env: config.quality.gateEnv,
+    setupCommand: config.quality.setupCommand,
+    securityCommand: config.quality.securityCommand,
+    mutationScoreTarget: config.quality.mutationScoreTarget
+  };
+}
+function managedTransform(rel, contract2, facts, baseBranch) {
   if (rel === QUALITY_GATE_REL) {
-    const extraBranches = config.git.qualityGateExtraBranches;
+    const extraBranches = contract2.branches ?? [];
     return (text) => injectGateEnvIntoWorkflow(
       renderQualityGate(text, { contract: contract2, ...facts, baseBranch, extraBranches }),
-      config.quality.gateEnv
+      contract2.env ?? {}
     );
   }
   if (rel === MUTATION_NIGHTLY_REL) {
@@ -10169,7 +10262,7 @@ async function preflightManagedFiles(opts, lock2, contract2) {
       continue;
     }
     const destText = await readFile8(dest, "utf8");
-    const transform = managedTransform(entry.rel, contract2, facts, opts.config, opts.baseBranch);
+    const transform = managedTransform(entry.rel, contract2, facts, opts.baseBranch);
     const text = await readFile8(src, "utf8");
     const rendered = transform ? transform(text) : text;
     if (destText === rendered) {
@@ -10227,7 +10320,7 @@ async function runScaffold(opts) {
   ).map((e) => e.rel);
   const preflightContract = await preflightGateContract({
     targetRoot: opts.targetRoot,
-    securityCommand: opts.config.quality.securityCommand,
+    seed: contractSeed(opts.config),
     waiveMutation: opts.waiveMutation === true,
     waiveCoverage: opts.waiveCoverage === true,
     projectedSeedFiles
@@ -10277,11 +10370,16 @@ async function runScaffold(opts) {
   reportLock(false);
   const gates = await ensureGateContract({
     targetRoot: opts.targetRoot,
-    securityCommand: opts.config.quality.securityCommand,
+    seed: contractSeed(opts.config),
     waiveMutation: opts.waiveMutation === true,
     waiveCoverage: opts.waiveCoverage === true
   });
-  if (gates.status === "created") {
+  if (gates.seeded.length > 0) {
+    lists.updated.push(GATE_CONTRACT_REL);
+    log8.info(
+      `seeded ${gates.seeded.join(", ")} into ${GATE_CONTRACT_REL} from the retired install-wide config \u2014 COMMIT it, then remove those config keys`
+    );
+  } else if (gates.status === "created") {
     lists.created.push(GATE_CONTRACT_REL);
     log8.info(
       `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) \u2014 COMMIT it; 'factory run' requires the contract tracked`
@@ -10325,7 +10423,7 @@ async function runScaffold(opts) {
       if (entry.rel === MUTATION_NIGHTLY_REL && !gates.contract.gates.mutation.contracted) {
         continue;
       }
-      const transform = managedTransform(entry.rel, gates.contract, facts, opts.config, opts.baseBranch);
+      const transform = managedTransform(entry.rel, gates.contract, facts, opts.baseBranch);
       await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock2, transform);
     }
     await persistLock();
@@ -12759,7 +12857,7 @@ var FeatureEngine = class {
       return this.parked(run4);
     }
     if (run4.stage === "prepare") {
-      await this.runtime.prepare(run4.root, run4.worktree, run4.branch, run4.accepted_sha);
+      await this.runtime.prepare(run4);
       run4.stage = run4.debug ? "feature-check" : "tests";
       return;
     }
@@ -12930,70 +13028,7 @@ var testStrategy = {
   }
 };
 
-// src/verifier/deterministic/tdd-classify.ts
-function classifyCommit(files) {
-  const real = files.filter((f) => f.length > 0);
-  if (real.length === 0) {
-    return "empty";
-  }
-  let kind = "test-only";
-  for (const f of real) {
-    if (!isTestPath(f) && !isDocsPath(f)) {
-      kind = "impl";
-    }
-  }
-  return kind;
-}
-function deriveTddVerdict(commits, exempt) {
-  if (commits.length === 0) {
-    return {
-      ok: false,
-      exempt: false,
-      violations: [],
-      note: "no commits in base..HEAD \u2014 fail-closed (implementer produced nothing)"
-    };
-  }
-  const classed = commits.map((c) => ({
-    sha: c.sha,
-    kind: classifyCommit(c.files),
-    tagged: c.tagged
-  }));
-  const hasImpl = classed.some((c) => c.kind === "impl");
-  if (!hasImpl) {
-    return { ok: true, exempt: false, violations: [], note: "no impl commit (tests/docs only)" };
-  }
-  if (exempt) {
-    return { ok: true, exempt: true, violations: [], note: "task tdd_exempt" };
-  }
-  let seenTestOnly = false;
-  const violations = [];
-  for (const c of classed) {
-    if (c.kind === "test-only" && c.tagged) {
-      seenTestOnly = true;
-    } else if (c.kind === "impl") {
-      if (!c.tagged) {
-        violations.push({ commit: c.sha, reason: "impl-commit-untagged" });
-      } else if (!seenTestOnly) {
-        violations.push({ commit: c.sha, reason: "impl-without-preceding-test" });
-      }
-    }
-  }
-  if (violations.length > 0) {
-    return { ok: false, exempt: false, violations, note: "tdd ordering violation(s)" };
-  }
-  return { ok: true, exempt: false, violations: [], note: "test-before-impl satisfied" };
-}
-
-// src/verifier/deterministic/strategies/tdd.ts
-function isSquashedHistory(commitFiles) {
-  if (commitFiles.length !== 1) {
-    return false;
-  }
-  const files = at(commitFiles, 0);
-  const hasTest = files.some((f) => isTestPath(f));
-  const hasImpl = files.some((f) => !isTestPath(f) && !f.endsWith(".md") && !f.startsWith("docs/"));
-  return hasTest && hasImpl;
-}
+// src/verifier/deterministic/strategies/coverage.ts
 async function resolveBase(tools, baseRef, opts) {
   const remote = `origin/${baseRef}`;
   if (await tools.git.refExists(remote, opts)) {
@@ -13004,35 +13039,6 @@ async function resolveBase(tools, baseRef, opts) {
   }
   return null;
 }
-function verdictToOutcome(verdict) {
-  const detail = verdict.violations.length > 0 ? `${verdict.note}: ${verdict.violations.map((v) => `${v.reason}@${v.commit}`).join(", ")}` : `${verdict.note}${verdict.exempt ? " (exempt)" : ""}`;
-  return ran("tdd", verdict.ok, detail);
-}
-var tddStrategy = {
-  id: "tdd",
-  async run(ctx) {
-    const opts = { cwd: ctx.worktree };
-    const base = await resolveBase(ctx.tools, ctx.baseRef, opts);
-    if (base === null) {
-      return ran("tdd", false, `base_ref_not_found: origin/${ctx.baseRef} and ${ctx.baseRef}`);
-    }
-    const commits = await ctx.tools.git.commits(base, ctx.taskId, opts);
-    if (isSquashedHistory(commits.map((c) => c.files))) {
-      const verdict2 = {
-        ok: true,
-        exempt: false,
-        violations: [],
-        note: "squashed history \u2014 TDD gate no-op"
-      };
-      return verdictToOutcome(verdict2);
-    }
-    const exempt = ctx.exemptReader ? await ctx.exemptReader.isExempt(ctx.taskId) : false;
-    const verdict = deriveTddVerdict(commits, exempt);
-    return verdictToOutcome(verdict);
-  }
-};
-
-// src/verifier/deterministic/strategies/coverage.ts
 var METRICS = ["lines", "branches", "functions", "statements"];
 function round2(x) {
   return Math.round(x * 100) / 100;
@@ -13158,7 +13164,7 @@ function undetected(survivors) {
 var mutationStrategy = {
   id: "mutation",
   async run(ctx) {
-    const target = ctx.config.quality.mutationScoreTarget;
+    const target = ctx.contract?.mutationScoreTarget ?? 80;
     const opts = { cwd: ctx.worktree };
     if (!await hasLocalBin(ctx.tools.fs, "stryker", opts)) {
       return skip("mutation", "no-mutation-binary");
@@ -13207,36 +13213,10 @@ var mutationStrategy = {
 };
 
 // src/verifier/deterministic/strategies/sast.ts
-function isAllowedSecurityRunner(argv) {
-  const runner = runnerName(argv);
-  const a1 = argv[1];
-  const a2 = argv[2];
-  switch (runner) {
-    case "semgrep":
-    case "pytest":
-    case "vitest":
-    case "jest":
-    case "mocha":
-    case "phpunit":
-    case "rspec":
-      return true;
-    case "go":
-    case "cargo":
-    case "deno":
-      return a1 === "test";
-    case "bundle":
-      return a1 === "exec" && a2 === "rspec";
-    default:
-      return false;
-  }
-}
-function validateSecurityCommand(command) {
-  return validateCommand(command, isAllowedSecurityRunner);
-}
 var sastStrategy = {
   id: "sast",
   async run(ctx) {
-    const command = ctx.config.quality.securityCommand;
+    const command = ctx.contract?.securityCommand;
     if (command === void 0 || command.trim().length === 0) {
       return skip("sast", "no-security-command");
     }
@@ -13285,8 +13265,6 @@ function strategyFor(id) {
   switch (id) {
     case "test":
       return testStrategy;
-    case "tdd":
-      return tddStrategy;
     case "coverage":
       return coverageStrategy;
     case "mutation":
@@ -13345,7 +13323,6 @@ var GateRunner = class {
         config: ctx.config,
         tools: ctx.tools,
         full: ctx.full,
-        exemptReader: ctx.exemptReader,
         contract: contract2,
         coverageStore: ctx.coverageStore
       };
@@ -13501,8 +13478,61 @@ async function missingDeclaredModules(failures, root, files, existsAtBase, alias
   return failures.length > 0;
 }
 
+// src/verifier/deterministic/tdd-classify.ts
+function classifyCommit(files) {
+  const real = files.filter((f) => f.length > 0);
+  if (real.length === 0) {
+    return "empty";
+  }
+  let kind = "test-only";
+  for (const f of real) {
+    if (!isTestPath(f) && !isDocsPath(f)) {
+      kind = "impl";
+    }
+  }
+  return kind;
+}
+function deriveTddVerdict(commits, exempt) {
+  if (commits.length === 0) {
+    return {
+      ok: false,
+      exempt: false,
+      violations: [],
+      note: "no commits in base..HEAD \u2014 fail-closed (implementer produced nothing)"
+    };
+  }
+  const classed = commits.map((c) => ({
+    sha: c.sha,
+    kind: classifyCommit(c.files),
+    tagged: c.tagged
+  }));
+  const hasImpl = classed.some((c) => c.kind === "impl");
+  if (!hasImpl) {
+    return { ok: true, exempt: false, violations: [], note: "no impl commit (tests/docs only)" };
+  }
+  if (exempt) {
+    return { ok: true, exempt: true, violations: [], note: "task tdd_exempt" };
+  }
+  let seenTestOnly = false;
+  const violations = [];
+  for (const c of classed) {
+    if (c.kind === "test-only" && c.tagged) {
+      seenTestOnly = true;
+    } else if (c.kind === "impl") {
+      if (!c.tagged) {
+        violations.push({ commit: c.sha, reason: "impl-commit-untagged" });
+      } else if (!seenTestOnly) {
+        violations.push({ commit: c.sha, reason: "impl-without-preceding-test" });
+      }
+    }
+  }
+  if (violations.length > 0) {
+    return { ok: false, exempt: false, violations, note: "tdd ordering violation(s)" };
+  }
+  return { ok: true, exempt: false, violations: [], note: "test-before-impl satisfied" };
+}
+
 // src/verifier/deterministic/tdd-exempt.ts
-var log13 = createLogger("verifier:tdd-exempt");
 function isTddExempt(taskId, tasksJson, packageJson) {
   const list2 = extractTaskList(tasksJson);
   for (const entry of list2) {
@@ -13673,7 +13703,8 @@ var LocalFeatureRuntime = class {
     }
     return result.stdout.trim();
   }
-  async prepare(root, worktree, branch, base) {
+  async prepare(run4) {
+    const { root, worktree, branch, accepted_sha: base } = run4;
     try {
       await access4(join16(worktree, ".git"));
     } catch (error) {
@@ -13694,11 +13725,11 @@ var LocalFeatureRuntime = class {
     if (actual !== branch || !await this.ancestor(worktree, base, await this.head(worktree))) {
       throw new Error("existing feature worktree has a different branch/base; preserved for inspection");
     }
-    await this.provision(worktree);
+    await this.provision(worktree, run4);
   }
-  async provision(path3) {
+  async provision(path3, run4) {
     try {
-      await provisionWorktree({ path: path3, setupCommand: this.config.quality.setupCommand });
+      await provisionWorktree({ path: path3, setupCommand: (await this.contract(run4))?.setupCommand });
     } catch (error) {
       throw infrastructureFailure(
         `worktree setup failed: ${error instanceof Error ? error.message : String(error)}`
@@ -13740,20 +13771,23 @@ var LocalFeatureRuntime = class {
     }
     return parseGateContract(await this.checked("git", ["show", `${sha}:${GATE_CONTRACT_REL}`], run4.root));
   }
+  /** The base contract when valid; an absent or invalid one fails loud in the gate runner instead. */
+  async contract(run4) {
+    const load = await this.baseContract(run4);
+    return load.state === "ok" ? load.contract : void 0;
+  }
   async testsOnly(run4) {
     const task = at(run4.spec.tasks, Math.min(run4.task_index, run4.spec.tasks.length - 1));
-    const commits = await defaultGateTools(this.config.quality.gateEnv).git.commits(
-      run4.task_base_sha,
-      task.task_id,
-      { cwd: run4.worktree }
-    );
+    const commits = await defaultGateTools().git.commits(run4.task_base_sha, task.task_id, { cwd: run4.worktree });
     return commits.every(taggedTestsOnly);
   }
   async checks(run4, stage) {
     const task = at(run4.spec.tasks, Math.min(run4.task_index, run4.spec.tasks.length - 1));
     const full = stage === "slice-check" || stage === "feature-check";
     const gates = stage === "tests" ? ["test"] : full ? ["test", "type", "lint", "build", "coverage", "mutation", "sast"] : ["test", "type", "lint"];
-    const tools = defaultGateTools(this.config.quality.gateEnv);
+    const load = await this.baseContract(run4);
+    const contract2 = load.state === "ok" ? load.contract : void 0;
+    const tools = defaultGateTools(contract2?.env);
     const baseRef = stage === "slice-check" ? run4.slice_base_sha : stage === "feature-check" ? await this.featureBase(run4) : run4.task_base_sha;
     const context = {
       runId: run4.run_id,
@@ -13762,7 +13796,7 @@ var LocalFeatureRuntime = class {
       baseRef,
       config: this.config,
       full,
-      loadContract: () => this.baseContract(run4)
+      loadContract: () => Promise.resolve(load)
     };
     const outputs = [];
     const vitestRuns = [];
@@ -13860,12 +13894,8 @@ var LocalFeatureRuntime = class {
       }
     }
     if (stage === "feature-check" && run4.e2e) {
-      const output = await this.command(
-        "pnpm",
-        ["exec", "playwright", "test", "--reporter=json"],
-        run4.worktree,
-        GATE_TIMEOUT_MS
-      );
+      const [name = "", ...args] = e2eSuite(contract2).argv;
+      const output = await this.command(name, args, run4.worktree, GATE_TIMEOUT_MS);
       if (output.timedOut === true) {
         report.observed++;
         report.passed = false;
@@ -13893,7 +13923,7 @@ var LocalFeatureRuntime = class {
     const target = join16(run4.root, ".claude", "worktrees", `review-${run4.run_id}-${id}`);
     await this.checked("git", ["worktree", "add", "--detach", target, head], run4.root);
     try {
-      await this.provision(target);
+      await this.provision(target, run4);
     } catch (error) {
       await this.checked("git", ["worktree", "remove", "--force", target], run4.root);
       throw error;
@@ -14014,7 +14044,7 @@ var LocalFeatureRuntime = class {
           "--base",
           run4.base_branch,
           "--title",
-          run4.spec.prd.title,
+          prTitle(await this.contract(run4), run4.spec.prd.title, run4.spec.prd.issue_number),
           "--body",
           `Implements #${run4.spec.prd.issue_number}.
 
@@ -14477,7 +14507,7 @@ async function readStdin(stream = process.stdin) {
 }
 
 // src/cli/subcommands/statusline.ts
-var log14 = createLogger("cli:statusline");
+var log13 = createLogger("cli:statusline");
 var HELP4 = `factory statusline \u2014 capture Claude Code rate limits + chain the statusline
 
 Wire this as the Claude Code statusLine.command. On every statusline update it
@@ -14559,7 +14589,7 @@ async function writeCache(rateLimits, deps) {
   try {
     dataDir = resolveDataDir(deps.dataDirOptions ?? {});
   } catch {
-    log14.warn("CLAUDE_PLUGIN_DATA unresolvable; skipping usage-cache.json write");
+    log13.warn("CLAUDE_PLUGIN_DATA unresolvable; skipping usage-cache.json write");
     return "usage-cache skipped: CLAUDE_PLUGIN_DATA unresolvable";
   }
   const now = (deps.now ?? nowEpoch)();
@@ -14581,7 +14611,7 @@ async function writeCache(rateLimits, deps) {
     await atomicWriteFile(file, stringifyJson(cache));
     return null;
   } catch (err) {
-    log14.warn(`failed to write usage-cache.json: ${err.message}`);
+    log13.warn(`failed to write usage-cache.json: ${err.message}`);
     return `usage-cache unwritable: ${err.message}`;
   }
 }
@@ -14595,12 +14625,12 @@ async function passthrough(payload, deps) {
     const result = await run4(original, [], { shell: true, input: payload, timeoutMs: 3e3 });
     if (result.code !== 0) {
       const why = result.code === null ? `was killed by signal ${result.signal ?? "unknown"} (likely the 3s timeout)` : `exited ${result.code}`;
-      log14.warn(`FACTORY_ORIGINAL_STATUSLINE ${why}; statusline left empty`);
+      log13.warn(`FACTORY_ORIGINAL_STATUSLINE ${why}; statusline left empty`);
       return "";
     }
     return result.stdout;
   } catch (err) {
-    log14.warn(`FACTORY_ORIGINAL_STATUSLINE failed to run: ${err.message}`);
+    log13.warn(`FACTORY_ORIGINAL_STATUSLINE failed to run: ${err.message}`);
     return "";
   }
 }

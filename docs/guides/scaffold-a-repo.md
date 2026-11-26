@@ -1,7 +1,7 @@
 # How to Scaffold a Target Repo
 
 Run this once per repository before any pipeline run, and again after changing the
-base branch, required checks or `quality.gateEnv`. The factory refuses to start
+base branch, required checks or the contract's `branches` or `env`. The factory refuses to start
 against an unscaffolded or unprotected repo. `gh` is a hard dependency (the
 protection probe and, with `--provision`, the protection write shell out to it).
 
@@ -52,9 +52,8 @@ This is idempotent. It:
   file paths such as `src/a.ts` (see [mutation scope](../reference/automated-gates.md)).
   The `quality-gate.yml` is
   **rendered per-repo from the gate contract** (Decision 53) and triggers on pull
-  requests into the base branch (plus any branches in `git.qualityGateExtraBranches`,
-  e.g. `factory configure --set 'git.qualityGateExtraBranches=["main"]'` for release
-  PRs): the package-manager
+  requests into the base branch (plus any branches in the contract's `branches`,
+  e.g. `"branches": ["main"]` for release PRs): the package-manager
   setup (lockfile-detected pnpm vs npm) and each gate step come from the contract, so
   CI runs the same checks the local merge gate enforces. npm-stack repos must commit
   a Node runtime declaration; scaffold selects `.node-version`, then `.nvmrc`, then
@@ -64,9 +63,8 @@ This is idempotent. It:
   scaffold also refuses `volta.node`, `volta.extends`, or `devEngines.runtime`
   fields that setup-node would prefer over `engines.node`. This render is **npm-stack
   only** — a `deno`/`custom` repo skips the CI net with a loud log and relies on the
-  local gates. The configured `quality.gateEnv` is **injected** into the
-  rendered build step (set via `factory configure --set quality.gateEnv.<KEY>=<value>`).
-  An empty `gateEnv` leaves the build step's marker untouched, and a re-scaffold is
+  local gates. The contract's `env` is **injected** into the rendered build step.
+  An empty `env` leaves the build step's marker untouched, and a re-scaffold is
   byte-identical (drift is measured against the rendered file).
 
     **Repos whose test suite needs an environment booted in CI** (a local database, an

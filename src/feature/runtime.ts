@@ -7,7 +7,14 @@ import {exec, type ExecResult} from '../shared/exec.js'
 import {isEnoent} from '../shared/fs-errors.js'
 import type {Config} from '../config/schema.js'
 import {GateRunner} from '../verifier/deterministic/gate-runner.js'
-import {GATE_CONTRACT_REL, parseGateContract, type GateContractLoad} from '../verifier/deterministic/gate-contract.js'
+import {
+    e2eSuite,
+    GATE_CONTRACT_REL,
+    parseGateContract,
+    prTitle,
+    type GateContract,
+    type GateContractLoad,
+} from '../verifier/deterministic/gate-contract.js'
 import {
     defaultGateTools,
     GATE_TIMEOUT_MS,
@@ -190,7 +197,8 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         return result.stdout.trim()
     }
 
-    async prepare(root: string, worktree: string, branch: string, base: string): Promise<void> {
+    async prepare(run: FeatureRun): Promise<void> {
+        const {root, worktree, branch, accepted_sha: base} = run
         try {
             await access(join(worktree, '.git'))
         } catch (error) {
@@ -213,12 +221,12 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         if (actual !== branch || !(await this.ancestor(worktree, base, await this.head(worktree)))) {
             throw new Error('existing feature worktree has a different branch/base; preserved for inspection')
         }
-        await this.provision(worktree)
+        await this.provision(worktree, run)
     }
 
-    private async provision(path: string): Promise<void> {
+    private async provision(path: string, run: FeatureRun): Promise<void> {
         try {
-            await provisionWorktree({path, setupCommand: this.config.quality.setupCommand})
+            await provisionWorktree({path, setupCommand: (await this.contract(run))?.setupCommand})
         } catch (error) {
             throw infrastructureFailure(
                 `worktree setup failed: ${error instanceof Error ? error.message : String(error)}`
@@ -264,13 +272,15 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         return parseGateContract(await this.checked('git', ['show', `${sha}:${GATE_CONTRACT_REL}`], run.root))
     }
 
+    /** The base contract when valid; an absent or invalid one fails loud in the gate runner instead. */
+    private async contract(run: FeatureRun): Promise<GateContract | undefined> {
+        const load = await this.baseContract(run)
+        return load.state === 'ok' ? load.contract : undefined
+    }
+
     async testsOnly(run: FeatureRun): Promise<boolean> {
         const task = at(run.spec.tasks, Math.min(run.task_index, run.spec.tasks.length - 1))
-        const commits = await defaultGateTools(this.config.quality.gateEnv).git.commits(
-            run.task_base_sha,
-            task.task_id,
-            {cwd: run.worktree}
-        )
+        const commits = await defaultGateTools().git.commits(run.task_base_sha, task.task_id, {cwd: run.worktree})
         return commits.every(taggedTestsOnly)
     }
 
@@ -283,7 +293,9 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                 : full
                   ? ['test', 'type', 'lint', 'build', 'coverage', 'mutation', 'sast']
                   : ['test', 'type', 'lint']
-        const tools = defaultGateTools(this.config.quality.gateEnv)
+        const load = await this.baseContract(run)
+        const contract = load.state === 'ok' ? load.contract : undefined
+        const tools = defaultGateTools(contract?.env)
         const baseRef =
             stage === 'slice-check'
                 ? run.slice_base_sha
@@ -297,7 +309,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             baseRef,
             config: this.config,
             full,
-            loadContract: () => this.baseContract(run),
+            loadContract: () => Promise.resolve(load),
         }
         const outputs: ProcResult[] = []
         const vitestRuns: ProcResult[] = []
@@ -412,12 +424,8 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             }
         }
         if (stage === 'feature-check' && run.e2e) {
-            const output = await this.command(
-                'pnpm',
-                ['exec', 'playwright', 'test', '--reporter=json'],
-                run.worktree,
-                GATE_TIMEOUT_MS
-            )
+            const [name = '', ...args] = e2eSuite(contract).argv
+            const output = await this.command(name, args, run.worktree, GATE_TIMEOUT_MS)
             if (output.timedOut === true) {
                 report.observed++
                 report.passed = false
@@ -452,7 +460,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         const target = join(run.root, '.claude', 'worktrees', `review-${run.run_id}-${id}`)
         await this.checked('git', ['worktree', 'add', '--detach', target, head], run.root)
         try {
-            await this.provision(target)
+            await this.provision(target, run)
         } catch (error) {
             // The snapshot was never handed out; removing it keeps retries from leaving orphans.
             await this.checked('git', ['worktree', 'remove', '--force', target], run.root)
@@ -592,7 +600,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                     '--base',
                     run.base_branch,
                     '--title',
-                    run.spec.prd.title,
+                    prTitle(await this.contract(run), run.spec.prd.title, run.spec.prd.issue_number),
                     '--body',
                     `Implements #${run.spec.prd.issue_number}.\n\nFactory run ${run.run_id}; reviewed HEAD ${head}.\nSpec ${run.spec_digest}.`,
                 ],

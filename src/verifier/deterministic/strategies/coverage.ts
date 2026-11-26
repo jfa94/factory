@@ -23,9 +23,20 @@
 import {contractCommand, type GateContract} from '../gate-contract.js'
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran} from '../strategy.js'
-import type {CoverageCommand, CoverageMeasurement, CoverageSummary, GateTools} from '../tools.js'
+import type {CoverageCommand, CoverageMeasurement, CoverageSummary, GateTools, ToolRunOpts} from '../tools.js'
 import {excerpt} from './proc-strategy.js'
-import {resolveBase} from './tdd.js'
+
+/** Resolve the base ref: prefer `origin/<base>`, fall back to a local `<base>`. */
+export async function resolveBase(tools: GateTools, baseRef: string, opts: ToolRunOpts): Promise<string | null> {
+    const remote = `origin/${baseRef}`
+    if (await tools.git.refExists(remote, opts)) {
+        return remote
+    }
+    if (await tools.git.refExists(baseRef, opts)) {
+        return baseRef
+    }
+    return null
+}
 
 const METRICS = ['lines', 'branches', 'functions', 'statements'] as const
 type Metric = (typeof METRICS)[number]

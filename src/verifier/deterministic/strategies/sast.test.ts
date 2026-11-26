@@ -9,18 +9,25 @@ import {FakeArgvRunner, makeFakeTools, proc} from '../fakes.js'
 import type {GateRan, GateSkip, StrategyContext} from '../strategy.js'
 import type {GateTools} from '../tools.js'
 import {sastStrategy, validateSecurityCommand} from './sast.js'
+import type {GateContract} from '../gate-contract.js'
+import {GATE_IDS} from '../gate-id.js'
 
-function ctx(tools: GateTools, config: Config): StrategyContext<GateTools> {
-    return {runId: 'r', taskId: 't', worktree: '/wt', baseRef: 'staging', config, tools}
+interface Security {
+    readonly config: Config
+    readonly securityCommand?: string | undefined
 }
 
-function withSecurity(cmd: string | undefined, extra: Partial<Config['quality']> = {}): Config {
-    const c = defaultConfig()
-    if (cmd !== undefined) {
-        c.quality.securityCommand = cmd
-    }
-    Object.assign(c.quality, extra)
-    return c
+function ctx(tools: GateTools, security: Security): StrategyContext<GateTools> {
+    const gates = Object.fromEntries(GATE_IDS.map((id) => [id, {contracted: true}])) as GateContract['gates']
+    const contract: GateContract = {version: 1, stack: 'npm', gates, securityCommand: security.securityCommand}
+    return {runId: 'r', taskId: 't', worktree: '/wt', baseRef: 'staging', config: security.config, tools, contract}
+}
+
+/** The contracted security command plus the install-wide sast flags. */
+function withSecurity(cmd: string | undefined, extra: Partial<Config['quality']> = {}): Security {
+    const config = defaultConfig()
+    Object.assign(config.quality, extra)
+    return {config, securityCommand: cmd}
 }
 
 describe('validateSecurityCommand (allowlist oracle)', () => {

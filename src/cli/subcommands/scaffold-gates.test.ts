@@ -174,7 +174,7 @@ describe('resolveGateContract — refusals', () => {
 })
 
 describe('floor gates ↔ resolver reality', () => {
-    const FLOOR_GATES = ['test', 'tdd', 'type'] as const
+    const FLOOR_GATES = ['test', 'type'] as const
     it('every resolver contracts every floor gate', async () => {
         await npmFixture({'@stryker-mutator/core': '1', '@vitest/coverage-v8': '1'})
         await mkdir(join(root, 'src'), {recursive: true})

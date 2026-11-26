@@ -26,33 +26,20 @@ import {at} from '../shared/index.js'
 /** Quality gate thresholds (WS6 extends). Defaults from the bash gate scripts. */
 export const QualitySchema = z
     .object({
-        /** Target mutation score (%) for the mutation gate. */
-        mutationScoreTarget: z.number().min(0).max(100).default(80),
+        /** Retired: `mutationScoreTarget` in `.factory/gates.json`; read only to seed it. */
+        mutationScoreTarget: z.number().min(0).max(100).optional(),
         /** Allowed coverage regression (percentage points) before the gate fails. */
         coverageRegressionTolerancePct: z.number().min(0).default(0.5),
-        /** Optional custom SAST/security command (else the built-in semgrep run). */
+        /** Retired: `securityCommand` in `.factory/gates.json`; read only to seed it. */
         securityCommand: z.string().optional(),
         /** Treat security findings as non-blocking when true. */
         securityAllowFailures: z.boolean().default(false),
         /** Redact secrets from the persisted findings artifact (on by default). */
         securityRedactFindings: z.boolean().default(true),
-        /**
-         * Per-worktree environment-prep command run once after the task worktree is
-         * created, BEFORE the deterministic command-gates (test/type/build). When
-         * unset, a lockfile in the worktree is auto-detected (`package-lock.json` →
-         * `npm ci`, `pnpm-lock.yaml`/`yarn.lock` → frozen install); a repo with no
-         * lockfile is a no-op. Set this for non-JS repos or custom setups. Optional.
-         */
+        /** Retired: `setupCommand` in `.factory/gates.json`; read only to seed it. */
         setupCommand: z.string().optional(),
-        /**
-         * Env vars injected into EVERY deterministic gate command (build/test/type/
-         * lint/security), merged over `process.env`. Mirror the repo's CI build-step
-         * env (e.g. the placeholders a Next.js static prerender needs) so the verifier
-         * floor measures the code, not a missing-env build crash. Placeholders only —
-         * NOT a secret store. Values are required strings (an explicit "set this var");
-         * a numeric-looking value must be quoted as JSON at the `--set` boundary.
-         */
-        gateEnv: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'valid POSIX env name'), z.string()).default({}),
+        /** Retired: `env` in `.factory/gates.json`; read only to seed it. */
+        gateEnv: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'valid POSIX env name'), z.string()).optional(),
     })
     .default({})
 
@@ -142,11 +129,7 @@ export const GitSchema = z
          * `git/base-branch.ts`): `develop` if the remote has it, else the remote HEAD.
          */
         baseBranch: z.string().min(1).optional(),
-        /**
-         * Extra PR target branches for the rendered quality-gate workflow only (e.g. a
-         * repo that also gates release PRs into `main`). The base branch is always included.
-         * GitHub glob patterns (`release/*`) pass through; negation (`!x`) is rejected.
-         */
+        /** Retired: `branches` in `.factory/gates.json`; read only to seed it. */
         qualityGateExtraBranches: z
             .array(
                 z
@@ -156,7 +139,7 @@ export const GitSchema = z
                         'qualityGateExtraBranches: branch names must not start with ! or contain whitespace'
                     )
             )
-            .default([]),
+            .optional(),
         /**
          * Required status-check contexts of the resolved base branch's protection
          * profile, asserted by scaffold and run preflight and provisioned with `--provision`.

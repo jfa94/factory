@@ -83,7 +83,7 @@ and `db-detect.ts` for the database reviewer trigger. See
 `git-client.ts` and `gh-client.ts` wrap the CLIs. `base-branch.ts` resolves the
 base branch. `protection.ts` computes required checks (`effectiveProfiles`),
 checks protection and strengthens it during scaffold. `provision.ts` installs
-dependencies in a new worktree (`quality.setupCommand` or lockfile detection).
+dependencies in a new worktree (the base contract's `setupCommand` or lockfile detection).
 `repo.ts` resolves `owner/name` from `origin`.
 
 ## Quota (`src/quota`)
@@ -95,7 +95,7 @@ position and boundaries, and `pacer.ts` evaluates the two curves. See
 ## CI rendering (`src/ci`)
 
 `render-quality-gate.ts` renders the managed `quality-gate.yml` from the gate
-contract and base branch; `inject-gate-env.ts` writes `quality.gateEnv` into it;
+contract and base branch; `inject-gate-env.ts` writes the contract's `env` into it;
 `node-runtime.ts` picks the target repo's committed Node version declaration (`.node-version`, `.nvmrc` or `package.json`) for setup-node.
 
 ## Hooks (`src/hooks`)

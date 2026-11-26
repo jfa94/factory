@@ -1,8 +1,8 @@
 /**
  * WS6 — security / SAST gate strategy.
  *
- * Ported from bin/pipeline-security-gate. Runs the configured
- * `quality.securityCommand` via the SemgrepTool, AFTER validating it against:
+ * Ported from bin/pipeline-security-gate. Runs the contract's
+ * `securityCommand` via the SemgrepTool, AFTER validating it against:
  *   - a TOKEN allowlist (each whitespace-split token must match
  *     `^[A-Za-z0-9._/=:+-]+$`; a `;`/space/etc. ⇒ reason "unsafe_command"); and
  *   - a RUNNER-PREFIX allowlist (semgrep/pytest/vitest/jest/mocha/phpunit/rspec,
@@ -16,51 +16,17 @@
  * BEFORE the detail is surfaced/persisted (Δ K, M14).
  */
 import {redactSecrets} from '../../../shared/index.js'
-import {runnerName, validateCommand, type CommandValidation} from '../../../shared/command-allowlist.js'
+import {validateSecurityCommand} from '../gate-contract.js'
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran, skip} from '../strategy.js'
 import type {GateTools} from '../tools.js'
 
-export type {CommandValidation}
-
-/** The sast RUNNER policy over a charset-validated argv (bin/pipeline-security-gate:96-122). */
-function isAllowedSecurityRunner(argv: readonly string[]): boolean {
-    const runner = runnerName(argv)
-    const a1 = argv[1]
-    const a2 = argv[2]
-    switch (runner) {
-        case 'semgrep':
-        case 'pytest':
-        case 'vitest':
-        case 'jest':
-        case 'mocha':
-        case 'phpunit':
-        case 'rspec':
-            return true
-        case 'go':
-        case 'cargo':
-        case 'deno':
-            return a1 === 'test'
-        case 'bundle':
-            return a1 === 'exec' && a2 === 'rspec'
-        default:
-            return false
-    }
-}
-
-/**
- * Validate a configured security command string against the shared token
- * allowlist (src/shared/command-allowlist.ts) + the sast runner policy.
- * Pure — exported for unit vectors.
- */
-export function validateSecurityCommand(command: string): CommandValidation {
-    return validateCommand(command, isAllowedSecurityRunner)
-}
+export {validateSecurityCommand}
 
 export const sastStrategy: GateStrategy<GateTools> = {
     id: 'sast',
     async run(ctx: StrategyContext<GateTools>): Promise<GateOutcome> {
-        const command = ctx.config.quality.securityCommand
+        const command = ctx.contract?.securityCommand
         if (command === undefined || command.trim().length === 0) {
             return skip('sast', 'no-security-command')
         }

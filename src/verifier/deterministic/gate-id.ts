@@ -10,7 +10,7 @@
  */
 
 /** The closed set of deterministic gates. */
-export type GateId = 'test' | 'tdd' | 'coverage' | 'mutation' | 'sast' | 'type' | 'lint' | 'build'
+export type GateId = 'test' | 'coverage' | 'mutation' | 'sast' | 'type' | 'lint' | 'build'
 
 /**
  * The closed evidence-label domain for a gate verdict: a deterministic gate or a
@@ -20,13 +20,4 @@ export type GateId = 'test' | 'tdd' | 'coverage' | 'mutation' | 'sast' | 'type' 
 export type EvidenceGate = GateId | `panel:${string}`
 
 /** All gate ids, in canonical order (drives default enablement + iteration). */
-export const GATE_IDS: readonly GateId[] = [
-    'test',
-    'tdd',
-    'coverage',
-    'mutation',
-    'sast',
-    'type',
-    'lint',
-    'build',
-] as const
+export const GATE_IDS: readonly GateId[] = ['test', 'coverage', 'mutation', 'sast', 'type', 'lint', 'build'] as const

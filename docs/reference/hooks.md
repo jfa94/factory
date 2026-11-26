@@ -94,7 +94,7 @@ protected set:
 | `hooks`            | `<plugin root>/hooks/**`                          | This plugin's guard hooks — editing one disables the boundary. A target repository's own `hooks/` directory is ordinary code.                                                         |
 | `data-runs`        | `<dataDir>/{runs,runs-v2,locks-v2}/**`            | Out-of-repo engine state, accepted results and repository locks.                                                                                                                      |
 | `data-specs`       | `<dataDir>/{specs,v2/specs}/**`                   | Durable spec store.                                                                                                                                                                   |
-| `data-config`      | `<dataDir>/config.json`                           | Operator config — writing it enables arbitrary shell via `quality.setupCommand`.                                                                                                      |
+| `data-config`      | `<dataDir>/config.json`                           | Operator config — writing it changes the data directory and settings the next run reads.                                                                                                           |
 
 On darwin and win32 the comparisons are case-insensitive (`.GITHUB/workflows/x.yml` is
 protected); elsewhere they are byte-exact. A `Bash` **subtree** target (`rm -r`, `mv`,

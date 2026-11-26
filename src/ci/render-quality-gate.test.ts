@@ -176,7 +176,6 @@ describe('renderQualityGate — npm stack', () => {
             test: '- run: npx vitest run',
             build: '- run: npm run build',
             mutation: 'Mutation Testing',
-            tdd: '',
             coverage: '',
             sast: '',
         }
@@ -396,6 +395,25 @@ describe('renderQualityGate — structure invariants', () => {
         const out = lines.join('\n')
         expect(out).not.toContain('non-blocking')
         expect(out).not.toContain('410')
+    })
+
+    it('renders the contracted auditCommand as a valid YAML step', () => {
+        const command = 'pnpm audit --prod --audit-level=critical # keep: "quoted"'
+        const out = renderQualityGate(template, {
+            ...PNPM_OPTS,
+            contract: {...PNPM_OPTS.contract, auditCommand: command},
+        })
+        expect(out).toContain('- name: Audit (auditCommand in .factory/gates.json)')
+        expect(out).not.toContain('pnpm audit --prod --audit-level=high')
+        const quality = parseDocument(out).toJS() as {jobs: {quality: {steps: {name?: string; run?: string}[]}}}
+        const step = quality.jobs.quality.steps.find((s) => s.name === 'Audit (auditCommand in .factory/gates.json)')
+        expect(step?.run).toBe(command)
+    })
+
+    it('renders no audit step when the contract sets auditCommand to null', () => {
+        const out = renderQualityGate(template, {...NPM_OPTS, contract: {...NPM_OPTS.contract, auditCommand: null}})
+        expect(out).not.toContain('npm audit')
+        expect(out).not.toContain('Audit (auditCommand')
     })
 
     it('is deterministic: same inputs render byte-identical output', () => {

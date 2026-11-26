@@ -9,9 +9,13 @@ import {FakeFs, FakeGitProbe, FakeStryker, makeFakeTools, strykerResult} from '.
 import type {GateRan, GateSkip, StrategyContext} from '../strategy.js'
 import type {GateTools} from '../tools.js'
 import {mutationStrategy, scorePasses} from './mutation.js'
+import type {GateContract} from '../gate-contract.js'
+import {GATE_IDS} from '../gate-id.js'
 
-function ctx(tools: GateTools, config: Config = defaultConfig()): StrategyContext<GateTools> {
-    return {runId: 'r', taskId: 't', worktree: '/wt', baseRef: 'staging', config, tools}
+const CONTRACT_GATES = Object.fromEntries(GATE_IDS.map((id) => [id, {contracted: true}])) as GateContract['gates']
+
+function ctx(tools: GateTools, config: Config = defaultConfig(), contract?: GateContract): StrategyContext<GateTools> {
+    return {runId: 'r', taskId: 't', worktree: '/wt', baseRef: 'staging', config, tools, contract}
 }
 
 /** A git probe with origin/staging present + the given mutation scope. */
@@ -128,14 +132,13 @@ describe('mutationStrategy (Δ O)', () => {
         expect((out as GateRan).evidence.observed).toBe(true)
     })
 
-    it('T4b: 42 vs target 60 (config-driven) → fail', async () => {
-        const config = defaultConfig()
-        config.quality.mutationScoreTarget = 60
+    it('T4b: 42 vs target 60 (contract-driven) → fail', async () => {
+        const contract: GateContract = {version: 1, stack: 'npm', gates: CONTRACT_GATES, mutationScoreTarget: 60}
         const tools = makeFakeTools({
             git: probe(['src/foo.ts']),
             stryker: new FakeStryker(strykerResult({code: 0, score: 42})),
         })
-        const out = await mutationStrategy.run(ctx(tools, config))
+        const out = await mutationStrategy.run(ctx(tools, defaultConfig(), contract))
         const ev = (out as GateRan).evidence
         expect(ev.observed).toBe(false)
         expect(ev.detail).toContain('42 < 60')

@@ -495,7 +495,7 @@ describe('feature runtime external evidence', () => {
         const f = setup()
         f.command.mockImplementation((_name, args) => reply(args[0] === 'symbolic-ref' ? 'factory/1-run' : sha))
         vi.mocked(provisionWorktree).mockRejectedValueOnce('offline')
-        const error = await f.runtime.prepare('/repo', '/repo', 'factory/1-run', sha).catch((e: unknown) => e)
+        const error = await f.runtime.prepare({...run, root: '/repo', worktree: '/repo'}).catch((e: unknown) => e)
         expect(error).toBeInstanceOf(TransientFailure)
         expect((error as Error).message).toBe('worktree setup failed: offline')
     })
@@ -510,7 +510,7 @@ describe('feature runtime external evidence', () => {
             const f = setup()
             f.command.mockImplementation((_name, args) => reply(args[0] === 'symbolic-ref' ? 'factory/1-run' : sha))
             vi.mocked(provisionWorktree).mockRejectedValueOnce(new Error(`install failed\n${output}`))
-            const error = await f.runtime.prepare('/repo', '/repo', 'factory/1-run', sha).catch((e: unknown) => e)
+            const error = await f.runtime.prepare({...run, root: '/repo', worktree: '/repo'}).catch((e: unknown) => e)
             expect(error).toBeInstanceOf(Error)
             expect(error).not.toBeInstanceOf(TransientFailure)
             expect((error as Error).message).toMatch(/then resume the run/)
@@ -647,15 +647,61 @@ describe('feature runtime external evidence', () => {
         await expect(runtime.checked('gh', ['pr', 'merge', '7'], '/repo')).rejects.toThrow('gh pr merge failed: boom')
         await expect(runtime.checked('git', ['push', 'origin'], '/repo')).rejects.toThrow('git push failed: boom')
     })
-    it('runs gate tools with the configured gate environment', async () => {
-        const config = defaultConfig()
-        config.quality.gateEnv = {DATABASE_URL: 'postgres://gate'}
-        const runtime = new LocalFeatureRuntime(config, setup().usage, setup().command)
-        const commits = vi.fn().mockResolvedValue([])
-        vi.mocked(defaultGateTools).mockReturnValueOnce({git: {commits}} as unknown as ReturnType<
-            typeof defaultGateTools
-        >)
-        await expect(runtime.testsOnly(run)).resolves.toBe(true)
-        expect(defaultGateTools).toHaveBeenCalledWith({DATABASE_URL: 'postgres://gate'})
+    /** A runtime whose git answers serve `contract` as the base snapshot's gate contract. */
+    function withBaseContract(contract: Record<string, unknown>) {
+        const f = setup()
+        f.command.mockImplementation((name: string, args: readonly string[]) =>
+            name === 'git'
+                ? reply(
+                      args[0] === 'rev-parse' || args[0] === 'merge-base'
+                          ? sha
+                          : args[0] === 'ls-tree'
+                            ? '.factory/gates.json'
+                            : args[0] === 'show'
+                              ? JSON.stringify(contract)
+                              : ''
+                  )
+                : reply('{"stats":{"expected":1,"unexpected":0,"skipped":0,"flaky":0}}')
+        )
+        return f
+    }
+    it('runs gate tools with the base contract env; a worktree edit has no effect', async () => {
+        const f = withBaseContract({...validContract(), env: {DATABASE_URL: 'postgres://gate'}})
+        vi.mocked(defaultGateTools).mockReturnValueOnce(
+            makeFakeTools({vitest: new FakeVitest(proc(0, 'Tests  1 passed'))})
+        )
+        const worktree = await mkdtemp(join(tmpdir(), 'factory-env-'))
+        await mkdir(join(worktree, '.factory'))
+        await writeFile(join(worktree, '.factory', 'gates.json'), JSON.stringify({...validContract(), env: {X: 'y'}}))
+        await f.runtime.checks({...run, worktree}, 'task-check')
+        await rm(worktree, {recursive: true, force: true})
+        expect(defaultGateTools).toHaveBeenLastCalledWith({DATABASE_URL: 'postgres://gate'})
+    })
+    it("titles a new PR from the base contract's prTitle", async () => {
+        const f = setup()
+        const contract = {...validContract(), prTitle: 'feat(#<issue>): <title>'}
+        f.command.mockImplementation((name: string, args: readonly string[]) =>
+            name === 'gh'
+                ? reply('[]')
+                : reply(
+                      args[0] === 'ls-tree'
+                          ? '.factory/gates.json'
+                          : args[0] === 'show'
+                            ? JSON.stringify(contract)
+                            : sha
+                  )
+        )
+        await expect(f.runtime.deliver(run)).rejects.toBeInstanceOf(TransientFailure)
+        const create = f.command.mock.calls.find(([name, args]) => name === 'gh' && args[1] === 'create')
+        const args = create?.[1] ?? []
+        expect(args[args.indexOf('--title') + 1]).toBe(`feat(#${run.spec.prd.issue_number}): ${run.spec.prd.title}`)
+    })
+    it('runs the e2e suite the base contract names', async () => {
+        const f = withBaseContract({...validContract(), e2e: {command: 'pnpm run e2e', dir: 'tests/e2e'}})
+        vi.mocked(defaultGateTools).mockReturnValueOnce(
+            makeFakeTools({vitest: new FakeVitest(proc(0, 'Tests  1 passed'))})
+        )
+        await f.runtime.checks({...run, e2e: true}, 'feature-check')
+        expect(f.command).toHaveBeenCalledWith('pnpm', ['run', 'e2e'], run.worktree, GATE_TIMEOUT_MS)
     })
 })

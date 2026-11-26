@@ -19,7 +19,7 @@
  *      The score is DERIVED in-engine from the stock json report's per-file mutant
  *      tally (extractMutationScore) — the stock reporter emits no `.metrics`.
  *
- * Target comes from `quality.mutationScoreTarget` (the ONE config).
+ * Target comes from the contract's `mutationScoreTarget` (default 80).
  *
  * Applicability (Δ skip): a project that never opted into stryker must NOT
  * fail-close every task. The gate is applicable ONLY when BOTH the stryker binary
@@ -65,7 +65,7 @@ function undetected(survivors: readonly string[]): string {
 export const mutationStrategy: GateStrategy<GateTools> = {
     id: 'mutation',
     async run(ctx: StrategyContext<GateTools>): Promise<GateOutcome> {
-        const target = ctx.config.quality.mutationScoreTarget
+        const target = ctx.contract?.mutationScoreTarget ?? 80
         const opts = {cwd: ctx.worktree}
 
         // Applicability first: no stryker tooling/config ⇒ NOT APPLICABLE (skip).

@@ -9,7 +9,7 @@ with no arguments prints the resolved config.
 Edits are persisted as a **sparse overlay** — only the keys you set are written,
 so unset keys continue to track future default changes.
 
-Key paths are dotted (e.g. `quality.mutationScoreTarget`, `git.baseBranch`).
+Key paths are dotted (e.g. `quality.coverageRegressionTolerancePct`, `git.baseBranch`).
 
 ## Data dir (`CLAUDE_PLUGIN_DATA`)
 
@@ -69,43 +69,71 @@ Quality-gate thresholds.
 
 | Key                              | Type                  | Default | Meaning                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------- | --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mutationScoreTarget`            | number 0–100          | `80`    | Target mutation score (%) for the mutation gate.                                                                                                                                                                                                                                                                                                                                                         |
 | `coverageRegressionTolerancePct` | number ≥0             | `0.5`   | Allowed coverage regression (percentage points) before the gate fails.                                                                                                                                                                                                                                                                                                                                   |
-| `securityCommand`                | string (optional)     | —       | SAST command for the `sast` gate, validated against a token and runner allowlist. Unset: the gate is skipped and scaffold records it as uncontracted.                                                                                                                                                                                                                                                    |
 | `securityAllowFailures`          | boolean               | `false` | Treat security findings (exit 1) as non-blocking; a scanner that cannot run still fails.                                                                                                                                                                                                                                                                                                                 |
 | `securityRedactFindings`         | boolean               | `true`  | Redact secrets from the scanner output recorded in gate evidence.                                                                                                                                                                                                                                                                                                                                        |
-| `setupCommand`                   | string (optional)     | —       | Provisioning command run in each new feature worktree and review snapshot before any gate. When unset, a lockfile is auto-detected (`pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `yarn.lock` → `yarn install --frozen-lockfile`, `package-lock.json`/`npm-shrinkwrap.json` → `npm ci`); no lockfile is a no-op. A failure is treated as transient: retried, then the run parks as `environment`. |
-| `gateEnv`                        | record<string,string> | `{}`    | Name→value env vars rendered into the managed `quality-gate.yml` and merged into local gate commands. **Placeholders only — not a secret store.** See [the gate-env note](#gateenv--ci-parity-placeholders).                                                                                                                                                                                             |
 
-### `gateEnv` — CI-parity placeholders
+The repository-specific keys that used to live here (`mutationScoreTarget`,
+`securityCommand`, `setupCommand`, `gateEnv`) moved to the
+[repository contract](#repository-contract-factorygatesjson).
 
-A repo whose CI supplies placeholder env vars for a build step (for example a
-Next.js static prerender that needs `NEXT_PUBLIC_*` defined) declares them here.
-`factory scaffold` renders the map into the managed `quality-gate.yml`.
+## Repository contract (`.factory/gates.json`)
 
-**Setting values.** Mirror your CI build-step env by setting each leaf individually:
+Values that differ between repositories live in the committed gate contract,
+not in the install-wide config. Every key below is optional, so an older
+contract still loads. Local gates and runs read the contract **from the run's
+base commit** (`git show <base>:.factory/gates.json`), never from the feature
+worktree, so a producer cannot change them mid-run. `factory scaffold` reads the
+working-tree copy when it renders CI.
 
-```bash
-factory configure --set quality.gateEnv.NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321
-factory configure --set quality.gateEnv.NEXT_PUBLIC_SUPABASE_KEY=ci-placeholder
+| Key                   | Type                   | Absent means                                                  | Meaning                                                                                                                                                                                                                                                       |
+| --------------------- | ---------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `branches`            | string[]               | no extra branches                                             | Extra pull-request target branches for the managed `quality-gate.yml` trigger (e.g. `["main"]` for release PRs). The base branch is always included. GitHub globs such as `release/*` pass through; a leading `!` or whitespace is rejected. The PR mutation job also runs on these targets. |
+| `env`                 | record<string,string>  | none                                                          | Name→value placeholders merged into every local gate command and rendered into the managed workflow. **Placeholders only — not a secret store.** See [below](#env--ci-parity-placeholders).                                                                    |
+| `setupCommand`        | non-blank string       | lockfile install                                              | Provisioning command run in each new feature worktree and review snapshot before any gate. Without it a lockfile is detected (`pnpm-lock.yaml` → `pnpm install --frozen-lockfile`, `yarn.lock` → `yarn install --frozen-lockfile`, `package-lock.json`/`npm-shrinkwrap.json` → `npm ci`); no lockfile is a no-op. |
+| `securityCommand`     | string                 | the `sast` gate skips                                         | SAST command for the `sast` gate, validated against the security token and runner allowlist.                                                                                                                                                                  |
+| `mutationScoreTarget` | number 0–100           | `80`                                                          | Minimum mutation score (%) for the mutation gate.                                                                                                                                                                                                             |
+| `auditCommand`        | single-line string, or `null` | `pnpm audit --prod --audit-level=high` / `npm audit --omit=dev --audit-level=high` | The CI dependency-audit step. `null` renders no audit step.                                                                                                                                                                     |
+| `prTitle`             | single-line string     | `feat: <title> (#<issue>)`                                    | Title template for the feature PR. `<title>` is the PRD title and `<issue>` its number; nothing else is substituted. Applied only when the PR is created.                                                                                                       |
+| `e2e`                 | `{command, dir}`       | `pnpm exec playwright test --reporter=json` under `e2e`       | The end-to-end suite: a gate command that prints Playwright's JSON report, and the repo-relative directory that holds it. Only the `e2e-author` stage may write that directory.                                                                               |
+
+**Trust.** `setupCommand` is a shell command that runs on the operator's machine.
+Committed in the repository, it has the same trust as the repository's own
+`package.json` scripts, which the gates already run. Review a change to it as you
+would a change to those scripts.
+
+### `env` — CI-parity placeholders
+
+A repo whose CI supplies placeholder env vars for a build (for example a Next.js
+static prerender that needs `NEXT_PUBLIC_*` defined) declares them in the
+contract:
+
+```json
+"env": {"NEXT_PUBLIC_SUPABASE_URL": "http://localhost:54321", "NEXT_PUBLIC_SUPABASE_KEY": "ci-placeholder"}
 ```
 
-The schema requires **string** values whose keys are valid POSIX env names
-(`z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string())`) — an explicit "set this var"
-with a usable name. A purely numeric value is JSON-coerced to a number at the `--set` boundary
-and rejected, so quote it as JSON: `--set quality.gateEnv.PORT='"54321"'`.
+Keys must be valid POSIX env names and values strings.
 
 **Rendering.** `injectGateEnvIntoWorkflow` (`src/ci/inject-gate-env.ts`) replaces
-the `# factory:gate-env` marker following the rendered build step with an `env:`
-block built from the resolved map. Re-run `factory scaffold` after editing the map.
-An empty map leaves the marker untouched, and a re-scaffold is byte-identical.
+the `# factory:gate-env` marker with an `env:` block built from the map. Re-run
+`factory scaffold` after editing it. An empty map leaves the marker untouched.
 
-**Local gates.** The v2 feature runtime merges the map over `process.env` for every
-local gate command (`defaultGateTools(gateEnv)`), so local and CI builds see the
-same placeholders.
+**Local gates.** The feature runtime merges the map over `process.env` for every
+local gate command, so local and CI builds see the same placeholders.
 
-This is **CI parity, not secrets**: these placeholders sit in the sparse config overlay in
-plaintext and in the committed workflow. Never put a real credential here.
+This is **CI parity, not secrets**: the values sit in plaintext in the committed
+contract and workflow. Never put a real credential here.
+
+### Seeding from the retired install-wide keys
+
+`quality.gateEnv`, `quality.setupCommand`, `quality.securityCommand`,
+`quality.mutationScoreTarget` and `git.qualityGateExtraBranches` are retired.
+While one is still set in the install config, `factory scaffold` copies it into
+the contract when the matching key (`env`, `setupCommand`, `securityCommand`,
+`mutationScoreTarget`, `branches`) is absent, and reports the keys it seeded. A
+key present in the contract is never overwritten. An invalid value refuses the
+scaffold with nothing written. Commit the contract, then remove the install key
+(`factory configure --unset <key>`); `--set` refuses the retired keys.
 
 ## `quota`
 
@@ -144,7 +172,6 @@ Branch and protection contract.
 | ----------------------------- | -------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `baseBranch`                  | string   | unset                                              | The integration base: the feature branch forks from it, its PR targets it, and scaffold protects it. Unset resolves per command and is never saved: `develop` when origin has it, else origin's default branch. An explicit value must exist on origin.                                                                                                                                                                                                                                                                        |
 | `developRequiredStatusChecks` | string[] | `["Quality", "Mutation Testing", "Security Scan"]` | Status checks required on the resolved base branch. Scaffold `--provision` strengthens protection to this list; `run create` and `debug create` refuse when protection does not satisfy it. A repo's `.factory/gates.json` can add contexts via `requiredChecks` (additive-only); see [per-repo required checks](automated-gates.md#per-repo-required-checks-requiredchecks).                                                                                                                                                  |
-| `qualityGateExtraBranches`    | string[] | `[]`                                               | Extra pull-request target branches for the scaffolded `quality-gate.yml` trigger only (e.g. `["main"]` for release PRs). The resolved base branch is always included; duplicates collapse. GitHub glob patterns such as `release/*` pass through; a leading `!` or whitespace is rejected. The PR mutation job also runs on these targets, so a release PR into `main` mutates the whole develop-to-main change and can take up to the shard timeout. The manual full-mutation workflow still checks out only the base branch. |
 | `rollupCiWaitMinutes`         | int >0   | `30`                                               | Minutes with nothing running: how long delivery waits while no required check is in progress (queued, cancelled or not yet reported) before parking the run as `ci`. A running check restarts the clock. The park message includes the last wait reason. Work is preserved and resume rechecks first.                                                                                                                                                                                                                          |
 
 ## `run`
@@ -160,14 +187,21 @@ forward (human-review gates are retired — Decision 5/19; the review-depth axis
 removed — Decision 25): `humanReviewLevel`, `NEEDS_DISCUSSION`, the exit-42 code,
 and the per-tier review caps.
 
-These schema keys were removed because they were **never actually consumed**. Zod
-strips an unknown key silently, so `loadConfig` warns loudly (once per process per
-file) when a raw overlay still carries one:
+`loadConfig` warns loudly (once per process per file) when a raw overlay still
+carries one of these keys:
 
-| Retired key         | Why it is gone                                                                                                                                                  | Replacement                                          |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `git.stagingBranch` | v2 has no staging branch; each run uses one feature branch `factory/<issue>-<run-id>`.                                                                          | none                                                 |
-| `e2e.testDir`       | A `superRefine` already rejected every non-default value, so the knob could only ever hold `e2e`. Both the template and the TCB write-guard hardcode that path. | the literal `e2e` path in the template and TCB guard |
+| Retired key                    | Why it is gone                                                                          | Replacement                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `git.stagingBranch`            | v2 has no staging branch; each run uses one feature branch `factory/<issue>-<run-id>`. | none                                                              |
+| `e2e.testDir`                  | It could only ever hold `e2e`.                                                          | `e2e.dir` in the [contract](#repository-contract-factorygatesjson) |
+| `quality.gateEnv`              | Repository-specific, but install-wide.                                                  | `env` in the contract                                             |
+| `quality.setupCommand`         | Repository-specific, but install-wide.                                                  | `setupCommand` in the contract                                    |
+| `quality.securityCommand`      | Repository-specific, but install-wide.                                                  | `securityCommand` in the contract                                 |
+| `quality.mutationScoreTarget`  | Repository-specific, but install-wide.                                                  | `mutationScoreTarget` in the contract                             |
+| `git.qualityGateExtraBranches` | Repository-specific, but install-wide.                                                  | `branches` in the contract                                        |
+
+The last five still parse so scaffold can seed the contract from them; each warning
+names the contract key.
 
 Keys retired with v1 execution are ignored silently when an existing overlay still
 carries them: `quality.holdoutPercent`, `quality.holdoutPassRate`,

@@ -1,7 +1,7 @@
 /**
  * Shared command-string validation for configured/contracted gate commands —
  * the SINGLE tokenizer + charset allowlist behind both the sast gate's
- * `quality.securityCommand` (src/verifier/deterministic/strategies/sast.ts) and
+ * contracted `securityCommand` (src/verifier/deterministic/strategies/sast.ts) and
  * the gate contract's per-gate `command` override
  * (src/verifier/deterministic/gate-contract.ts). Extracted so the two callers
  * cannot drift (S7, Decision 46); each supplies its own RUNNER policy as a

@@ -16,7 +16,7 @@ factory configure
 Read a single value by its dotted key path:
 
 ```bash
-factory configure --get quality.mutationScoreTarget
+factory configure --get quality.coverageRegressionTolerancePct
 factory configure --get git.baseBranch
 ```
 
@@ -27,7 +27,7 @@ all edits. Values parse as JSON when possible (numbers, booleans, arrays),
 otherwise as a bare string.
 
 ```bash
-factory configure --set quality.mutationScoreTarget=85
+factory configure --set quality.coverageRegressionTolerancePct=1
 factory configure --set git.baseBranch=main
 factory configure --set 'git.developRequiredStatusChecks=["Quality","Mutation Testing","Security Scan"]'
 ```
@@ -36,8 +36,8 @@ Set several at once:
 
 ```bash
 factory configure \
-  --set quality.mutationScoreTarget=85 \
-  --set quality.coverageRegressionTolerancePct=0.25
+  --set quality.coverageRegressionTolerancePct=0.25 \
+  --set git.rollupCiWaitMinutes=45
 ```
 
 ## Revert a setting to its default
@@ -58,15 +58,17 @@ change to its default.
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | Pin the base branch                    | `factory configure --set git.baseBranch=main` (must exist on origin)                                                        |
 | Return to automatic base resolution    | `factory configure --unset git.baseBranch`                                                                                  |
-| Raise the mutation bar                 | `factory configure --set quality.mutationScoreTarget=90`                                                                    |
-| Enable the SAST gate                   | `factory configure --set quality.securityCommand="semgrep scan --config auto --error"` (runner must be allowlisted)         |
 | Require an extra check on the base     | `factory configure --set 'git.developRequiredStatusChecks=["Quality","Mutation Testing","Security Scan","Database Tests"]'` |
-| Give CI build placeholders             | `factory configure --set quality.gateEnv.NEXT_PUBLIC_API_URL=http://localhost:3000`                                         |
 | Allow a longer CI wait before parking  | `factory configure --set git.rollupCiWaitMinutes=60`                                                                        |
-| Provision worktrees with a custom step | `factory configure --set quality.setupCommand="make deps"`                                                                  |
 
-After changing `git.developRequiredStatusChecks` or `quality.gateEnv`, re-run
-`factory scaffold` (with `--provision` for protection) so the repository matches.
+After changing `git.developRequiredStatusChecks`, re-run `factory scaffold` (with
+`--provision` for protection) so the repository matches.
+
+Settings that differ per repository (mutation target, security command, setup
+command, gate env, extra workflow branches, audit command, PR title, e2e suite) live
+in the repository's committed `.factory/gates.json`, not here. Edit the contract,
+commit it, and re-run `factory scaffold`. See
+[the repository contract](../reference/configuration.md#repository-contract-factorygatesjson).
 
 ## Notes
 

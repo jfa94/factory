@@ -2,7 +2,7 @@ import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
 import {mkdtempSync, rmSync, writeFileSync, mkdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {loadConfig, resolveDataDir, configPath, __resetDataDirWarnings} from './load.js'
+import {loadConfig, resolveDataDir, configPath, __resetDataDirWarnings, retiredKeyMessage} from './load.js'
 
 let home: string
 beforeEach(() => {
@@ -193,7 +193,7 @@ describe('loadConfig', () => {
         writeFileSync(configPath(dd), JSON.stringify({git: {rollupCiWaitMinutes: 45}}))
         const cfg = loadConfig({dataDir: dd})
         expect(cfg.git.rollupCiWaitMinutes).toBe(45)
-        expect(cfg.quality.mutationScoreTarget).toBe(80) // untouched default
+        expect(cfg.quality.coverageRegressionTolerancePct).toBe(0.5) // untouched default
     })
 
     it('throws LOUDLY on a corrupt config.json (no silent default)', () => {
@@ -237,5 +237,40 @@ describe('loadConfig', () => {
         } finally {
             spy.mockRestore()
         }
+    })
+
+    it('warns that each key moved to the contract names its contract key, and still reads it for seeding', () => {
+        __resetDataDirWarnings()
+        const dd = join(home, 'data')
+        mkdirSync(dd, {recursive: true})
+        writeFileSync(
+            configPath(dd),
+            JSON.stringify({
+                quality: {gateEnv: {A: '1'}, mutationScoreTarget: 70},
+                git: {qualityGateExtraBranches: ['main']},
+            })
+        )
+        const warned: string[] = []
+        const spy = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+            warned.push(String(chunk))
+            return true
+        })
+        try {
+            const cfg = loadConfig({dataDir: dd})
+            expect(cfg.quality.mutationScoreTarget).toBe(70)
+            const text = warned.join('')
+            expect(text).toContain("'quality.gateEnv' is retired: set 'env' in .factory/gates.json")
+            expect(text).toContain("'quality.mutationScoreTarget' is retired: set 'mutationScoreTarget'")
+            expect(text).toContain("'git.qualityGateExtraBranches' is retired: set 'branches'")
+        } finally {
+            spy.mockRestore()
+        }
+    })
+
+    it('retiredKeyMessage covers sub-paths of a retired key and nothing else', () => {
+        expect(retiredKeyMessage('quality.gateEnv.FOO')).toContain("'quality.gateEnv' is retired")
+        expect(retiredKeyMessage('quality.gateEnvX')).toBeUndefined()
+        expect(retiredKeyMessage('quality.securityAllowFailures')).toBeUndefined()
+        expect(retiredKeyMessage('e2e.testDir')).toContain('is retired and ignored')
     })
 })

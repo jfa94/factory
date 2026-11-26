@@ -8,6 +8,7 @@ export {
     configPath,
     inferPluginRoot,
     resolvePluginRoot,
+    retiredKeyMessage,
     type DataDirOptions,
 } from './load.js'
 export {

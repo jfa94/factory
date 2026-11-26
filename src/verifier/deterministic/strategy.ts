@@ -14,7 +14,6 @@
  */
 import type {GateEvidence} from './verdict.js'
 import type {Config} from '../../config/schema.js'
-import type {ExemptReader} from './tdd-exempt.js'
 import type {GateContract} from './gate-contract.js'
 import {GATE_IDS, type GateId} from './gate-id.js'
 import type {CoverageSummary} from './tools.js'
@@ -82,12 +81,6 @@ export interface StrategyContext<TTools> {
     readonly tools: TTools
     /** Integrated (slice/feature) check: the test gate runs the whole suite, never diff-scoped. */
     readonly full?: boolean | undefined
-    /**
-     * tdd_exempt resolver (tasks.json / package.json, never state.json). Required by
-     * the tdd strategy; other strategies ignore it. Optional so non-TDD callers need
-     * not supply it.
-     */
-    readonly exemptReader?: ExemptReader | undefined
     /**
      * The repo's gate contract (S7, Decision 46). Command gates (test/type/build/
      * lint) execute a contracted `command` override instead of their built-in tool.

@@ -44,7 +44,7 @@ export interface FeatureRuntime {
     readonly ciWaitMinutes: number
     readonly attemptTimeoutMinutes: number
     now(): string
-    prepare(root: string, worktree: string, branch: string, base: string): Promise<void>
+    prepare(run: FeatureRun): Promise<void>
     head(worktree: string): Promise<string>
     clean(worktree: string): Promise<boolean>
     ancestor(worktree: string, ancestor: string, head: string): Promise<boolean>

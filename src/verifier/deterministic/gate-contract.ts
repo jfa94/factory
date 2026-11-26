@@ -81,6 +81,35 @@ export function validateGateCommand(command: string): CommandValidation {
     return validateCommand(command, isAllowedGateRunner)
 }
 
+/** The security-scanner RUNNER policy over a charset-validated argv. */
+function isAllowedSecurityRunner(argv: readonly string[]): boolean {
+    const runner = runnerName(argv)
+    const a1 = argv[1]
+    switch (runner) {
+        case 'semgrep':
+        case 'pytest':
+        case 'vitest':
+        case 'jest':
+        case 'mocha':
+        case 'phpunit':
+        case 'rspec':
+            return true
+        case 'go':
+        case 'cargo':
+        case 'deno':
+            return a1 === 'test'
+        case 'bundle':
+            return a1 === 'exec' && argv[2] === 'rspec'
+        default:
+            return false
+    }
+}
+
+/** Validate a security command (shared charset + the security runner policy). */
+export function validateSecurityCommand(command: string): CommandValidation {
+    return validateCommand(command, isAllowedSecurityRunner)
+}
+
 /**
  * Where the repo's mutable source lives when no `roots` is contracted. The
  * historical assumption (`src/`) — repos with a different layout (e.g. Next.js
@@ -92,18 +121,34 @@ const MUTATION_DEFAULT_ROOTS: readonly string[] = ['src'] as const
 /** One path segment of a plain repo-relative directory path: no globs, no separators. */
 const ROOT_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/
 
+const directorySchema = (what: string) =>
+    z
+        .string()
+        .refine((r) => r.split('/').every((seg) => ROOT_SEGMENT_RE.test(seg)), {
+            message: `${what} must be a plain repo-relative directory path (no globs, no leading /)`,
+        })
+        .refine((r) => r.split('/').every((seg) => seg !== '..' && seg !== '.'), {
+            message: `${what} must not contain '.' or '..' segments`,
+        })
+
 const RootsSchema = z
-    .array(
-        z
-            .string()
-            .refine((r) => r.split('/').every((seg) => ROOT_SEGMENT_RE.test(seg)), {
-                message: 'mutation root must be a plain repo-relative directory path (no globs, no leading /)',
-            })
-            .refine((r) => r.split('/').every((seg) => seg !== '..' && seg !== '.'), {
-                message: "mutation root must not contain '.' or '..' segments",
-            })
-    )
+    .array(directorySchema('mutation root'))
     .nonempty('mutation roots must name at least one directory')
+
+/** A command a contract key names, checked with `validate` so a bad one fails at load. */
+const commandSchema = (validate: (command: string) => CommandValidation) =>
+    z.string().superRefine((command, issues) => {
+        const v = validate(command)
+        if (!v.ok) {
+            issues.addIssue({code: z.ZodIssueCode.custom, message: `${v.reason}: ${v.detail}`})
+        }
+    })
+
+/** One non-blank line: these values are rendered into a workflow or a PR title. */
+const LineSchema = z
+    .string()
+    .refine((s) => s.trim() !== '', {message: 'must not be blank'})
+    .refine((s) => !/[\r\n]/.test(s), {message: 'must be a single line'})
 
 const ContractedSchema = z
     .object({
@@ -169,7 +214,11 @@ export const GateContractSchema = z
         version: z.literal(1),
         stack: z.enum(GATE_CONTRACT_STACKS),
         gates: z
-            .object(Object.fromEntries(GATE_IDS.map((id) => [id, EntrySchema])) as Record<GateId, typeof EntrySchema>)
+            .object({
+                ...(Object.fromEntries(GATE_IDS.map((id) => [id, EntrySchema])) as Record<GateId, typeof EntrySchema>),
+                /** Retired with the inert tdd gate; accepted so committed contracts still load, and ignored. */
+                tdd: EntrySchema.optional(),
+            })
             .strict(),
         /** CI env-boot steps rendered into the managed workflow (Decision 73). */
         setup_steps: z.array(SetupStepSchema).optional(),
@@ -186,6 +235,30 @@ export const GateContractSchema = z
             .optional(),
         /** Retired with the at-rest baseline profile; accepted so committed contracts still load, and ignored. */
         requireMutationAtRest: z.boolean().optional(),
+        /** Extra branches the managed quality-gate workflow runs on. */
+        branches: z
+            .array(z.string().regex(/^[^!\s]\S*$/, 'branch names must not start with ! or contain whitespace'))
+            .optional(),
+        /** Placeholder environment for gate commands, locally and in CI; never secrets. */
+        env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'valid POSIX env name'), z.string()).optional(),
+        /** Shell command that provisions a worktree; absent means the lockfile install. */
+        setupCommand: z
+            .string()
+            .refine((s) => s.trim() !== '', {message: 'must not be blank'})
+            .optional(),
+        /** Security scanner for the sast gate; absent means the gate skips. */
+        securityCommand: commandSchema(validateSecurityCommand).optional(),
+        /** Minimum mutation score; absent means 80. */
+        mutationScoreTarget: z.number().min(0).max(100).optional(),
+        /** CI audit step; absent means the package manager's default, null means no audit step. */
+        auditCommand: LineSchema.nullable().optional(),
+        /** PR title template; `<title>` and `<issue>` are substituted at PR creation. */
+        prTitle: LineSchema.optional(),
+        /** End-to-end suite: a command printing Playwright's JSON report, and the directory it lives in. */
+        e2e: z
+            .object({command: commandSchema(validateGateCommand), dir: directorySchema('e2e dir')})
+            .strict()
+            .optional(),
     })
     .strict()
     .superRefine((contract, issues) => {
@@ -301,6 +374,25 @@ export function requiredCheckExtras(contract: GateContract | undefined): Require
     return {
         requiredChecks: contract?.requiredChecks ?? [],
     }
+}
+
+/** The PR title for `title` and `issue` under the contract's template. */
+export function prTitle(contract: GateContract | undefined, title: string, issue: number): string {
+    const template = contract?.prTitle ?? 'feat: <title> (#<issue>)'
+    return template.replace(/<title>|<issue>/g, (token) => (token === '<title>' ? title : String(issue)))
+}
+
+/** The end-to-end command argv and directory, defaulting to Playwright under `e2e/`. */
+export function e2eSuite(contract: GateContract | undefined): {argv: readonly string[]; dir: string} {
+    const e2e = contract?.e2e
+    if (e2e === undefined) {
+        return {argv: ['pnpm', 'exec', 'playwright', 'test', '--reporter=json'], dir: 'e2e'}
+    }
+    const v = validateGateCommand(e2e.command)
+    if (!v.ok) {
+        throw new Error(`gate contract: e2e command invalid (${v.reason}: ${v.detail})`)
+    }
+    return {argv: v.argv, dir: e2e.dir}
 }
 
 /**

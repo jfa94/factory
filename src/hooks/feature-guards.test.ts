@@ -218,6 +218,16 @@ describe('feature guard rules', () => {
         expect(decide('implement', edit(`${wt}/src/e2e-helpers.ts`))).toBe('allow')
     })
 
+    it("protects the base contract's e2e directory instead of e2e/", () => {
+        const edit = (path: string) => ({tool_name: 'Edit', cwd: wt, tool_input: {file_path: path}})
+        const dirs = new Map([['r', 'tests/e2e']])
+        const decide = (stage: string, path: string) =>
+            decideFeatureGuard(edit(path), [run(stage)], undefined, [], undefined, dirs).action
+        expect(decide('implement', `${wt}/tests/e2e/login.spec.ts`)).toBe('deny')
+        expect(decide('e2e-author', `${wt}/tests/e2e/login.spec.ts`)).toBe('allow')
+        expect(decide('implement', `${wt}/e2e/login.spec.ts`)).toBe('allow')
+    })
+
     it('compares worktree paths case-insensitively on darwin and win32 only', () => {
         expect(inside('/Repo/WT', '/repo/wt/a.ts', 'darwin')).toBe(true)
         expect(inside('/Repo/WT', '/repo/wt/a.ts', 'win32')).toBe(true)

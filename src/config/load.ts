@@ -294,17 +294,37 @@ export function loadConfig(opts: DataDirOptions = {}): Config {
 }
 
 /**
- * Retired config keys Zod silently strips. A user overlay still carrying one gets a
- * loud warning (once per process per file) instead of a silent no-op: the value was
- * NEVER read even before retirement (`git.stagingBranch` — every consumer parsed the
- * schema default; the real branch is per-run `staging-<run-id>`) or was frozen to
- * its default by a superRefine (`e2e.testDir`).
+ * Retired config keys, warned about once per process per file. The first two were
+ * never read; the rest moved to the repository contract, and scaffold seeds the
+ * contract key from them (third element) when it is absent.
  */
-const RETIRED_KEYS: readonly [section: string, key: string][] = [
+const RETIRED_KEYS: readonly [section: string, key: string, contractKey?: string][] = [
     ['git', 'stagingBranch'],
     ['e2e', 'testDir'],
+    ['quality', 'gateEnv', 'env'],
+    ['quality', 'setupCommand', 'setupCommand'],
+    ['quality', 'securityCommand', 'securityCommand'],
+    ['quality', 'mutationScoreTarget', 'mutationScoreTarget'],
+    ['git', 'qualityGateExtraBranches', 'branches'],
 ]
 const retiredKeyWarned = new Set<string>()
+
+/** Why `path` is retired and what to do, or undefined when it is not retired. */
+export function retiredKeyMessage(path: string): string | undefined {
+    const entry = RETIRED_KEYS.find(
+        ([section, key]) => path === `${section}.${key}` || path.startsWith(`${section}.${key}.`)
+    )
+    if (entry === undefined) {
+        return undefined
+    }
+    const [section, key, contractKey] = entry
+    const retired = `${section}.${key}`
+    const instead =
+        contractKey === undefined
+            ? 'is retired and ignored'
+            : `is retired: set '${contractKey}' in .factory/gates.json instead (factory scaffold seeds it once from this value)`
+    return `config: '${retired}' ${instead} — remove it (factory configure --unset ${retired})`
+}
 
 function warnRetiredKeys(raw: unknown, file: string): void {
     if (typeof raw !== 'object' || raw === null) {
@@ -316,10 +336,7 @@ function warnRetiredKeys(raw: unknown, file: string): void {
             const id = `${file}:${section}.${key}`
             if (!retiredKeyWarned.has(id)) {
                 retiredKeyWarned.add(id)
-                log.warn(
-                    `config: '${section}.${key}' is retired and ignored (${file}) — remove it ` +
-                        `(factory configure --unset ${section}.${key})`
-                )
+                log.warn(`${retiredKeyMessage(`${section}.${key}`) ?? ''} (${file})`)
             }
         }
     }

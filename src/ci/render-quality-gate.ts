@@ -35,7 +35,7 @@ export const CI_RENDERED_GATES: readonly GateId[] = ['type', 'lint', 'test', 'bu
  *   - sast:     deliberately local for now (a plain command gate, so a future CI
  *               step is possible — a classification choice, not a hard constraint).
  */
-export const LOCAL_ONLY_GATES: readonly GateId[] = ['tdd', 'coverage', 'sast'] as const
+export const LOCAL_ONLY_GATES: readonly GateId[] = ['coverage', 'sast'] as const
 
 /**
  * The builtin CI command for each non-mutation rendered gate (override wins via
@@ -54,7 +54,7 @@ function ciBuiltins(run: string, pm: 'pnpm' | 'npm'): Partial<Record<GateId, str
 export interface RenderQualityGateOpts {
     /** Integration branch; also controls the manual full-mutation checkout. */
     readonly baseBranch: string
-    /** `git.qualityGateExtraBranches`: more PR targets for the quality gate only (e.g. a release branch). */
+    /** The contract's `branches`: more PR targets for the quality gate only (e.g. a release branch). */
     readonly extraBranches?: readonly string[]
     /** The repo's resolved gate contract (`.factory/gates.json`). */
     readonly contract: GateContract
@@ -215,17 +215,24 @@ function gatesBlock(opts: RenderQualityGateOpts): readonly string[] {
     lines.push(
         "  # Build-time env for CI parity with the factory's local merge gate. Managed by",
         '  # the factory: `factory scaffold` replaces the marker below with a real `env:`',
-        '  # block rendered from quality.gateEnv (set via `factory configure`). Placeholders',
-        '  # only — real secrets stay in ${{ secrets.* }}. An empty gateEnv leaves the marker.',
+        '  # block rendered from `env` in .factory/gates.json. Placeholders only — real',
+        '  # secrets stay in ${{ secrets.* }}. An empty env leaves the marker.',
         '  # factory:gate-env'
     )
     if (opts.scripts['deps:validate'] !== undefined) {
         lines.push(`- run: ${pm === 'pnpm' ? 'pnpm deps:validate' : 'npm run deps:validate'}`)
     }
-    lines.push(
-        `- name: ${pm} audit (production dependencies, high severity)`,
-        pm === 'pnpm' ? '  run: pnpm audit --prod --audit-level=high' : '  run: npm audit --omit=dev --audit-level=high'
-    )
+    const audit = opts.contract.auditCommand
+    if (audit === undefined) {
+        lines.push(
+            `- name: ${pm} audit (production dependencies, high severity)`,
+            pm === 'pnpm'
+                ? '  run: pnpm audit --prod --audit-level=high'
+                : '  run: npm audit --omit=dev --audit-level=high'
+        )
+    } else if (audit !== null) {
+        lines.push('- name: Audit (auditCommand in .factory/gates.json)', `  run: ${JSON.stringify(audit)}`)
+    }
     return lines
 }
 

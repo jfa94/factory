@@ -17,7 +17,6 @@ import {deriveAllGatesVerdict, type GateEvidence, type GateVerdict} from './verd
 import type {Config} from '../../config/schema.js'
 import {createLogger} from '../../shared/index.js'
 import {classifySkip, loadGateContract, type GateContract, type GateContractLoad} from './gate-contract.js'
-import type {ExemptReader} from './tdd-exempt.js'
 import type {GateTools} from './tools.js'
 import {
     GATE_IDS,
@@ -29,7 +28,6 @@ import {
     type StrategyContext,
 } from './strategy.js'
 import {testStrategy} from './strategies/test.js'
-import {tddStrategy} from './strategies/tdd.js'
 import {coverageStrategy} from './strategies/coverage.js'
 import {mutationStrategy} from './strategies/mutation.js'
 import {sastStrategy} from './strategies/sast.js'
@@ -44,8 +42,6 @@ export function strategyFor(id: GateId): GateStrategy<GateTools> {
     switch (id) {
         case 'test':
             return testStrategy
-        case 'tdd':
-            return tddStrategy
         case 'coverage':
             return coverageStrategy
         case 'mutation':
@@ -83,8 +79,6 @@ export interface GateContext {
      * simply not run (distinct from a strategy-level skip, which IS recorded).
      */
     readonly gates?: readonly GateId[]
-    /** tdd_exempt resolver for the tdd strategy. */
-    readonly exemptReader?: ExemptReader
     /**
      * Gate-contract loader (S7, Decision 46). Defaults to the real
      * {@link loadGateContract} over `ctx.worktree`; injectable for unit tests.
@@ -173,7 +167,6 @@ export class GateRunner {
                 config: ctx.config,
                 tools: ctx.tools,
                 full: ctx.full,
-                exemptReader: ctx.exemptReader,
                 contract,
                 coverageStore: ctx.coverageStore,
             }

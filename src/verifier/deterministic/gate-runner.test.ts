@@ -59,9 +59,9 @@ function loadsCoverageContract(overrides: Partial<GateContract['gates']> = {}): 
 }
 
 /** Default baseCtx loader: everything contracted (built-in commands) — a sweep never runs contract-less. */
-function loadsAllContracted(): () => Promise<GateContractLoad> {
+function loadsAllContracted(extra: Partial<GateContract> = {}): () => Promise<GateContractLoad> {
     const gates = Object.fromEntries(GATE_IDS.map((id) => [id, {contracted: true}])) as GateContract['gates']
-    return () => Promise.resolve({state: 'ok', contract: {version: 1, stack: 'npm', gates}})
+    return () => Promise.resolve({state: 'ok', contract: {version: 1, stack: 'npm', gates, ...extra}})
 }
 
 function baseCtx(tools: GateTools, gates: readonly (typeof GATE_IDS)[number][]): GateContext {
@@ -73,7 +73,6 @@ function baseCtx(tools: GateTools, gates: readonly (typeof GATE_IDS)[number][]):
         config: defaultConfig(),
         tools,
         gates,
-        exemptReader: {isExempt: () => Promise.resolve(false)},
         loadContract: loadsAllContracted(),
     }
 }
@@ -228,7 +227,7 @@ describe('GateRunner — fail-loud on truncation (never swallow to a pass)', () 
 })
 
 describe('GateRunner — ONE config drives every gate (Δ V)', () => {
-    it('same tool outputs, different mutationScoreTarget ⇒ different verdict', async () => {
+    it('same tool outputs, different contract mutationScoreTarget ⇒ different verdict', async () => {
         const mkTools = (): GateTools =>
             makeFakeTools({
                 git: new FakeGitProbe({
@@ -238,30 +237,29 @@ describe('GateRunner — ONE config drives every gate (Δ V)', () => {
                 stryker: new FakeStryker(strykerResult({code: 0, score: 75})),
             })
 
-        const strict = defaultConfig()
-        strict.quality.mutationScoreTarget = 80 // 75 < 80 → fail
-        const lax = defaultConfig()
-        lax.quality.mutationScoreTarget = 70 // 75 >= 70 → pass
+        // Config also carries the retired key: the contract must win over it.
+        const config = defaultConfig()
+        config.quality.mutationScoreTarget = 10
 
         const runStrict = await new GateRunner().run({
             runId: 'r',
             taskId: 't',
             worktree: '/wt',
             baseRef: 'staging',
-            config: strict,
+            config,
             tools: mkTools(),
             gates: ['mutation'],
-            loadContract: loadsAllContracted(),
+            loadContract: loadsAllContracted({mutationScoreTarget: 80}), // 75 < 80 → fail
         })
         const runLax = await new GateRunner().run({
             runId: 'r',
             taskId: 't',
             worktree: '/wt',
             baseRef: 'staging',
-            config: lax,
+            config,
             tools: mkTools(),
             gates: ['mutation'],
-            loadContract: loadsAllContracted(),
+            loadContract: loadsAllContracted({mutationScoreTarget: 70}), // 75 >= 70 → pass
         })
 
         expect(runStrict.verdict.passed).toBe(false)

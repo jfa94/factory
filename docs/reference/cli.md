@@ -181,14 +181,20 @@ creates a single TDD-exempt task covering the changed files, uses ship mode
 Scaffold renders the PR trigger and the manual mutation checkout from the resolved
 base branch. Mutation runs on every PR targeting that branch. Playwright configs
 and example tests are seeded only when the target declares `@playwright/test`.
-Protection is never downgraded. See [Scaffold a repo](../guides/scaffold-a-repo.md).
+Protection is never downgraded. The workflow's extra branches and gate env come
+from the contract's `branches` and `env`. When a retired install-wide key
+(`quality.gateEnv`, `quality.setupCommand`, `quality.securityCommand`,
+`quality.mutationScoreTarget`, `git.qualityGateExtraBranches`) is still set and the
+contract lacks the matching key, scaffold copies it in and lists the contract under
+updated files. See [Scaffold a repo](../guides/scaffold-a-repo.md).
 
 ## `configure`
 
 Values parse as JSON when possible, otherwise as a bare string. `--get` cannot be
 combined with `--set` or `--unset`. `--set` refuses a key the config schema does
 not know, so a typo is not saved; `--unset` accepts any key, so a stale one can be
-removed. Keys are listed in [configuration.md](./configuration.md).
+removed. `--set` also refuses the retired keys that moved to `.factory/gates.json`,
+naming the contract key. Keys are listed in [configuration.md](./configuration.md).
 
 ## `statusline`
 

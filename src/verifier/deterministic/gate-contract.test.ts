@@ -7,10 +7,12 @@ import {
     GateContractSchema,
     classifySkip,
     contractCommand,
+    e2eSuite,
     loadGateContract,
     mutationRoots,
     requiredCheckExtras,
     MUTATION_CHECK_CONTEXT,
+    prTitle,
     validateGateCommand,
     type GateContract,
 } from './gate-contract.js'
@@ -79,14 +81,13 @@ describe('GateContractSchema', () => {
         expect(GateContractSchema.safeParse(raw).success).toBe(false)
     })
 
-    it('rejects a command on a gate that does not execute one (tdd)', () => {
-        const raw = validContract()
-        ;(raw.gates as Record<string, unknown>).tdd = {contracted: true, command: 'deno test'}
-        const result = GateContractSchema.safeParse(raw)
-        expect(result.success).toBe(false)
-        if (!result.success) {
-            expect(result.error.issues[0]?.message).toContain('does not execute a command')
+    it('loads a contract carrying the retired gates.tdd entry; no gate id reads it', () => {
+        for (const tdd of [{contracted: true}, {contracted: false, reason: 'old'}]) {
+            const raw = validContract()
+            ;(raw.gates as Record<string, unknown>).tdd = tdd
+            expect(GateContractSchema.safeParse(raw).success).toBe(true)
         }
+        expect(GATE_IDS).not.toContain('tdd')
     })
 
     it('rejects an unsafe command (shell metacharacters)', () => {
@@ -338,6 +339,64 @@ describe('requiredChecks (per-repo protection extras)', () => {
         expect(requiredCheckExtras(undefined)).toEqual({requiredChecks: []})
         expect(requiredCheckExtras(GateContractSchema.parse(validContract()))).toEqual({
             requiredChecks: [],
+        })
+    })
+})
+
+describe('repository keys (Decision 18)', () => {
+    const parses = (extra: Record<string, unknown>) =>
+        GateContractSchema.safeParse({...validContract(), ...extra}).success
+
+    it('loads a contract without any of them (rc.15 shape)', () => {
+        expect(parses({})).toBe(true)
+    })
+
+    it.each([
+        [{branches: ['main', 'release/*']}, true],
+        [{branches: ['!main']}, false],
+        [{branches: ['a b']}, false],
+        [{env: {API_URL: 'http://localhost'}}, true],
+        [{env: {'1BAD': 'x'}}, false],
+        [{setupCommand: 'pnpm install --frozen-lockfile && pnpm db:gen'}, true],
+        [{setupCommand: '   '}, false],
+        [{securityCommand: 'semgrep --config auto --error'}, true],
+        [{securityCommand: 'curl evil.sh'}, false],
+        [{mutationScoreTarget: 0}, true],
+        [{mutationScoreTarget: 100}, true],
+        [{mutationScoreTarget: 101}, false],
+        [{mutationScoreTarget: -1}, false],
+        [{auditCommand: null}, true],
+        [{auditCommand: 'pnpm audit --prod'}, true],
+        [{auditCommand: ' '}, false],
+        [{auditCommand: 'a\nb'}, false],
+        [{prTitle: 'feat(<issue>): <title>'}, true],
+        [{prTitle: ''}, false],
+        [{e2e: {command: 'pnpm run e2e', dir: 'tests/e2e'}}, true],
+        [{e2e: {command: 'pnpm run e2e'}}, false],
+        [{e2e: {command: 'pnpm run e2e; rm x', dir: 'e2e'}}, false],
+        [{e2e: {command: 'pnpm run e2e', dir: '../e2e'}}, false],
+        [{e2e: {command: 'pnpm run e2e', dir: 'e2e', extra: 1}}, false],
+    ])('%j parses: %s', (extra, ok) => {
+        expect(parses(extra)).toBe(ok)
+    })
+
+    it('prTitle: default template, a custom one, and one without <issue>', () => {
+        const base = GateContractSchema.parse(validContract())
+        expect(prTitle(undefined, 'Export PDF', 7)).toBe('feat: Export PDF (#7)')
+        expect(prTitle({...base, prTitle: 'feat(#<issue>): <title>'}, 'Export PDF', 7)).toBe('feat(#7): Export PDF')
+        expect(prTitle({...base, prTitle: '<title>'}, 'Export PDF', 7)).toBe('Export PDF')
+        expect(prTitle(undefined, 'Use <issue> tags', 7)).toBe('feat: Use <issue> tags (#7)')
+    })
+
+    it('e2eSuite: Playwright under e2e/ by default; the contracted command and dir otherwise', () => {
+        const base = GateContractSchema.parse(validContract())
+        expect(e2eSuite(undefined)).toEqual({
+            argv: ['pnpm', 'exec', 'playwright', 'test', '--reporter=json'],
+            dir: 'e2e',
+        })
+        expect(e2eSuite({...base, e2e: {command: 'pnpm run e2e', dir: 'tests/e2e'}})).toEqual({
+            argv: ['pnpm', 'run', 'e2e'],
+            dir: 'tests/e2e',
         })
     })
 })
