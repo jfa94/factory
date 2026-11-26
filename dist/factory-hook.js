@@ -6789,7 +6789,8 @@ function expectedDataDir(opts) {
     return null;
   }
   const currentBase = basename2(current);
-  if (currentBase === PLUGIN_NAME || currentBase.startsWith(`${PLUGIN_NAME}-`)) {
+  const ours = currentBase === PLUGIN_NAME || currentBase.startsWith(`${PLUGIN_NAME}-`);
+  if (ours && currentBase !== `${PLUGIN_NAME}-inline`) {
     return null;
   }
   const pluginFromPath = basename2(dirname2(pluginRoot));

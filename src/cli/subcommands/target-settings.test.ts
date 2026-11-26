@@ -38,6 +38,9 @@ import {
     mergeTargetSettings,
     mergeLocalSettings,
     ensureTargetSettings,
+    factoryStatusLineCommand,
+    mergeLocalStatusLine,
+    userStatusLine,
     type TargetDataDirRules,
 } from './target-settings.js'
 
@@ -71,6 +74,22 @@ async function readLocalSettings(): Promise<Record<string, unknown>> {
     return JSON.parse(await readFile(localSettingsPath(), 'utf8')) as Record<string, unknown>
 }
 
+const PLUGIN_ROOT = '/Users/jo/.claude/plugins/cache/jfa94/factory/2.0.0'
+const OURS = `${PLUGIN_ROOT}/bin/factory statusline`
+const homeDir = (): string => join(root, 'home')
+const opts = () => ({
+    targetRoot: root,
+    dataDirRules: RULES,
+    packageManager: 'pnpm' as const,
+    pluginRoot: PLUGIN_ROOT,
+    home: homeDir(),
+})
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+    await mkdir(join(path, '..'), {recursive: true})
+    await writeFile(path, JSON.stringify(value), 'utf8')
+}
+
 describe('FACTORY_TARGET_BASE_ALLOWLIST', () => {
     it('covers the factory CLI, git/gh, and the agent tools', () => {
         // The pipeline shells `factory <subcommand>` and runs git/gh; reviewers and
@@ -95,7 +114,7 @@ describe('FACTORY_TARGET_BASE_ALLOWLIST', () => {
         }
     })
 
-    it("does NOT carry a statusLine — that would override the user's own", () => {
+    it('carries no statusLine rule (the statusLine is a local-file key, not an allow rule)', () => {
         for (const entry of FACTORY_TARGET_BASE_ALLOWLIST) {
             expect(entry.toLowerCase()).not.toContain('statusline')
         }
@@ -343,7 +362,7 @@ describe('mergeLocalSettings', () => {
 
 describe('ensureTargetSettings', () => {
     it('creates .claude/settings.json on a fresh repo and reports it created', async () => {
-        const result = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        const result = await ensureTargetSettings(opts())
         expect(result.created).toBe(true)
         expect(existsSync(settingsPath())).toBe(true)
         const written = await readSettings()
@@ -353,7 +372,7 @@ describe('ensureTargetSettings', () => {
     })
 
     it('creates the sibling .claude/settings.local.json with the ABSOLUTE additionalDirectories entry', async () => {
-        const result = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        const result = await ensureTargetSettings(opts())
         expect(result.local.created).toBe(true)
         expect(result.local.path).toBe(localSettingsPath())
         expect(existsSync(localSettingsPath())).toBe(true)
@@ -370,7 +389,7 @@ describe('ensureTargetSettings', () => {
         await mkdir(join(root, '.claude'), {recursive: true})
         const raw = JSON.stringify({permissions: {deny: ['Read(.env)']}, worktree: {baseRef: 'head'}}, null, 4) + '\n'
         await writeFile(settingsPath(), raw, 'utf8')
-        const result = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        const result = await ensureTargetSettings(opts())
         expect(result.changed).toBe(false)
         expect(await readFile(settingsPath(), 'utf8')).toBe(raw)
         expect((await readLocalSettings()).permissions).toHaveProperty('allow')
@@ -383,7 +402,7 @@ describe('ensureTargetSettings', () => {
             JSON.stringify({permissions: {additionalDirectories: ['${CLAUDE_PLUGIN_DATA}', '/my/extra/dir']}}),
             'utf8'
         )
-        const result = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        const result = await ensureTargetSettings(opts())
         expect(result.local.created).toBe(false)
         expect(result.local.changed).toBe(true)
         const written = await readLocalSettings()
@@ -394,14 +413,14 @@ describe('ensureTargetSettings', () => {
     })
 
     it('is idempotent on disk for BOTH files: a second run reports no change to either', async () => {
-        await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
-        const second = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        await ensureTargetSettings(opts())
+        const second = await ensureTargetSettings(opts())
         expect(second.changed).toBe(false)
         expect(second.local.changed).toBe(false)
     })
 
     it('writes NO literal ${CLAUDE_PLUGIN_DATA} to disk on a fresh emit', async () => {
-        await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        await ensureTargetSettings(opts())
         expect(await readFile(settingsPath(), 'utf8')).not.toContain('${CLAUDE_PLUGIN_DATA}')
         expect(await readFile(localSettingsPath(), 'utf8')).not.toContain('${CLAUDE_PLUGIN_DATA}')
     })
@@ -413,7 +432,7 @@ describe('ensureTargetSettings', () => {
             JSON.stringify({statusLine: {command: 'mine'}, permissions: {allow: ['Bash(make:*)']}}),
             'utf8'
         )
-        const result = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        const result = await ensureTargetSettings(opts())
         expect(result.created).toBe(false)
         expect(result.changed).toBe(true)
         const written = await readSettings()
@@ -422,8 +441,8 @@ describe('ensureTargetSettings', () => {
     })
 
     it('is idempotent on disk: a second run reports no change', async () => {
-        await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
-        const second = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+        await ensureTargetSettings(opts())
+        const second = await ensureTargetSettings(opts())
         expect(second.created).toBe(false)
         expect(second.changed).toBe(false)
     })
@@ -435,7 +454,7 @@ describe('ensureTargetSettings', () => {
         await writeFile(settingsPath(), JSON.stringify(['not', 'an', 'object']), 'utf8')
         const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
         try {
-            const result = await ensureTargetSettings({targetRoot: root, dataDirRules: RULES, packageManager: 'pnpm'})
+            const result = await ensureTargetSettings(opts())
             expect(result.created).toBe(false)
             // The factory settings object replaced the array.
             const written = await readSettings()
@@ -444,6 +463,79 @@ describe('ensureTargetSettings', () => {
             const warned = spy.mock.calls.map((c) => String(c[0])).join('')
             expect(warned).toMatch(/not an object/i)
             expect(warned).toContain('settings.json')
+        } finally {
+            spy.mockRestore()
+        }
+    })
+})
+
+describe('statusline in settings.local.json', () => {
+    it('userStatusLine skips any version of the Factory writer and tilde-expands the first own command', () => {
+        const old = '/Users/jo/.claude/plugins/cache/jfa94/factory/1.0.0/bin/factory statusline'
+        expect(userStatusLine([old, undefined, '~/bin/mine --x'], HOME)).toBe('/Users/jo/bin/mine --x')
+        expect(userStatusLine([OURS, 'factory statusline', '  '], HOME)).toBeUndefined()
+        expect(userStatusLine([`${PLUGIN_ROOT}/bin/factory state`], HOME)).toBe(`${PLUGIN_ROOT}/bin/factory state`)
+    })
+
+    it('mergeLocalStatusLine sets the three keys, keeps other env keys, and is idempotent', () => {
+        const first = mergeLocalStatusLine(
+            {env: {FOO: '1'}, statusLine: {type: 'command', command: 'mine', padding: 0}},
+            {command: OURS, dataDir: DATA_DIR, original: 'mine'}
+        )
+        expect(first.changed).toBe(true)
+        expect(first.settings.statusLine).toEqual({type: 'command', command: OURS, padding: 0})
+        expect(first.settings.env).toEqual({FOO: '1', FACTORY_DATA_DIR: DATA_DIR, FACTORY_ORIGINAL_STATUSLINE: 'mine'})
+        const again = mergeLocalStatusLine(first.settings, {command: OURS, dataDir: DATA_DIR, original: 'mine'})
+        expect(again.changed).toBe(false)
+        const cleared = mergeLocalStatusLine(first.settings, {command: OURS, dataDir: DATA_DIR, original: undefined})
+        expect(cleared.settings.env).toEqual({FOO: '1', FACTORY_DATA_DIR: DATA_DIR})
+    })
+
+    it('scaffold writes the statusLine and FACTORY_DATA_DIR locally; the committed file gets no statusLine', async () => {
+        expect(factoryStatusLineCommand(PLUGIN_ROOT)).toBe(OURS)
+        await ensureTargetSettings(opts())
+        const local = await readLocalSettings()
+        expect(local.statusLine).toEqual({type: 'command', command: OURS})
+        expect(local.env).toEqual({FACTORY_DATA_DIR: DATA_DIR})
+        expect(await readSettings()).not.toHaveProperty('statusLine')
+    })
+
+    it("chains the local file's own statusline and keeps chaining it on a second run", async () => {
+        await writeJson(localSettingsPath(), {statusLine: {type: 'command', command: '~/bin/mine'}})
+        await ensureTargetSettings(opts())
+        const expected = {FACTORY_DATA_DIR: DATA_DIR, FACTORY_ORIGINAL_STATUSLINE: `${homeDir()}/bin/mine`}
+        expect((await readLocalSettings()).env).toEqual(expected)
+        const second = await ensureTargetSettings(opts())
+        expect(second.local.changed).toBe(false)
+        expect((await readLocalSettings()).env).toEqual(expected)
+    })
+
+    it('chains the committed statusline before the user one, and leaves the committed file untouched', async () => {
+        await writeJson(settingsPath(), {statusLine: {command: 'repo-line'}, worktree: {baseRef: 'head'}})
+        await writeJson(join(homeDir(), '.claude', 'settings.json'), {statusLine: {command: 'user-line'}})
+        await ensureTargetSettings(opts())
+        expect((await readLocalSettings()).env).toHaveProperty('FACTORY_ORIGINAL_STATUSLINE', 'repo-line')
+        expect((await readSettings()).statusLine).toEqual({command: 'repo-line'})
+    })
+
+    it("chains the user's own statusline, and never a Factory one from a previous plugin version", async () => {
+        const stale = '/Users/jo/.claude/plugins/cache/jfa94/factory/1.0.0/bin/factory statusline'
+        await writeJson(localSettingsPath(), {statusLine: {type: 'command', command: stale}})
+        await writeJson(join(homeDir(), '.claude', 'settings.json'), {statusLine: {command: 'user-line'}})
+        await ensureTargetSettings(opts())
+        const local = await readLocalSettings()
+        expect(local.statusLine).toEqual({type: 'command', command: OURS})
+        expect(local.env).toHaveProperty('FACTORY_ORIGINAL_STATUSLINE', 'user-line')
+    })
+
+    it('an unreadable user settings file warns and chains nothing', async () => {
+        await mkdir(join(homeDir(), '.claude'), {recursive: true})
+        await writeFile(join(homeDir(), '.claude', 'settings.json'), '{not json', 'utf8')
+        const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+        try {
+            await ensureTargetSettings(opts())
+            expect((await readLocalSettings()).env).toEqual({FACTORY_DATA_DIR: DATA_DIR})
+            expect(spy.mock.calls.map((c) => String(c[0])).join('')).toContain('unreadable')
         } finally {
             spy.mockRestore()
         }

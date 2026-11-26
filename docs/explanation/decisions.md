@@ -599,6 +599,8 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 
 **Amendment (2026-11-26, v2.0.0-rc.16 - autonomous mode retired).** The coarse `Bash(*)` allow and its deny-list existed only in the autonomous settings, which are deleted (Decision 13 amendment). The scaffolded allow-list in `.claude/settings.local.json` is the only permission set; the hook layer it relies on now applies to every run-owning session.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - statusline and data directory).** `factory scaffold` also writes, into the gitignored `.claude/settings.local.json` only, a `statusLine` running this plugin's `bin/factory statusline` by absolute path (plugin `bin/` is documented on the Bash tool's `PATH`, not the statusline's), `env.FACTORY_DATA_DIR` set to the resolved data directory, and `env.FACTORY_ORIGINAL_STATUSLINE` set to the user's own statusline when there is one (the local file, then the committed file, then `~/.claude/settings.json`; any `.../bin/factory statusline` is never chained). The committed file never gains a `statusLine`. The `--plugin-dir` data id `factory-inline` is no longer accepted as Factory's own; it canonicalizes to `factory-<marketplace-id>` like any foreign id, so every process agrees on one directory. Old `factory-inline` data is not migrated.
+
 ---
 
 ## Decision 18: Reviewer Model is Fixed, Not Quota-Routed
@@ -1227,6 +1229,8 @@ the underlying bug. Hardcoded to the literal `e2e` path component per the existi
 config parameter can influence the denylist" invariant (Δ W) — a repo that customizes
 `e2e.testDir` away from the default is not covered by this rule, a known limitation
 rather than a bypass an implementer could reach (it cannot set config either).
+
+**Amendment (2026-11-26, v2.0.0-rc.16 - e2e protection by run ownership).** The `e2e-suite` TCB rule is deleted. `feature-guards` denies a write inside `<run.root>/e2e` or `<run.worktree>/e2e` for every session that owns a non-terminal run, unless the in-flight attempt is the `e2e-author` stage and the target is inside the feature worktree. The rule covers Edit, Write and Bash write targets, including a subtree removal or move that contains the suite.
 
 **Deferred, not built:** `debug`'s e2e integration (critical suite on every debug run,
 `--full-e2e` for full coverage, folding results into the report → spec → re-review
@@ -2389,8 +2393,8 @@ warnings}`. `run create` warns on stderr per dropped floor gate and carries `gat
   deno (deno waives build by stack, so no false-warn). A dropped floor gate is the one
   misconfig TCB write-protection can't catch — it guards the file's writability, not its
   content. Extends [Decision 46](#decision-46--the-gate-contract-scaffold-time-applicability-committed-and-enforced).
-  *(v2.0.0-rc.16: the v2 engine never called it; `enumerateGatesInForce` and `DEFAULT_GATES`
-  are deleted.)*
+  _(v2.0.0-rc.16: the v2 engine never called it; `enumerateGatesInForce` and `DEFAULT_GATES`
+  are deleted.)_
   See [Gates in force](../reference/automated-gates.md#gates-in-force-s3).
 
 - **S4 — `--e2e` testDir preflight.** `assertE2ePrereqs`

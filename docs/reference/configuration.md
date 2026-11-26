@@ -33,7 +33,10 @@ Resolution order:
 | 2     | `FACTORY_DATA_DIR`   | When non-empty, used as-is (resolved to an absolute path). No foreign-plugin canonicalization is applied. |
 | 3     | `CLAUDE_PLUGIN_DATA` | Subject to the foreign-plugin canonicalization below; loud failure when unset (see above).                |
 
-An empty `FACTORY_DATA_DIR` is treated as unset.
+An empty `FACTORY_DATA_DIR` is treated as unset. `factory scaffold` sets it per
+repository in the gitignored `.claude/settings.local.json` `env`, so the
+statusline (which is not a plugin process and gets no `CLAUDE_PLUGIN_DATA`) and
+every factory CLI call in that repository agree on one directory.
 
 ### The foreign-plugin leak (benign, self-corrected)
 

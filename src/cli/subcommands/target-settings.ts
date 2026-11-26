@@ -19,8 +19,11 @@
  *     working-directory-boundary prompt firing on task-worktree writes,
  *     run-20260630-095544), so this entry necessarily leaks `$HOME`/username and
  *     is wrong on any other machine/CI — it must never land in the committed file.
- * Both merges leave every other user key — including the user's OWN `statusLine`
- * — untouched.
+ *     It also sets `statusLine` to this plugin's `factory statusline` (by absolute
+ *     path), `env.FACTORY_DATA_DIR`, and `env.FACTORY_ORIGINAL_STATUSLINE` when the
+ *     user has a statusline of their own, which `factory statusline` then chains.
+ * Both merges leave every other user key untouched; the committed file never gains
+ * a `statusLine`.
  *
  * Why this allow-list and not a coarse `Bash(*)`: a human is present (Decision 17
  * "Scope"). We grant the concrete command families the pipeline genuinely invokes —
@@ -131,6 +134,59 @@ export function buildTargetDataDirRules(opts: {
 /** The baked `Read|Edit(<base>/**)` allow rules for a resolved dir. */
 function dataDirAllowRules(allowGlobBase: string): string[] {
     return DATA_DIR_VERBS.map((verb) => `${verb}(${allowGlobBase}/**)`)
+}
+
+/** `factory statusline` by absolute path: plugin `bin/` is documented on the Bash tool's PATH only. */
+export function factoryStatusLineCommand(pluginRoot: string): string {
+    return `${pluginRoot}/bin/factory statusline`
+}
+
+function tildeExpand(value: string, home: string): string {
+    return value.startsWith('~') ? home + value.slice(1) : value
+}
+
+/** Any version's `.../bin/factory statusline`: chaining one would recurse. */
+function isFactoryStatusLine(command: string, home: string): boolean {
+    const [path = '', sub] = tildeExpand(command.trim(), home).split(/\s+/)
+    return (path === 'factory' || path.endsWith('/bin/factory')) && sub === 'statusline'
+}
+
+function statusLineCommandOf(settings: Record<string, unknown>): string | undefined {
+    const command = isObject(settings.statusLine) ? settings.statusLine.command : undefined
+    return typeof command === 'string' && command.trim().length > 0 ? command : undefined
+}
+
+/**
+ * The user's own statusline to chain: the first non-Factory command among the local
+ * file's statusLine, its previously chained original, the committed file and the
+ * user's settings. Tilde-expanded, because it runs through a shell from any cwd.
+ */
+export function userStatusLine(candidates: readonly (string | undefined)[], home: string): string | undefined {
+    const own = candidates.find((c) => c !== undefined && c.trim().length > 0 && !isFactoryStatusLine(c, home))
+    return own === undefined ? undefined : tildeExpand(own.trim(), home)
+}
+
+/**
+ * Point the local file's `statusLine` at `command` and set the two env keys the
+ * statusline reads. Pure and idempotent; other `statusLine` and `env` keys are kept.
+ */
+export function mergeLocalStatusLine(
+    existing: Record<string, unknown>,
+    opts: {readonly command: string; readonly dataDir: string; readonly original: string | undefined}
+): MergeResult {
+    const settings: Record<string, unknown> = structuredClone(existing)
+    const before = JSON.stringify([settings.statusLine, settings.env])
+    const statusLine = isObject(settings.statusLine) ? settings.statusLine : {}
+    settings.statusLine = {...statusLine, type: 'command', command: opts.command}
+    const env = isObject(settings.env) ? settings.env : {}
+    env.FACTORY_DATA_DIR = opts.dataDir
+    if (opts.original === undefined) {
+        delete env.FACTORY_ORIGINAL_STATUSLINE
+    } else {
+        env.FACTORY_ORIGINAL_STATUSLINE = opts.original
+    }
+    settings.env = env
+    return {settings, changed: JSON.stringify([settings.statusLine, settings.env]) !== before}
 }
 
 /** Result of an idempotent {@link mergeTargetSettings}. */
@@ -271,6 +327,16 @@ export function mergeLocalSettings(
  * overwrite is destructive (the non-JSON case already throws via `JSON.parse`;
  * this is the silently-coerced gap). Shared by the committed + local files.
  */
+/** The user's `~/.claude/settings.json`, read only for its statusLine: unreadable reads as `{}`. */
+async function readUserSettings(home: string): Promise<Record<string, unknown>> {
+    try {
+        return await readExistingSettings(join(home, '.claude', 'settings.json'))
+    } catch (error) {
+        log.warn(`~/.claude/settings.json is unreadable; no user statusline to chain: ${(error as Error).message}`)
+        return {}
+    }
+}
+
 async function readExistingSettings(path: string): Promise<Record<string, unknown>> {
     if (!existsSync(path)) {
         return {}
@@ -309,11 +375,15 @@ async function readExistingSettings(path: string): Promise<Record<string, unknow
  *   re-emitting the broken `${CLAUDE_PLUGIN_DATA}` rule.
  * @param opts.packageManager Lockfile-detected package manager; picks the
  *   `Bash(pnpm:*)` vs `Bash(npm:*)`/`Bash(npx:*)` allow rules.
+ * @param opts.pluginRoot This plugin's root; the statusLine runs its `bin/factory`.
+ * @param opts.home `$HOME`, for the user's settings and tilde expansion.
  */
 export async function ensureTargetSettings(opts: {
     readonly targetRoot: string
     readonly dataDirRules: TargetDataDirRules
     readonly packageManager: 'pnpm' | 'npm'
+    readonly pluginRoot: string
+    readonly home: string
 }): Promise<EnsureResult> {
     const dir = join(opts.targetRoot, '.claude')
     const path = join(dir, 'settings.json')
@@ -321,13 +391,30 @@ export async function ensureTargetSettings(opts: {
     const created = !existsSync(path)
     const localCreated = !existsSync(localPath)
 
-    const [existing, existingLocal] = await Promise.all([readExistingSettings(path), readExistingSettings(localPath)])
+    const [existing, existingLocal, user] = await Promise.all([
+        readExistingSettings(path),
+        readExistingSettings(localPath),
+        readUserSettings(opts.home),
+    ])
     const {settings, changed} = mergeTargetSettings(existing)
-    const {settings: localSettings, changed: localChanged} = mergeLocalSettings(
-        existingLocal,
-        opts.dataDirRules,
-        opts.packageManager
+    const permissions = mergeLocalSettings(existingLocal, opts.dataDirRules, opts.packageManager)
+    const chainedBefore = isObject(existingLocal.env) ? existingLocal.env.FACTORY_ORIGINAL_STATUSLINE : undefined
+    const original = userStatusLine(
+        [
+            statusLineCommandOf(existingLocal),
+            typeof chainedBefore === 'string' ? chainedBefore : undefined,
+            statusLineCommandOf(existing),
+            statusLineCommandOf(user),
+        ],
+        opts.home
     )
+    const statusLine = mergeLocalStatusLine(permissions.settings, {
+        command: factoryStatusLineCommand(opts.pluginRoot),
+        dataDir: opts.dataDirRules.additionalDir,
+        original,
+    })
+    const localSettings = statusLine.settings
+    const localChanged = permissions.changed || statusLine.changed
 
     // Write when creating OR when the merge altered something. A no-op merge of an
     // existing file leaves the file byte-for-byte untouched (idempotent on disk).

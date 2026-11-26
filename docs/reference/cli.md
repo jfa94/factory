@@ -170,3 +170,6 @@ removed. Keys are listed in [configuration.md](./configuration.md).
 
 Reads Claude Code's statusline JSON on stdin, writes the usage cache that quota
 pacing reads, and displays feature progress. It is not a state-report command.
+`factory scaffold` wires it into the repository's `.claude/settings.local.json`
+by absolute path; a statusline you already had is chained through
+`FACTORY_ORIGINAL_STATUSLINE` and its output shown.

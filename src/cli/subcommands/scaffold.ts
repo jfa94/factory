@@ -150,6 +150,8 @@ export interface ScaffoldOptions {
      * emitted rules never carry the broken `${CLAUDE_PLUGIN_DATA}` placeholder.
      */
     readonly dataDirRules: TargetDataDirRules
+    /** `$HOME`: the user's settings are read for a statusline to chain. */
+    readonly home: string
     /** --provision: write protection when missing instead of refusing. */
     readonly provision: boolean
     /**
@@ -975,17 +977,18 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     //     (Decision 17, amended): the COMMITTED `.claude/settings.json` (only
     //     worktree.baseRef:"head"; NO allow rules, NO statusLine) and the GITIGNORED
     //     `.claude/settings.local.json` (the package-manager-tailored allow-list,
-    //     the TILDE-form data-dir rules and the absolute `additionalDirectories`
-    //     entry — Claude Code never expands `~/` there, so it must never be
-    //     committed). Non-destructive: a user's existing keys in either file
-    //     (incl. their own statusLine, their own extra additionalDirectories) are
-    //     kept; any stale factory-managed additionalDirectories entry (a literal
+    //     the TILDE-form data-dir rules, the absolute `additionalDirectories`
+    //     entry, and the Factory statusLine chaining the user's own). Non-destructive:
+    //     a user's other keys in either file are kept; any stale factory-managed
+    //     additionalDirectories entry (a literal
     //     `${CLAUDE_PLUGIN_DATA}` placeholder, a tilde form, or a previously-baked
     //     path that moved) is pruned from settings.local.json and replaced.
     const settings = await ensureTargetSettings({
         targetRoot: opts.targetRoot,
         dataDirRules: opts.dataDirRules,
         packageManager: detectPackageManager(opts.targetRoot),
+        pluginRoot: dirname(opts.templatesDir),
+        home: opts.home,
     })
     // Surface the committed .claude/settings.json path in the file lists for
     // transparency (git add/commit visibility). settings.local.json is NOT
@@ -1097,6 +1100,7 @@ async function run(argv: string[]): Promise<ExitCode> {
         ghClient: new DefaultGhClient(),
         // Bake the resolved data dir into the target permission rules.
         dataDirRules: buildTargetDataDirRules({dataDir, home: homedir()}),
+        home: homedir(),
         provision: args.flag('provision') === true,
         hasActiveRun: () => hasActiveFeatureRun(dataDir, `${owner}/${repo}`),
         waiveMutation: waived.includes('mutation'),

@@ -26,11 +26,20 @@ describe('resolveDataDir', () => {
         expect(out).toBe(dd)
     })
 
-    it('prefers FACTORY_DATA_DIR over any CLAUDE_PLUGIN_DATA (the autonomy pin)', () => {
-        const pinned = join(home, '.claude', 'plugins', 'data', 'factory-jfa94')
+    it('prefers FACTORY_DATA_DIR over any CLAUDE_PLUGIN_DATA', () => {
+        const pinned = join(home, '.claude', 'plugins', 'data', 'factory-pinned')
         const inline = join(home, '.claude', 'plugins', 'data', 'factory-inline')
         expect(resolveDataDir({env: {FACTORY_DATA_DIR: pinned, CLAUDE_PLUGIN_DATA: inline}, home})).toBe(pinned)
-        expect(resolveDataDir({env: {FACTORY_DATA_DIR: '', CLAUDE_PLUGIN_DATA: inline}, home})).toBe(inline)
+    })
+
+    it('canonicalizes the --plugin-dir factory-inline id like a foreign id', () => {
+        const pluginRoot = join(home, '.claude', 'plugins', 'cache', 'jfa94', 'factory', '0.10.5')
+        mkdirSync(pluginRoot, {recursive: true})
+        const inline = join(home, '.claude', 'plugins', 'data', 'factory-inline')
+        const canonical = join(home, '.claude', 'plugins', 'data', 'factory-jfa94')
+        expect(resolveDataDir({env: {FACTORY_DATA_DIR: '', CLAUDE_PLUGIN_DATA: inline}, home, pluginRoot})).toBe(
+            canonical
+        )
     })
 
     it('throws loudly when CLAUDE_PLUGIN_DATA is unset and no override', () => {

@@ -62,9 +62,12 @@ This is idempotent. It:
   permission allow-list: the `factory` CLI, git/gh, the repo's package manager, the agent tools,
   the data dir) so an interactive `/factory:run` in this repo runs without a permission prompt
   per call. Factory allow rules an older scaffold put in the committed file are left alone; you
-  can delete them by hand, scaffold no longer re-adds them. It does **not** write a `statusLine`.
-  Re-running is safe: existing keys (including your own statusLine) are preserved and entries
-  are never duplicated;
+  can delete them by hand, scaffold no longer re-adds them. The local file also gets the Factory
+  `statusLine` (this plugin's `bin/factory statusline` by absolute path, which feeds quota pacing),
+  `env.FACTORY_DATA_DIR`, and `env.FACTORY_ORIGINAL_STATUSLINE` when you have a statusline of your
+  own (local file first, then the committed file, then `~/.claude/settings.json`), so yours keeps
+  showing. Re-run scaffold after a plugin update: the absolute path changes. Re-running is safe:
+  other keys are preserved and entries are never duplicated;
 - probes branch protection on the base branch and **refuses loudly if it is missing**.
   (The base branch is a precondition — scaffold does not create it. The feature branch
   is created when the new run first advances.)

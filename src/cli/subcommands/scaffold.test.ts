@@ -40,6 +40,8 @@ const DATA_DIR_RULES = buildTargetDataDirRules({
     dataDir: '/Users/jo/.claude/plugins/data/factory-jfa94',
     home: '/Users/jo',
 })
+/** A home with no `~/.claude/settings.json`, so the real user statusline never leaks in. */
+const TEST_HOME = join(tmpdir(), 'factory-scaffold-test-home-absent')
 
 /** Protection state that satisfies requireProtectionOrRefuse (the default develop contexts, Decision 53). */
 const PROTECTED: ProtectionApiResult = {
@@ -115,6 +117,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: 'main',
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {main: PROTECTED}}),
             provision: false,
         }
@@ -135,6 +138,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         })
@@ -244,6 +248,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         })
@@ -278,6 +283,7 @@ describe('runScaffold', () => {
                     config: cfg,
                     baseBranch: BASE,
                     dataDirRules: DATA_DIR_RULES,
+                    home: TEST_HOME,
                     ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
                     provision: false,
                 })
@@ -298,6 +304,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         })
@@ -317,6 +324,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         }
@@ -337,6 +345,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         }
@@ -376,6 +385,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         }
@@ -407,6 +417,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         }
@@ -446,6 +457,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         }
@@ -476,6 +488,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         })
@@ -499,6 +512,7 @@ describe('runScaffold', () => {
                 config: cfg,
                 baseBranch: BASE,
                 dataDirRules: DATA_DIR_RULES,
+                home: TEST_HOME,
                 ghClient: new FakeGhClient(), // no protection seeded → disabled
                 provision: false,
             })
@@ -514,6 +528,7 @@ describe('runScaffold', () => {
             config: cfg,
             baseBranch: BASE,
             dataDirRules: DATA_DIR_RULES,
+            home: TEST_HOME,
             ghClient: gh,
             provision: false,
             ...extra,
@@ -589,6 +604,7 @@ describe('runScaffold', () => {
         config,
         baseBranch: BASE,
         dataDirRules: DATA_DIR_RULES,
+        home: TEST_HOME,
         ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
         provision: false,
     })

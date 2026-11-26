@@ -71,7 +71,13 @@ older than 3600 seconds, a window that already reset) is an `unavailable` readin
 The pacer turns it into `unavailable-halt`, which the engine treats as a short
 wait. An observability gap is never read as "under curve".
 
-The cache is only written while a statusline is running.
+The cache is only written while a statusline is running. `factory scaffold`
+wires `factory statusline` into the repository's gitignored
+`.claude/settings.local.json` (chaining any statusline you already had) and pins
+`FACTORY_DATA_DIR` there, so the cache lands in the data directory the engine
+reads. The command uses the plugin's absolute path; after a plugin update,
+re-run `factory scaffold`, or the old path stops reporting and readings go
+unavailable.
 
 ## `--ignore-quota`
 

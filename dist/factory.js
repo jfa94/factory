@@ -6375,7 +6375,8 @@ function expectedDataDir(opts) {
     return null;
   }
   const currentBase = basename2(current);
-  if (currentBase === PLUGIN_NAME || currentBase.startsWith(`${PLUGIN_NAME}-`)) {
+  const ours = currentBase === PLUGIN_NAME || currentBase.startsWith(`${PLUGIN_NAME}-`);
+  if (ours && currentBase !== `${PLUGIN_NAME}-inline`) {
     return null;
   }
   const pluginFromPath = basename2(dirname2(pluginRoot));
@@ -8551,6 +8552,39 @@ function buildTargetDataDirRules(opts) {
 function dataDirAllowRules(allowGlobBase) {
   return DATA_DIR_VERBS.map((verb) => `${verb}(${allowGlobBase}/**)`);
 }
+function factoryStatusLineCommand(pluginRoot) {
+  return `${pluginRoot}/bin/factory statusline`;
+}
+function tildeExpand(value, home) {
+  return value.startsWith("~") ? home + value.slice(1) : value;
+}
+function isFactoryStatusLine(command, home) {
+  const [path3 = "", sub] = tildeExpand(command.trim(), home).split(/\s+/);
+  return (path3 === "factory" || path3.endsWith("/bin/factory")) && sub === "statusline";
+}
+function statusLineCommandOf(settings) {
+  const command = isObject(settings.statusLine) ? settings.statusLine.command : void 0;
+  return typeof command === "string" && command.trim().length > 0 ? command : void 0;
+}
+function userStatusLine(candidates, home) {
+  const own = candidates.find((c) => c !== void 0 && c.trim().length > 0 && !isFactoryStatusLine(c, home));
+  return own === void 0 ? void 0 : tildeExpand(own.trim(), home);
+}
+function mergeLocalStatusLine(existing, opts) {
+  const settings = structuredClone(existing);
+  const before = JSON.stringify([settings.statusLine, settings.env]);
+  const statusLine = isObject(settings.statusLine) ? settings.statusLine : {};
+  settings.statusLine = { ...statusLine, type: "command", command: opts.command };
+  const env = isObject(settings.env) ? settings.env : {};
+  env.FACTORY_DATA_DIR = opts.dataDir;
+  if (opts.original === void 0) {
+    delete env.FACTORY_ORIGINAL_STATUSLINE;
+  } else {
+    env.FACTORY_ORIGINAL_STATUSLINE = opts.original;
+  }
+  settings.env = env;
+  return { settings, changed: JSON.stringify([settings.statusLine, settings.env]) !== before };
+}
 function isObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -8604,6 +8638,14 @@ function mergeLocalSettings(existing, dataDirRules, packageManager) {
   }
   return { settings, changed };
 }
+async function readUserSettings(home) {
+  try {
+    return await readExistingSettings(join5(home, ".claude", "settings.json"));
+  } catch (error) {
+    log7.warn(`~/.claude/settings.json is unreadable; no user statusline to chain: ${error.message}`);
+    return {};
+  }
+}
 async function readExistingSettings(path3) {
   if (!existsSync4(path3)) {
     return {};
@@ -8624,13 +8666,30 @@ async function ensureTargetSettings(opts) {
   const localPath = join5(dir, "settings.local.json");
   const created = !existsSync4(path3);
   const localCreated = !existsSync4(localPath);
-  const [existing, existingLocal] = await Promise.all([readExistingSettings(path3), readExistingSettings(localPath)]);
+  const [existing, existingLocal, user] = await Promise.all([
+    readExistingSettings(path3),
+    readExistingSettings(localPath),
+    readUserSettings(opts.home)
+  ]);
   const { settings, changed } = mergeTargetSettings(existing);
-  const { settings: localSettings, changed: localChanged } = mergeLocalSettings(
-    existingLocal,
-    opts.dataDirRules,
-    opts.packageManager
+  const permissions = mergeLocalSettings(existingLocal, opts.dataDirRules, opts.packageManager);
+  const chainedBefore = isObject(existingLocal.env) ? existingLocal.env.FACTORY_ORIGINAL_STATUSLINE : void 0;
+  const original = userStatusLine(
+    [
+      statusLineCommandOf(existingLocal),
+      typeof chainedBefore === "string" ? chainedBefore : void 0,
+      statusLineCommandOf(existing),
+      statusLineCommandOf(user)
+    ],
+    opts.home
   );
+  const statusLine = mergeLocalStatusLine(permissions.settings, {
+    command: factoryStatusLineCommand(opts.pluginRoot),
+    dataDir: opts.dataDirRules.additionalDir,
+    original
+  });
+  const localSettings = statusLine.settings;
+  const localChanged = permissions.changed || statusLine.changed;
   if (created || changed || localCreated || localChanged) {
     await mkdir5(dir, { recursive: true });
   }
@@ -9998,7 +10057,9 @@ async function runScaffold(opts) {
   const settings = await ensureTargetSettings({
     targetRoot: opts.targetRoot,
     dataDirRules: opts.dataDirRules,
-    packageManager: detectPackageManager(opts.targetRoot)
+    packageManager: detectPackageManager(opts.targetRoot),
+    pluginRoot: dirname5(opts.templatesDir),
+    home: opts.home
   });
   const settingsRel = relative(opts.targetRoot, settings.path);
   if (settings.created) {
@@ -10077,6 +10138,7 @@ async function run2(argv) {
     ghClient: new DefaultGhClient(),
     // Bake the resolved data dir into the target permission rules.
     dataDirRules: buildTargetDataDirRules({ dataDir, home: homedir2() }),
+    home: homedir2(),
     provision: args.flag("provision") === true,
     hasActiveRun: () => hasActiveFeatureRun(dataDir, `${owner}/${repo}`),
     waiveMutation: waived.includes("mutation"),

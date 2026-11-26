@@ -80,7 +80,9 @@ export function __resetDataDirWarnings(): void {
  * Algorithm (ported 1:1 from the bash):
  *   - Only paths explicitly under `~/.claude/plugins/data/` are candidates;
  *     temp/custom/unset are left alone.
- *   - "Already ours": basename === "factory" or starts with "factory-".
+ *   - "Already ours": basename === "factory" or starts with "factory-", except
+ *     "factory-inline" (the `--plugin-dir` id), which canonicalizes like a foreign id
+ *     so every process of one session agrees on one dir.
  *   - Foreign leak: derive the id from the cache layout
  *     `cache/<marketplace>/<plugin>/<version>/`, falling back to
  *     `.claude-plugin/marketplace.json`.
@@ -105,8 +107,8 @@ function expectedDataDir(opts: {
     }
 
     const currentBase = basename(current)
-    // Already ours.
-    if (currentBase === PLUGIN_NAME || currentBase.startsWith(`${PLUGIN_NAME}-`)) {
+    const ours = currentBase === PLUGIN_NAME || currentBase.startsWith(`${PLUGIN_NAME}-`)
+    if (ours && currentBase !== `${PLUGIN_NAME}-inline`) {
         return null
     }
 

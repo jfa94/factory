@@ -24,13 +24,18 @@ side:
    relying on either variable.
 
     `FACTORY_DATA_DIR` exists because `CLAUDE_PLUGIN_DATA` is not the same in
-    every process of one session. Under `--plugin-dir`, Claude Code hands plugin
-    processes (such as the statusline) their own per-plugin value
-    (`…/factory-inline`), while factory CLI calls from the Bash tool resolve
-    `factory-<marketplace-id>`. The statusline would then write the usage cache
-    into a different dir than quota pacing reads it from. `FACTORY_DATA_DIR` is a
-    factory-only name that nothing else rewrites, and `resolveDataDir()` checks it
-    before `CLAUDE_PLUGIN_DATA`, so every factory process agrees on one dir.
+    every process of one session, and the statusline is not a plugin process at
+    all. `factory scaffold` writes `FACTORY_DATA_DIR` into the repository's
+    gitignored `.claude/settings.local.json` `env`, next to the statusline it
+    wires. It is a factory-only name that nothing else rewrites, and
+    `resolveDataDir()` checks it before `CLAUDE_PLUGIN_DATA`, so the statusline
+    writes the usage cache where quota pacing reads it.
+
+    Under `--plugin-dir`, Claude Code names the plugin's data directory
+    `factory-inline`. Factory treats that id like any foreign one and
+    canonicalizes it to `factory-<marketplace-id>`, so a `--plugin-dir` session
+    and an installed plugin share one data directory. Data already written under
+    an old `factory-inline` directory is not moved.
 
 2. **Backstop — the `CLAUDE_PLUGIN_ROOT` self-correct.** When a session was
    has no `FACTORY_DATA_DIR` pin (a foreign value leaked in),
