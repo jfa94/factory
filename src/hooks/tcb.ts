@@ -1,8 +1,8 @@
 /**
  * WS9 — HARDCODED Trusted Computing Base (TCB) write-deny core (Δ W / §4 / D1).
  *
- * THE LOAD-BEARING KILL of the circular config bypass. The bash
- * `hooks/write-protection.sh` read its denylist from
+ * THE LOAD-BEARING KILL of the circular config bypass. The old bash guard
+ * hook read its denylist from
  * `config.json[safety.writeBlockedPaths]` — an implementer that can edit the
  * config can therefore unprotect any path, including the config itself. This
  * module's denylist is COMPILED FROM LITERALS IN THIS FILE and is NEVER read
@@ -52,8 +52,8 @@ import type {TcbCategory, TcbRule, TcbMatch, TcbContext} from '../types/tcb.js'
 
 // The TCB structural types (TcbCategory, TcbRule, TcbMatch, TcbContext) now live
 // in the foundational `src/types/tcb.ts` leaf — imported above and re-exported
-// here so the type facade points DOWN (hooks → types) while existing consumers
-// (write-protection) still resolve them from `./tcb.js`.
+// here so the type facade points DOWN (hooks → types) while hook consumers still
+// resolve them from `./tcb.js`.
 export type {TcbCategory, TcbRule, TcbMatch, TcbContext}
 
 // canonicalizePath moved to src/shared/fs.ts; re-exported so hook-internal

@@ -18,17 +18,10 @@ plugin that exports it (e.g. `codex`) leaves its value visible to every
 `factory` subprocess. Factory's defense is two-layer and complete on its own
 side:
 
-1. **Primary pin — the inline autonomous settings.** In autonomous mode (the
-   sanctioned run path), `factory autonomy ensure` bakes
-   both `env.CLAUDE_PLUGIN_DATA` and `env.FACTORY_DATA_DIR` (set to the
-   `<canonical dir>`) into the settings JSON the session relaunches with
-   (`caffeinate -di claude --settings '<json>'` on macOS,
-   `claude --settings '<json>'` elsewhere; `src/cli/subcommands/autonomy.ts`), so the dir is correct
-   from process start and no redirect fires. Caveat (2026-08-17 spike, Claude
-   Code 2.1.233): a sibling plugin's own `env` export can still shadow a
-   `--settings` env value in the session env — which is exactly why layer 2
-   exists and why engine envelopes carry literal paths rather than relying on
-   the var.
+1. **Primary pin — `FACTORY_DATA_DIR`.** When set, it wins over
+   `CLAUDE_PLUGIN_DATA`, so the dir is correct from process start and no
+   redirect fires. Engine envelopes still carry literal paths rather than
+   relying on either variable.
 
     `FACTORY_DATA_DIR` exists because `CLAUDE_PLUGIN_DATA` is not the same in
     every process of one session. Under `--plugin-dir`, Claude Code hands plugin
@@ -40,7 +33,7 @@ side:
     before `CLAUDE_PLUGIN_DATA`, so every factory process agrees on one dir.
 
 2. **Backstop — the `CLAUDE_PLUGIN_ROOT` self-correct.** When a session was
-   _not_ launched through the inline autonomous settings (a foreign value leaked in),
+   has no `FACTORY_DATA_DIR` pin (a foreign value leaked in),
    `resolveDataDir()` re-derives the canonical dir from `CLAUDE_PLUGIN_ROOT`
    (the per-plugin anchor Claude Code injects reliably) and the DEBUG notice is
    simply **evidence the backstop fired** — not a factory misconfiguration.
@@ -52,5 +45,4 @@ is a fresh process, so each command re-derives and re-notifies once (at DEBUG). 
 is cosmetic; correctness (state always under factory's own dir) is already
 guaranteed by the two layers above. The only way to silence it permanently is
 to stop the foreign export — i.e. set `CLAUDE_PLUGIN_DATA` to factory's
-canonical dir in your shell profile, or launch through the inline autonomous
-settings (which pin it for you).
+canonical dir in your shell profile, or set `FACTORY_DATA_DIR`.

@@ -10,15 +10,14 @@
  *     GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
  *     GIT_COMMON_DIR, GIT_NAMESPACE — see {@link REDIRECT_ENV}). Benign GIT_*
  *     (GIT_SSH_COMMAND, GIT_AUTHOR_*, GIT_EDITOR, …) are NOT denied: this guard
- *     fires on EVERY Bash (not only autonomous), so a human's
+ *     fires on EVERY Bash, so a human's
  *     `GIT_SSH_COMMAND=… git push` must not false-positive;
  *   - resolves the target repo via the canonical {@link parseGitInvocation} parser
  *     with LAST-WINS `git -C <dir>` (a first-match scan let
  *     `git -C <clean> -C <secret> commit` evade it); a non-git target fails CLOSED;
  *   - scans the staged (`git diff --cached`) or unpushed (`git log -p`) diff via
  *     the INJECTABLE exec seam and runs {@link detectSecrets} +
- *     {@link SECRET_REDACTION_PATTERNS} over it plus a path blocklist;
- *   - denies the nested-shell/hook-bypass forms while autonomous.
+ *     {@link SECRET_REDACTION_PATTERNS} over it plus a path blocklist.
  *
  * git is reached ONLY through the injected exec seam, so units run without git.
  */
@@ -27,7 +26,6 @@ import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 import {exec as defaultExec, type ExecResult} from '../shared/exec.js'
 import {detectSecrets} from '../shared/secret-patterns.js'
 import {at} from '../shared/assert.js'
-import {isNestedShellOrHookBypass} from './shell-bypass.js'
 import {parseGitInvocation, type GitInvocation} from './git-args.js'
 import {
     allow,
@@ -77,7 +75,6 @@ export type ExecFn = (command: string, args?: readonly string[], opts?: {cwd?: s
 export interface SecretGuardDeps {
     exec?: ExecFn
     cwd?: string
-    autonomousMode?: boolean
 }
 
 /**
@@ -143,7 +140,7 @@ const WORK_TREE_FLAG_RE = /(^|\s)--work-tree(=|\s)/
  * a staged secret would slip past. NOT a blanket GIT_* deny: benign vars
  * (GIT_SSH_COMMAND, GIT_AUTHOR_* and GIT_COMMITTER_*, GIT_EDITOR, GIT_PAGER, …)
  * are allowed so a human's `GIT_SSH_COMMAND=… git push` is not a false positive
- * (the guard runs on EVERY Bash, not only autonomous runs).
+ * (the guard runs on EVERY Bash).
  */
 const REDIRECT_ENV: ReadonlySet<string> = new Set([
     'GIT_DIR',
@@ -197,12 +194,7 @@ export async function decideSecretGuard(input: HookInput | null, deps: SecretGua
     }
 
     const cwd = deps.cwd ?? input?.cwd ?? process.cwd()
-    const autonomousMode = deps.autonomousMode ?? process.env.FACTORY_AUTONOMOUS_MODE === '1'
     const execFn = deps.exec ?? defaultExec
-
-    if (autonomousMode && isNestedShellOrHookBypass(command)) {
-        return deny('nested_shell_denied', `nested-shell or hook-bypass not allowed in autonomous mode: ${command}`)
-    }
 
     const match = findGitCommitOrPush(command)
     if (!match) {

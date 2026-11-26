@@ -181,9 +181,7 @@ export function inferPluginRoot(): string {
  * Resolve the plugin ROOT dir (the dir containing `.claude-plugin/`, `bin/`,
  * `hooks/`, `templates/`). Prefers the real `$CLAUDE_PLUGIN_ROOT` Claude Code
  * injects when the plugin is loaded, falling back to the runtime-location
- * inference. This is the value substituted for the `${CLAUDE_PLUGIN_ROOT}`
- * placeholder in the inline autonomous settings (E2 autonomy port), so it must point at a
- * stable on-disk plugin install, not at `dist/`.
+ * inference. It must point at a stable on-disk plugin install, not at `dist/`.
  *
  * @param env Override the environment (defaults to `process.env`). For tests.
  */
@@ -207,7 +205,7 @@ export function resolveDataDir(opts: DataDirOptions = {}): string {
     }
 
     const env = opts.env ?? process.env
-    // Pinned by the autonomous settings; unlike CLAUDE_PLUGIN_DATA, no plugin or loader rewrites it.
+    // An explicit pin; unlike CLAUDE_PLUGIN_DATA, no plugin or loader rewrites it.
     if (env.FACTORY_DATA_DIR != null && env.FACTORY_DATA_DIR.length > 0) {
         return resolve(env.FACTORY_DATA_DIR)
     }

@@ -71,8 +71,7 @@ older than 3600 seconds, a window that already reset) is an `unavailable` readin
 The pacer turns it into `unavailable-halt`, which the engine treats as a short
 wait. An observability gap is never read as "under curve".
 
-The cache is only written while a statusline is running. `factory autonomy ensure`
-wires the factory statusline into the autonomous relaunch for this reason.
+The cache is only written while a statusline is running.
 
 ## `--ignore-quota`
 

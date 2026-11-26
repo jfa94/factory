@@ -1,5 +1,5 @@
 /**
- * Shared shell-token helpers for the hook guards (write-protection, git-args,
+ * Shared shell-token helpers for the hook guards (bash-write-targets, git-args,
  * secret-guard). Pure string utilities — no I/O, no hook-io dependency.
  */
 

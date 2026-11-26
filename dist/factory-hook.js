@@ -2222,98 +2222,6 @@ function parsePush(args, result, dest, deletes) {
   }
 }
 
-// src/hooks/shell-bypass.ts
-var Q = `["']`;
-var BOUNDARY = "(^|[\\s|;&])";
-var BYPASS_PATTERNS = [
-  {
-    // [path/]bash|sh|zsh [flags…] '<cmd>' — `bash -e -c '...'`, `/bin/zsh -f -c "..."`.
-    name: "nested-shell-quoted",
-    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s]+)*\\s+${Q}`)
-  },
-  {
-    // env [VAR=val …] (bash|sh|zsh)  — `env bash -c`, `env -i sh -c`, `X=1 env zsh`.
-    name: "env-wrapped-shell",
-    re: new RegExp(`${BOUNDARY}env(\\s+-[A-Za-z]+)*(\\s+[A-Za-z_][A-Za-z0-9_]*=[^\\s]*)*\\s+(bash|sh|zsh)(\\s|$)`)
-  },
-  {
-    // env [flags] '<cmd>' (quoted) — `env 'some cmd'`.
-    name: "env-quoted",
-    re: new RegExp(`${BOUNDARY}env(\\s+-[A-Za-z]+\\s+)?${Q}[^"']+${Q}`)
-  },
-  {
-    // Unquoted script or command after any flags: `bash some/path.sh`, `bash -c ls`.
-    name: "nested-shell-script",
-    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s]+)*\\s+[^-\\s]`)
-  },
-  {
-    // Heredoc/here-string into a shell: `/bin/sh << EOF`, `sh -s <<<"..."`,
-    // `bash -eu <<EOF`. The `(/[^\\s]*/)?` matches a path PREFIX as a whole
-    // component (trailing slash) so `/bin/sh` is caught but `evil.sh` is not.
-    name: "heredoc-into-shell",
-    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s<]+)*\\s*<<`)
-  },
-  {
-    // Pipe whose sink is a shell: `... | bash`, `cat x | /bin/sh`. Same path-
-    // component prefix so `/usr/bin/sh` matches but `transform.sh` does not.
-    name: "pipe-to-shell",
-    re: new RegExp(`\\|\\s*(/[^\\s]*/)?(bash|sh|zsh)(\\s|$)`)
-  },
-  {
-    // Env-prefix injection of a shell-affecting var (BASH_ENV/ENV/SHELLOPTS/
-    // BASH_FUNC_<name>%*), anchored to a command boundary so a quoted `set ENV=`
-    // inside an arg is not matched. Leading benign assignments are swallowed.
-    name: "env-injection",
-    // eslint-disable-next-line security/detect-unsafe-regex -- safe-regex false positive: the `(…=…\s+)*` chunks parse deterministically (disjoint classes, literal `=`); ReDoS-audited linear (~1ms on 50k-char pathological input)
-    re: new RegExp(
-      "(^\\s*|[;&|]\\s*)([A-Za-z_][A-Za-z0-9_]*=[^\\s]*\\s+)*(BASH_ENV|ENV|SHELLOPTS|BASH_FUNC_[A-Za-z0-9_]+%*)="
-    )
-  },
-  {
-    // ev-al (spelled split in the bash to dodge scanners) — `eval ...`.
-    name: "eval",
-    re: new RegExp(`${BOUNDARY}eval(\\s|$)`)
-  },
-  {
-    // git -c hooksPath= / -c core.hooksPath= (overrides hooks for the next op).
-    name: "git-hookspath-override",
-    // eslint-disable-next-line security/detect-unsafe-regex -- safe-regex false positive: `(-[^\s]+\s+)*` chunks parse deterministically; ReDoS-audited linear (<1ms on 50k-char pathological input)
-    re: /git\s+(-[^\s]+\s+)*-c\s+(core\.)?hookspath=/i
-  },
-  {
-    // `git config [scope] core.hooksPath <value>`: a write needs a value after the key.
-    name: "git-config-hookspath",
-    re: /\bconfig\s[^|;&\n]*\bcore\.hookspath\s+[^\s|;&]/i
-  },
-  {
-    // `git --config-env=<key>=<VAR>` sets any key from the environment.
-    name: "git-config-env",
-    re: /--config-env[=\s]/
-  },
-  {
-    // Config injected through the environment: GIT_CONFIG_COUNT/KEY_n, GIT_CONFIG_GLOBAL, …
-    name: "git-config-env-vars",
-    re: new RegExp(`${BOUNDARY}GIT_CONFIG_(COUNT|KEY_\\d+|GLOBAL|SYSTEM|PARAMETERS)=`)
-  },
-  {
-    // Direct absolute-path shell with a quoted -flag arg: `/bin/sh -c '...'`,
-    // `/usr/bin/env bash -c '...'`.
-    name: "abs-path-shell",
-    re: new RegExp(`/(bin|usr/bin)/(bash|sh|zsh|env)\\s+-[A-Za-z]+\\s+${Q}`)
-  }
-];
-function isNestedShellOrHookBypass(cmd) {
-  if (cmd.length === 0) {
-    return false;
-  }
-  return BYPASS_PATTERNS.some((p) => p.re.test(cmd));
-}
-
-// src/autonomy/mode.ts
-function isAutonomous(env = process.env) {
-  return env.FACTORY_AUTONOMOUS_MODE === "1";
-}
-
 // src/shared/stdin.ts
 async function readStdin(stream = process.stdin) {
   const chunks = [];
@@ -2461,10 +2369,6 @@ async function decideBranchProtection(input, deps = {}) {
   if (command.length === 0) {
     return allow();
   }
-  const autonomousMode = deps.autonomousMode ?? isAutonomous();
-  if (autonomousMode && isNestedShellOrHookBypass(command)) {
-    return deny("nested_shell_denied", `nested-shell or hook-bypass not allowed in autonomous mode: ${command}`);
-  }
   const resolveCurrent = deps.resolveCurrentBranch ?? makeDefaultResolver(deps.exec ?? exec, input?.cwd);
   for (const segment of command.split(SEGMENT_SPLIT_RE)) {
     const inv = parseGitInvocation(segment);
@@ -2533,9 +2437,205 @@ async function runBranchProtection(_argv = [], deps = {}) {
   return decisionToExitCode(decision);
 }
 
+// src/hooks/secret-guard.ts
+import { resolve as resolve2 } from "node:path";
+var ENV_COMMITTABLE = /^\.env\.(example|sample|template|test)$/;
+var PATH_BLOCKLIST = [
+  /^\.env$/,
+  /^\.env\..+$/,
+  /\.pem$/,
+  /\.key$/,
+  /^id_(rsa|ed25519|ecdsa|dsa)/,
+  /^credentials\.(json|ya?ml)$/,
+  /\.(keystore|p12|pfx|jks)$/,
+  /^service-account.*\.json$/,
+  /^\.netrc$/,
+  /\.crt$/,
+  /\.(tfvars|tfstate)$/,
+  /^kubeconfig$/,
+  /^firebase-adminsdk-.*\.json$/,
+  /\.kdbx$/,
+  /^wrangler\.toml$/,
+  /\.(gpg|asc|ppk)$/
+];
+function findGitCommitOrPush(command) {
+  for (const seg of command.split(SEGMENT_SPLIT_RE)) {
+    const inv = parseGitInvocation(seg);
+    if (inv.subcommand === "commit") {
+      return { isCommit: true, inv };
+    }
+    if (inv.subcommand === "push") {
+      return { isCommit: false, inv };
+    }
+    const tokens = seg.split(/\s+/).filter((t) => t.length > 0);
+    const gitAt = tokens.findIndex((t) => (t.split("/").pop() ?? t) === "git");
+    if (gitAt >= 0) {
+      const rest = tokens.slice(gitAt + 1);
+      if (rest.includes("commit")) {
+        return { isCommit: true, inv };
+      }
+      if (rest.includes("push")) {
+        return { isCommit: false, inv };
+      }
+    }
+  }
+  return null;
+}
+var GIT_DIR_FLAG_RE = /(^|\s)--git-dir(=|\s)/;
+var WORK_TREE_FLAG_RE = /(^|\s)--work-tree(=|\s)/;
+var REDIRECT_ENV = /* @__PURE__ */ new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE"
+]);
+async function execOrDeny(execFn, cwd, argvs, reason, msg) {
+  const results = [];
+  try {
+    for (const argv of argvs) {
+      results.push(await execFn("git", ["-C", cwd, ...argv], {}));
+    }
+  } catch {
+    return deny(reason, msg);
+  }
+  if (results.some((r) => r.code !== 0)) {
+    return deny(reason, msg);
+  }
+  return results;
+}
+async function decideSecretGuard(input, deps = {}) {
+  const command = commandOf(input);
+  if (command.length === 0) {
+    return allow();
+  }
+  const cwd = deps.cwd ?? input?.cwd ?? process.cwd();
+  const execFn = deps.exec ?? exec;
+  const match = findGitCommitOrPush(command);
+  if (!match) {
+    return allow();
+  }
+  const { isCommit, inv } = match;
+  if (GIT_DIR_FLAG_RE.test(command) || WORK_TREE_FLAG_RE.test(command)) {
+    return deny("git_dir_override_denied", `git-dir/work-tree override blocked: ${command}`);
+  }
+  const redirectEnv = parseGitInvocation(command).envNames.filter((name) => REDIRECT_ENV.has(name));
+  if (redirectEnv.length > 0) {
+    return deny(
+      "git_redirect_env_denied",
+      `git index/repo-redirecting env override blocked (${redirectEnv.join(", ")}): ${command}`
+    );
+  }
+  const commitDir = inv.workDir.length > 0 ? resolve2(cwd, inv.workDir) : cwd;
+  const repo = await execOrDeny(
+    execFn,
+    commitDir,
+    [["rev-parse", "--git-dir"]],
+    "non_git_target",
+    `secret-commit-guard: cannot scan, '${commitDir}' is not a git repository`
+  );
+  if (!Array.isArray(repo)) {
+    return repo;
+  }
+  let scanPaths = "";
+  let scanDiff = "";
+  if (isCommit) {
+    const res = await execOrDeny(
+      execFn,
+      commitDir,
+      [
+        ["diff", "--cached", "--name-only"],
+        ["diff", "--cached", "-U0"]
+      ],
+      "git_diff_failed",
+      "secret-commit-guard: git diff failed \u2014 cannot verify staged changes"
+    );
+    if (!Array.isArray(res)) {
+      return res;
+    }
+    scanPaths = at(res, 0).stdout;
+    scanDiff = at(res, 1).stdout;
+  } else {
+    const logFailed = "secret-commit-guard: git log failed \u2014 cannot verify pushed commits";
+    let res = await execOrDeny(
+      execFn,
+      commitDir,
+      [
+        ["log", "@{upstream}..HEAD", "--name-only", "--format="],
+        ["log", "-p", "@{upstream}..HEAD", "-U0"]
+      ],
+      "git_log_failed",
+      logFailed
+    );
+    if (!Array.isArray(res)) {
+      res = await execOrDeny(
+        execFn,
+        commitDir,
+        [
+          ["log", "HEAD", "--name-only", "--format="],
+          ["log", "-p", "HEAD", "-U0"]
+        ],
+        "git_log_failed",
+        logFailed
+      );
+      if (!Array.isArray(res)) {
+        return res;
+      }
+    }
+    scanPaths = at(res, 0).stdout;
+    scanDiff = at(res, 1).stdout;
+  }
+  const blocks = [];
+  for (const raw of scanPaths.split("\n")) {
+    const fpath = raw.trim();
+    if (fpath.length === 0) {
+      continue;
+    }
+    const base = fpath.split("/").pop() ?? fpath;
+    if (ENV_COMMITTABLE.test(base)) {
+      continue;
+    }
+    for (const glob of PATH_BLOCKLIST) {
+      if (glob.test(base) || glob.test(fpath)) {
+        blocks.push(`path:${fpath}`);
+        break;
+      }
+    }
+  }
+  if (scanDiff.length > 0) {
+    const hits = detectSecrets(scanDiff);
+    for (const name of hits) {
+      blocks.push(`content:${name}`);
+    }
+  }
+  if (blocks.length > 0) {
+    return deny("secret_detected", blocks.join(", "));
+  }
+  return allow();
+}
+async function runSecretGuard(_argv = [], deps = {}) {
+  let input;
+  try {
+    const raw = deps.readRaw ? await deps.readRaw() : await readStdin();
+    input = parseHookInput(raw);
+  } catch {
+    const decision2 = deny("malformed_hook_input", "secret-guard: unparseable hook input");
+    emitPermissionDecision(decision2);
+    return EXIT.ERROR;
+  }
+  const decision = await decideSecretGuard(input, deps);
+  emitPermissionDecision(decision);
+  return decisionToExitCode(decision);
+}
+
+// src/hooks/session-start.ts
+import { join as join5 } from "node:path";
+
 // src/config/load.ts
 import { existsSync as existsSync3, readFileSync } from "node:fs";
-import { basename as basename2, dirname as dirname2, join as join2, resolve as resolve2, sep as sep2 } from "node:path";
+import { basename as basename2, dirname as dirname2, join as join2, resolve as resolve3, sep as sep2 } from "node:path";
 import { homedir } from "node:os";
 
 // node_modules/zod/v3/external.js
@@ -6694,7 +6794,7 @@ function expectedDataDir(opts) {
   }
   const pluginFromPath = basename2(dirname2(pluginRoot));
   const marketplaceFromPath = basename2(dirname2(dirname2(pluginRoot)));
-  const cacheAnchor = resolve2(pluginRoot, "..", "..", "..");
+  const cacheAnchor = resolve3(pluginRoot, "..", "..", "..");
   const expectedCacheRoot = join2(home, ".claude", "plugins", "cache");
   if (cacheAnchor === expectedCacheRoot && pluginFromPath.length > 0 && marketplaceFromPath.length > 0) {
     return join2(dataRoot, `${pluginFromPath}-${marketplaceFromPath}`);
@@ -6726,7 +6826,7 @@ function inferPluginRoot() {
       }
       dir = dirname2(dir);
     }
-    return resolve2(here, "..");
+    return resolve3(here, "..");
   } catch (err) {
     log4.debug(`inferPluginRoot: ${err.message}; falling back to cwd`);
     return process.cwd();
@@ -6735,17 +6835,17 @@ function inferPluginRoot() {
 function resolvePluginRoot(env = process.env) {
   const fromEnv = env.CLAUDE_PLUGIN_ROOT;
   if (typeof fromEnv === "string" && fromEnv.length > 0) {
-    return resolve2(fromEnv);
+    return resolve3(fromEnv);
   }
   return inferPluginRoot();
 }
 function resolveDataDir(opts = {}) {
   if (opts.dataDir != null && opts.dataDir.length > 0) {
-    return resolve2(opts.dataDir);
+    return resolve3(opts.dataDir);
   }
   const env = opts.env ?? process.env;
   if (env.FACTORY_DATA_DIR != null && env.FACTORY_DATA_DIR.length > 0) {
-    return resolve2(env.FACTORY_DATA_DIR);
+    return resolve3(env.FACTORY_DATA_DIR);
   }
   const home = opts.home ?? homedir();
   const pluginRoot = opts.pluginRoot ?? inferPluginRoot();
@@ -6765,650 +6865,19 @@ function resolveDataDir(opts = {}) {
         `CLAUDE_PLUGIN_DATA is set to '${current ?? ""}', which belongs to another plugin \u2014 factory auto-redirected to its canonical data dir '${corrected}'. This is benign and self-corrected: no action is required for correctness. To silence this notice permanently, set CLAUDE_PLUGIN_DATA to factory's own dir (e.g. export CLAUDE_PLUGIN_DATA="$HOME/.claude/plugins/data/factory-<your-marketplace-id>").`
       );
     }
-    return resolve2(corrected);
+    return resolve3(corrected);
   }
   if (current == null || current.length === 0) {
     throw new Error(
       'CLAUDE_PLUGIN_DATA must be set (e.g. export CLAUDE_PLUGIN_DATA="$HOME/.claude/plugins/data/factory-<your-marketplace-id>")'
     );
   }
-  return resolve2(current);
+  return resolve3(current);
 }
-
-// src/hooks/tcb.ts
-import { resolve as resolve3, sep as sep3 } from "node:path";
-
-// src/shared/gate-config-names.ts
-var STRYKER_CONFIG_BASENAMES = [
-  "stryker.conf.json",
-  "stryker.conf.js",
-  "stryker.conf.mjs",
-  "stryker.conf.cjs",
-  "stryker.config.json",
-  "stryker.config.js",
-  "stryker.config.mjs",
-  "stryker.config.cjs",
-  ".stryker.conf.json",
-  ".stryker.conf.js",
-  ".stryker.conf.mjs",
-  ".stryker.conf.cjs",
-  ".stryker.config.json",
-  ".stryker.config.js",
-  ".stryker.config.mjs",
-  ".stryker.config.cjs"
-];
-var DEPENDENCY_CRUISER_CONFIG_BASENAMES = [
-  ".dependency-cruiser.json",
-  ".dependency-cruiser.js",
-  ".dependency-cruiser.cjs",
-  ".dependency-cruiser.mjs"
-];
-
-// src/hooks/tcb.ts
-function isAtOrUnder(p, base) {
-  if (p === base) {
-    return true;
-  }
-  return p.startsWith(base.endsWith(sep3) ? base : base + sep3);
-}
-function hasComponent(absPath, component) {
-  return absPath.split(sep3).includes(component);
-}
-function hasAdjacentComponents(absPath, parent, child) {
-  const parts = absPath.split(sep3);
-  for (let i = 0; i + 1 < parts.length; i++) {
-    if (parts[i] === parent && parts[i + 1] === child) {
-      return true;
-    }
-  }
-  return false;
-}
-function foldFor(platform = process.platform) {
-  return platform === "darwin" || platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
-}
-function baseName(absPath) {
-  const parts = absPath.split(sep3).filter((s) => s.length > 0);
-  return parts[parts.length - 1] ?? "";
-}
-var GATE_CONFIG_BASENAMES = /* @__PURE__ */ new Set([...STRYKER_CONFIG_BASENAMES, ...DEPENDENCY_CRUISER_CONFIG_BASENAMES]);
-function buildTcbRules(ctx = {}) {
-  const raw = [];
-  const f = foldFor(ctx.platform);
-  const anchor = (base, rel) => f(canonicalizePath(resolve3(base, rel)));
-  raw.push({
-    category: "ci-workflows",
-    describe: ".github/workflows/** (CI / quality-gate machinery)",
-    test: (p) => hasAdjacentComponents(p, ".github", "workflows")
-  });
-  raw.push({
-    category: "ci-scripts",
-    describe: ".github/scripts/** (CI helper scripts the managed workflows run)",
-    test: (p) => hasAdjacentComponents(p, ".github", "scripts")
-  });
-  raw.push({
-    category: "gate-contract",
-    describe: ".factory/gates.json (the committed gate contract \u2014 Decision 46)",
-    test: (p) => hasAdjacentComponents(p, ".factory", "gates.json")
-  });
-  raw.push({
-    category: "scaffold-lock",
-    describe: ".factory/scaffold.lock (seed pristine-tracking \u2014 Decision 15)",
-    test: (p) => hasAdjacentComponents(p, ".factory", "scaffold.lock")
-  });
-  raw.push({
-    category: "mutation-exclude",
-    describe: ".factory/mutation-exclude.json (CI mutation exclusions \u2014 Decision 75)",
-    test: (p) => hasAdjacentComponents(p, ".factory", "mutation-exclude.json")
-  });
-  raw.push({
-    category: "gate-config",
-    describe: "gate/CI config (.stryker.config.json, .dependency-cruiser.cjs)",
-    test: (p) => GATE_CONFIG_BASENAMES.has(baseName(p))
-  });
-  if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
-    const hooksDir = anchor(ctx.pluginRoot, "hooks");
-    raw.push({
-      category: "hooks",
-      describe: "<plugin>/hooks/** (the guard hooks \u2014 editing one disables the boundary)",
-      test: (p) => isAtOrUnder(p, hooksDir)
-    });
-  }
-  if (ctx.dataDir != null && ctx.dataDir.length > 0) {
-    const dataDir = ctx.dataDir;
-    const runDirs = DATA_RUN_DIRS.map((dir) => anchor(dataDir, dir));
-    const specDirs = DATA_SPEC_DIRS.map((dir) => anchor(dataDir, dir));
-    raw.push({
-      category: "data-runs",
-      describe: "<dataDir>/{runs,runs-v2,locks-v2}/** (engine state, results and locks)",
-      test: (p) => runDirs.some((dir) => isAtOrUnder(p, dir))
-    });
-    raw.push({
-      category: "data-specs",
-      describe: "<dataDir>/{specs,v2/specs}/** (durable spec store)",
-      test: (p) => specDirs.some((dir) => isAtOrUnder(p, dir))
-    });
-    const configFile = anchor(dataDir, DATA_CONFIG_FILE);
-    raw.push({
-      category: "data-config",
-      describe: "<dataDir>/config.json (operator config \u2014 writing it enables arbitrary shell via setupCommand)",
-      test: (p) => p === configFile
-    });
-  } else {
-    raw.push({
-      category: "data-runs",
-      describe: "**/runs/{holdouts,reviews,state} (run store, dataDir unresolved)",
-      test: (p) => hasComponent(p, "holdouts") || hasComponent(p, "reviews")
-    });
-  }
-  return raw.map((rule) => ({ ...rule, test: (p) => rule.test(f(p)) }));
-}
-var DATA_RUN_DIRS = ["runs", "runs-v2", "locks-v2"];
-var DATA_SPEC_DIRS = ["specs", "v2/specs"];
-var DATA_CONFIG_FILE = "config.json";
-var REPO_LOCATIONS = [
-  ".github/workflows",
-  ".github/scripts",
-  ".factory/gates.json",
-  ".factory/scaffold.lock",
-  ".factory/mutation-exclude.json",
-  ...GATE_CONFIG_BASENAMES
-];
-function protectedLocations(ctx, roots) {
-  const out = roots.filter((r) => r.length > 0).flatMap((root) => REPO_LOCATIONS.map((rel) => resolve3(root, rel)));
-  if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
-    out.push(resolve3(ctx.pluginRoot, "hooks"));
-  }
-  const dataDir = ctx.dataDir;
-  if (dataDir != null && dataDir.length > 0) {
-    out.push(...[...DATA_RUN_DIRS, ...DATA_SPEC_DIRS, DATA_CONFIG_FILE].map((rel) => resolve3(dataDir, rel)));
-  }
-  return out;
-}
-function subtreeTcbMatches(subtree, ctx, roots, cwd = process.cwd()) {
-  const f = foldFor(ctx.platform);
-  const base = f(canonicalizePath(subtree, cwd));
-  const matches = [];
-  const own = isTcbProtected(subtree, ctx, cwd);
-  if (own) {
-    matches.push(own);
-  }
-  for (const location of protectedLocations(ctx, roots)) {
-    if (isAtOrUnder(f(canonicalizePath(location)), base)) {
-      const match = isTcbProtected(location, ctx, cwd);
-      if (match) {
-        matches.push(match);
-      }
-    }
-  }
-  return matches;
-}
-var TCB_DENY = buildTcbRules();
-function isTcbProtected(candidatePath, ctx = {}, cwd = process.cwd()) {
-  if (candidatePath.length === 0) {
-    return null;
-  }
-  const canonical = canonicalizePath(candidatePath, cwd);
-  for (const rule of buildTcbRules(ctx)) {
-    if (rule.test(canonical)) {
-      return { rule, canonical };
-    }
-  }
-  return null;
-}
-
-// src/hooks/write-protection.ts
-import { homedir as homedir2 } from "node:os";
-import { isAbsolute as isAbsolute2, join as join3 } from "node:path";
-var log5 = createLogger("write-protection");
-var WRITE_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit"]);
-var REDIRECT_TARGET_RE = /(?:\d+|&)?>{1,2}\|?\s*("[^"]+"|'[^']+'|[^\s;|&<>()`]+)/g;
-var INPUT_REDIRECT_RE = /<+\s*[^\s;|&<>()`]*/g;
-var ENV_PREFIX_RE2 = /^[A-Za-z_][A-Za-z0-9_]*=/;
-var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "command", "nohup", "time", "nice", "stdbuf", "xargs"]);
-function nonFlagArgs(args) {
-  return args.filter((a) => !a.startsWith("-"));
-}
-function destArgs(args) {
-  const dests = [];
-  const positional = [];
-  let explicit = false;
-  for (let i = 0; i < args.length; i++) {
-    const a = nonNull(args[i]);
-    if (a === "-t" || a === "--target-directory") {
-      const v = args[i + 1];
-      if (v !== void 0) {
-        dests.push(v);
-      }
-      explicit = true;
-      i++;
-    } else if (a.startsWith("--target-directory=")) {
-      dests.push(a.slice("--target-directory=".length));
-      explicit = true;
-    } else if (!a.startsWith("-")) {
-      positional.push(a);
-    }
-  }
-  const last = explicit ? void 0 : positional.pop();
-  if (last !== void 0) {
-    dests.push(last);
-  }
-  return { dests, sources: positional };
-}
-function copyTargets(args) {
-  const { dests, sources } = destArgs(args);
-  return [...dests, ...dests.flatMap((d) => sources.map((s) => join3(d, basenameOf(s.replace(/\/+$/, "")))))];
-}
-var RECURSIVE_RE = /^(-[A-Za-z]*[rR][A-Za-z]*|--recursive)$/;
-function inPlaceArgs(args) {
-  const inPlace = args.some((a) => a.startsWith("--in-place") || /^-[A-Za-z0-9.]*i/.test(a));
-  return inPlace ? nonFlagArgs(args) : [];
-}
-function gitWrites(args, sub) {
-  const paths = args.filter((a) => !a.startsWith("-"));
-  switch (sub) {
-    case "checkout": {
-      const dash = args.indexOf("--");
-      return { files: dash < 0 ? [] : args.slice(dash + 1), trees: [] };
-    }
-    case "restore":
-      return { files: paths, trees: [] };
-    case "rm":
-      return args.some((a) => RECURSIVE_RE.test(a)) ? { files: [], trees: paths } : { files: paths, trees: [] };
-    case "mv":
-      return { files: [], trees: [...paths, ...copyTargets([...args]).slice(1)] };
-    default:
-      return { files: [], trees: [] };
-  }
-}
-var WRITE_BINARIES = {
-  tee: (a) => ({ files: nonFlagArgs(a), trees: [] }),
-  rm: (a) => a.some((x) => RECURSIVE_RE.test(x)) ? { files: [], trees: nonFlagArgs(a) } : { files: nonFlagArgs(a), trees: [] },
-  unlink: (a) => ({ files: nonFlagArgs(a), trees: [] }),
-  truncate: (a) => ({ files: nonFlagArgs(a), trees: [] }),
-  cp: (a) => a.some((x) => RECURSIVE_RE.test(x)) ? { files: [], trees: copyTargets(a) } : { files: copyTargets(a), trees: [] },
-  mv: (a) => ({ files: [], trees: [...nonFlagArgs(a), ...copyTargets(a).slice(destArgs(a).dests.length)] }),
-  install: (a) => ({ files: copyTargets(a), trees: [] }),
-  ln: (a) => ({ files: destArgs(a).dests, trees: [] }),
-  dd: (a) => ({ files: a.filter((x) => x.startsWith("of=")).map((x) => x.slice(3)), trees: [] }),
-  sed: (a) => ({ files: inPlaceArgs(a), trees: [] }),
-  perl: (a) => ({ files: inPlaceArgs(a), trees: [] })
-};
-var SEGMENT_SPLIT_G = new RegExp(SEGMENT_SPLIT_RE.source, "g");
-function binaryIndex(tokens) {
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = nonNull(tokens[i]);
-    if (!ENV_PREFIX_RE2.test(tok) && !WRAPPERS.has(basenameOf(tok)) && !tok.startsWith("-") && tok !== "{") {
-      break;
-    }
-    i++;
-  }
-  return i;
-}
-function bashWrites(command, cwd) {
-  const targets = /* @__PURE__ */ new Set();
-  const subtrees = /* @__PURE__ */ new Set();
-  const uncertain = /* @__PURE__ */ new Set();
-  const add = (raw, state2, tree) => {
-    const path = state2.dir === void 0 || isAbsolute2(raw) ? raw : join3(state2.dir, raw);
-    targets.add(path);
-    if (tree) {
-      subtrees.add(path);
-    }
-    if (state2.unknown || /[$`]/.test(raw)) {
-      uncertain.add(path);
-    }
-  };
-  let state = { dir: cwd, unknown: false };
-  const stack = [];
-  let inBacktick = false;
-  const spans = [];
-  let pos = 0;
-  const separators = [...command.matchAll(SEGMENT_SPLIT_G)];
-  for (let k = 0; k <= separators.length; k++) {
-    const sep5 = separators[k];
-    const end = sep5 === void 0 ? command.length : sep5.index;
-    let seg = command.slice(pos, end);
-    const open2 = /^\s*(\(+)/.exec(seg);
-    if (open2) {
-      for (const _ of nonNull(open2[1])) {
-        stack.push(state);
-      }
-      seg = seg.slice(open2[0].length);
-    }
-    spans.push({ end, state });
-    state = segmentWrites(seg, state, sep5?.[0], add);
-    if (sep5 !== void 0) {
-      const s = sep5[0];
-      if (s === "$(" || s === "`" && !inBacktick) {
-        stack.push(state);
-      } else if (s === ")" || s === "`") {
-        state = stack.pop() ?? state;
-      }
-      if (s === "`") {
-        inBacktick = !inBacktick;
-      }
-      pos = sep5.index + s.length;
-    }
-  }
-  for (const m of command.matchAll(REDIRECT_TARGET_RE)) {
-    const at2 = spans.find((span) => m.index < span.end) ?? spans[spans.length - 1];
-    add(unquote(nonNull(m[1])), at2?.state ?? { dir: cwd, unknown: false }, false);
-  }
-  return { targets: [...targets], subtrees: [...subtrees], uncertain: [...uncertain] };
-}
-function segmentWrites(seg, state, nextSep, add) {
-  const cleaned = seg.replace(REDIRECT_TARGET_RE, " ").replace(INPUT_REDIRECT_RE, " ");
-  const tokens = cleaned.split(/\s+/).filter((t) => t.length > 0).map(unquote);
-  const i = binaryIndex(tokens);
-  const bin = i < tokens.length ? basenameOf(nonNull(tokens[i])) : void 0;
-  const args = tokens.slice(i + 1);
-  if (bin === "cd" || bin === "pushd") {
-    const rest = args.filter((a) => !a.startsWith("-") || a === "-");
-    const target = rest[0];
-    if (target === void 0 && (nextSep === "$(" || nextSep === "`")) {
-      return { ...state, unknown: true };
-    }
-    if (target === void 0 || target === "~") {
-      return { dir: homedir2(), unknown: state.unknown };
-    }
-    if (target === "-" || /[$`]/.test(target)) {
-      return { ...state, unknown: true };
-    }
-    const expanded = target.startsWith("~/") ? join3(homedir2(), target.slice(2)) : target;
-    const dir = isAbsolute2(expanded) || state.dir === void 0 ? expanded : join3(state.dir, expanded);
-    return { dir, unknown: state.unknown };
-  }
-  if (bin === "popd") {
-    return { ...state, unknown: true };
-  }
-  if (bin === "git") {
-    const inv = parseGitInvocation(tokens.slice(i).join(" "));
-    if (inv.subcommand !== null) {
-      const gitState = inv.workDir.length > 0 ? {
-        ...state,
-        dir: isAbsolute2(inv.workDir) || state.dir === void 0 ? inv.workDir : join3(state.dir, inv.workDir)
-      } : state;
-      const w = gitWrites(inv.args, inv.subcommand);
-      for (const f of w.files) {
-        add(f, gitState, false);
-      }
-      for (const t of w.trees) {
-        add(t, gitState, true);
-      }
-    }
-    return state;
-  }
-  const rule = bin === void 0 ? void 0 : WRITE_BINARIES[bin];
-  if (rule) {
-    const w = rule(args);
-    for (const f of w.files) {
-      add(f, state, false);
-    }
-    for (const t of w.trees) {
-      add(t, state, true);
-    }
-  }
-  return state;
-}
-function resolveTcbContext(deps) {
-  let dataDir;
-  try {
-    dataDir = resolveDataDir(deps);
-  } catch (err) {
-    dataDir = void 0;
-    log5.warn(
-      `TCB data dir unresolved (${err.message}); data-dir write-protection rules are inert \u2014 repo-relative rules still apply`
-    );
-  }
-  return { pluginRoot: deps.pluginRoot ?? resolvePluginRoot(), dataDir };
-}
-function decideWriteProtection(input, deps = {}) {
-  const autonomousMode = deps.autonomousMode ?? isAutonomous();
-  if (!autonomousMode) {
-    return allow();
-  }
-  const tool = toolNameOf(input);
-  const isBash = tool === "Bash";
-  if (!isBash && !WRITE_TOOLS.has(tool)) {
-    return allow();
-  }
-  const cwd = deps.cwd ?? input?.cwd ?? process.cwd();
-  const writes = isBash ? bashWrites(commandOf(input), cwd) : { targets: filePathsOf(input), subtrees: [] };
-  if (writes.targets.length === 0) {
-    return allow();
-  }
-  const ctx = resolveTcbContext(deps);
-  const roots = [deps.repoRoot ?? cwd];
-  for (const target of writes.targets) {
-    const match = writes.subtrees.includes(target) ? subtreeTcbMatches(target, ctx, roots, cwd)[0] : isTcbProtected(target, ctx, cwd);
-    if (match) {
-      return deny(
-        "tcb_write_denied",
-        `${isBash ? "Bash write" : tool} to TCB-protected path '${match.canonical}' is forbidden (category=${match.rule.category}: ${match.rule.describe})`
-      );
-    }
-  }
-  return allow();
-}
-async function runWriteProtection(_argv = [], deps = {}) {
-  let input;
-  try {
-    const raw = deps.readRaw ? await deps.readRaw() : await readStdin();
-    input = parseHookInput(raw);
-  } catch {
-    const decision2 = deny("malformed_hook_input", "write-protection: unparseable hook input");
-    emitPermissionDecision(decision2);
-    return EXIT.ERROR;
-  }
-  const decision = decideWriteProtection(input, deps);
-  emitPermissionDecision(decision);
-  return decisionToExitCode(decision);
-}
-
-// src/hooks/secret-guard.ts
-import { resolve as resolve4 } from "node:path";
-var ENV_COMMITTABLE = /^\.env\.(example|sample|template|test)$/;
-var PATH_BLOCKLIST = [
-  /^\.env$/,
-  /^\.env\..+$/,
-  /\.pem$/,
-  /\.key$/,
-  /^id_(rsa|ed25519|ecdsa|dsa)/,
-  /^credentials\.(json|ya?ml)$/,
-  /\.(keystore|p12|pfx|jks)$/,
-  /^service-account.*\.json$/,
-  /^\.netrc$/,
-  /\.crt$/,
-  /\.(tfvars|tfstate)$/,
-  /^kubeconfig$/,
-  /^firebase-adminsdk-.*\.json$/,
-  /\.kdbx$/,
-  /^wrangler\.toml$/,
-  /\.(gpg|asc|ppk)$/
-];
-function findGitCommitOrPush(command) {
-  for (const seg of command.split(SEGMENT_SPLIT_RE)) {
-    const inv = parseGitInvocation(seg);
-    if (inv.subcommand === "commit") {
-      return { isCommit: true, inv };
-    }
-    if (inv.subcommand === "push") {
-      return { isCommit: false, inv };
-    }
-    const tokens = seg.split(/\s+/).filter((t) => t.length > 0);
-    const gitAt = tokens.findIndex((t) => (t.split("/").pop() ?? t) === "git");
-    if (gitAt >= 0) {
-      const rest = tokens.slice(gitAt + 1);
-      if (rest.includes("commit")) {
-        return { isCommit: true, inv };
-      }
-      if (rest.includes("push")) {
-        return { isCommit: false, inv };
-      }
-    }
-  }
-  return null;
-}
-var GIT_DIR_FLAG_RE = /(^|\s)--git-dir(=|\s)/;
-var WORK_TREE_FLAG_RE = /(^|\s)--work-tree(=|\s)/;
-var REDIRECT_ENV = /* @__PURE__ */ new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_COMMON_DIR",
-  "GIT_NAMESPACE"
-]);
-async function execOrDeny(execFn, cwd, argvs, reason, msg) {
-  const results = [];
-  try {
-    for (const argv of argvs) {
-      results.push(await execFn("git", ["-C", cwd, ...argv], {}));
-    }
-  } catch {
-    return deny(reason, msg);
-  }
-  if (results.some((r) => r.code !== 0)) {
-    return deny(reason, msg);
-  }
-  return results;
-}
-async function decideSecretGuard(input, deps = {}) {
-  const command = commandOf(input);
-  if (command.length === 0) {
-    return allow();
-  }
-  const cwd = deps.cwd ?? input?.cwd ?? process.cwd();
-  const autonomousMode = deps.autonomousMode ?? process.env.FACTORY_AUTONOMOUS_MODE === "1";
-  const execFn = deps.exec ?? exec;
-  if (autonomousMode && isNestedShellOrHookBypass(command)) {
-    return deny("nested_shell_denied", `nested-shell or hook-bypass not allowed in autonomous mode: ${command}`);
-  }
-  const match = findGitCommitOrPush(command);
-  if (!match) {
-    return allow();
-  }
-  const { isCommit, inv } = match;
-  if (GIT_DIR_FLAG_RE.test(command) || WORK_TREE_FLAG_RE.test(command)) {
-    return deny("git_dir_override_denied", `git-dir/work-tree override blocked: ${command}`);
-  }
-  const redirectEnv = parseGitInvocation(command).envNames.filter((name) => REDIRECT_ENV.has(name));
-  if (redirectEnv.length > 0) {
-    return deny(
-      "git_redirect_env_denied",
-      `git index/repo-redirecting env override blocked (${redirectEnv.join(", ")}): ${command}`
-    );
-  }
-  const commitDir = inv.workDir.length > 0 ? resolve4(cwd, inv.workDir) : cwd;
-  const repo = await execOrDeny(
-    execFn,
-    commitDir,
-    [["rev-parse", "--git-dir"]],
-    "non_git_target",
-    `secret-commit-guard: cannot scan, '${commitDir}' is not a git repository`
-  );
-  if (!Array.isArray(repo)) {
-    return repo;
-  }
-  let scanPaths = "";
-  let scanDiff = "";
-  if (isCommit) {
-    const res = await execOrDeny(
-      execFn,
-      commitDir,
-      [
-        ["diff", "--cached", "--name-only"],
-        ["diff", "--cached", "-U0"]
-      ],
-      "git_diff_failed",
-      "secret-commit-guard: git diff failed \u2014 cannot verify staged changes"
-    );
-    if (!Array.isArray(res)) {
-      return res;
-    }
-    scanPaths = at(res, 0).stdout;
-    scanDiff = at(res, 1).stdout;
-  } else {
-    const logFailed = "secret-commit-guard: git log failed \u2014 cannot verify pushed commits";
-    let res = await execOrDeny(
-      execFn,
-      commitDir,
-      [
-        ["log", "@{upstream}..HEAD", "--name-only", "--format="],
-        ["log", "-p", "@{upstream}..HEAD", "-U0"]
-      ],
-      "git_log_failed",
-      logFailed
-    );
-    if (!Array.isArray(res)) {
-      res = await execOrDeny(
-        execFn,
-        commitDir,
-        [
-          ["log", "HEAD", "--name-only", "--format="],
-          ["log", "-p", "HEAD", "-U0"]
-        ],
-        "git_log_failed",
-        logFailed
-      );
-      if (!Array.isArray(res)) {
-        return res;
-      }
-    }
-    scanPaths = at(res, 0).stdout;
-    scanDiff = at(res, 1).stdout;
-  }
-  const blocks = [];
-  for (const raw of scanPaths.split("\n")) {
-    const fpath = raw.trim();
-    if (fpath.length === 0) {
-      continue;
-    }
-    const base = fpath.split("/").pop() ?? fpath;
-    if (ENV_COMMITTABLE.test(base)) {
-      continue;
-    }
-    for (const glob of PATH_BLOCKLIST) {
-      if (glob.test(base) || glob.test(fpath)) {
-        blocks.push(`path:${fpath}`);
-        break;
-      }
-    }
-  }
-  if (scanDiff.length > 0) {
-    const hits = detectSecrets(scanDiff);
-    for (const name of hits) {
-      blocks.push(`content:${name}`);
-    }
-  }
-  if (blocks.length > 0) {
-    return deny("secret_detected", blocks.join(", "));
-  }
-  return allow();
-}
-async function runSecretGuard(_argv = [], deps = {}) {
-  let input;
-  try {
-    const raw = deps.readRaw ? await deps.readRaw() : await readStdin();
-    input = parseHookInput(raw);
-  } catch {
-    const decision2 = deny("malformed_hook_input", "secret-guard: unparseable hook input");
-    emitPermissionDecision(decision2);
-    return EXIT.ERROR;
-  }
-  const decision = await decideSecretGuard(input, deps);
-  emitPermissionDecision(decision);
-  return decisionToExitCode(decision);
-}
-
-// src/hooks/session-start.ts
-import { join as join5 } from "node:path";
 
 // src/feature/store.ts
 import { access, mkdir as mkdir3, readFile, readdir, rename as rename2 } from "node:fs/promises";
-import { join as join4 } from "node:path";
+import { join as join3 } from "node:path";
 
 // src/feature/schema.ts
 import { createHash } from "node:crypto";
@@ -7647,12 +7116,12 @@ var FeatureStore = class {
     this.dataDir = dataDir;
   }
   dir(id) {
-    return join4(this.dataDir, "runs-v2", IdSchema.parse(id));
+    return join3(this.dataDir, "runs-v2", IdSchema.parse(id));
   }
   async read(id) {
     let raw;
     try {
-      raw = JSON.parse(await readFile(join4(this.dir(id), "state.json"), "utf8"));
+      raw = JSON.parse(await readFile(join3(this.dir(id), "state.json"), "utf8"));
     } catch (error) {
       if (isEnoent(error)) {
         throw new Error(
@@ -7683,7 +7152,7 @@ var FeatureStore = class {
   async scan() {
     let names;
     try {
-      names = await readdir(join4(this.dataDir, "runs-v2"));
+      names = await readdir(join3(this.dataDir, "runs-v2"));
     } catch (error) {
       if (isEnoent(error)) {
         return { runs: [], skipped: [] };
@@ -7718,15 +7187,15 @@ var FeatureStore = class {
       throw new Error("spec snapshot digest mismatch");
     }
     const dir = this.dir(run.run_id);
-    await atomicWriteFile(join4(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
-    await atomicWriteFile(join4(dir, "ledger.md"), renderLedger(checked));
+    await atomicWriteFile(join3(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
+    await atomicWriteFile(join3(dir, "ledger.md"), renderLedger(checked));
   }
   async withRepo(repo, fn) {
-    const dir = join4(this.dataDir, "locks-v2");
+    const dir = join3(this.dataDir, "locks-v2");
     return withFileLock(
       {
         dir,
-        lockfile: join4(dir, digest(repo)),
+        lockfile: join3(dir, digest(repo)),
         label: repo,
         dirPolicy: "create",
         tuning: DEFAULT_FILE_LOCK_TUNING
@@ -7737,13 +7206,13 @@ var FeatureStore = class {
   async recordResult(id, attemptId, result) {
     const checked = ResultSchema.parse(result);
     await atomicWriteFile(
-      join4(this.dir(id), "results", `${IdSchema.parse(attemptId)}.json`),
+      join3(this.dir(id), "results", `${IdSchema.parse(attemptId)}.json`),
       JSON.stringify(checked)
     );
   }
   /** The brief each role reads; it sits beside the result file but never counts as one. */
   briefPath(id, attempt, role) {
-    return join4(
+    return join3(
       this.dataDir,
       "staged-v2",
       IdSchema.parse(id),
@@ -7761,12 +7230,12 @@ var FeatureStore = class {
    * (engine state stays read-only to agents). The file's existence is the submission.
    */
   stagedPaths(id, attempt, roles = attempt.roles) {
-    const dir = join4(this.dataDir, "staged-v2", IdSchema.parse(id), IdSchema.parse(attempt.id));
-    return Object.fromEntries(roles.map((role) => [role, join4(dir, `${IdSchema.parse(role)}.json`)]));
+    const dir = join3(this.dataDir, "staged-v2", IdSchema.parse(id), IdSchema.parse(attempt.id));
+    return Object.fromEntries(roles.map((role) => [role, join3(dir, `${IdSchema.parse(role)}.json`)]));
   }
   async stage(id, attempt, roles) {
     const paths = this.stagedPaths(id, attempt, roles);
-    await mkdir3(join4(this.dataDir, "staged-v2", id, attempt.id), { recursive: true });
+    await mkdir3(join3(this.dataDir, "staged-v2", id, attempt.id), { recursive: true });
     return paths;
   }
   /** Move a rejected role's staged file aside as evidence; the role's path is free for its re-issue. */
@@ -7912,6 +7381,468 @@ function isTestPath(file) {
   return false;
 }
 
+// src/hooks/shell-bypass.ts
+var Q = `["']`;
+var BOUNDARY = "(^|[\\s|;&])";
+var BYPASS_PATTERNS = [
+  {
+    // [path/]bash|sh|zsh [flags…] '<cmd>' — `bash -e -c '...'`, `/bin/zsh -f -c "..."`.
+    name: "nested-shell-quoted",
+    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s]+)*\\s+${Q}`)
+  },
+  {
+    // env [VAR=val …] (bash|sh|zsh)  — `env bash -c`, `env -i sh -c`, `X=1 env zsh`.
+    name: "env-wrapped-shell",
+    re: new RegExp(`${BOUNDARY}env(\\s+-[A-Za-z]+)*(\\s+[A-Za-z_][A-Za-z0-9_]*=[^\\s]*)*\\s+(bash|sh|zsh)(\\s|$)`)
+  },
+  {
+    // env [flags] '<cmd>' (quoted) — `env 'some cmd'`.
+    name: "env-quoted",
+    re: new RegExp(`${BOUNDARY}env(\\s+-[A-Za-z]+\\s+)?${Q}[^"']+${Q}`)
+  },
+  {
+    // Unquoted script or command after any flags: `bash some/path.sh`, `bash -c ls`.
+    name: "nested-shell-script",
+    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s]+)*\\s+[^-\\s]`)
+  },
+  {
+    // Heredoc/here-string into a shell: `/bin/sh << EOF`, `sh -s <<<"..."`,
+    // `bash -eu <<EOF`. The `(/[^\\s]*/)?` matches a path PREFIX as a whole
+    // component (trailing slash) so `/bin/sh` is caught but `evil.sh` is not.
+    name: "heredoc-into-shell",
+    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s<]+)*\\s*<<`)
+  },
+  {
+    // Pipe whose sink is a shell: `... | bash`, `cat x | /bin/sh`. Same path-
+    // component prefix so `/usr/bin/sh` matches but `transform.sh` does not.
+    name: "pipe-to-shell",
+    re: new RegExp(`\\|\\s*(/[^\\s]*/)?(bash|sh|zsh)(\\s|$)`)
+  },
+  {
+    // Env-prefix injection of a shell-affecting var (BASH_ENV/ENV/SHELLOPTS/
+    // BASH_FUNC_<name>%*), anchored to a command boundary so a quoted `set ENV=`
+    // inside an arg is not matched. Leading benign assignments are swallowed.
+    name: "env-injection",
+    // eslint-disable-next-line security/detect-unsafe-regex -- safe-regex false positive: the `(…=…\s+)*` chunks parse deterministically (disjoint classes, literal `=`); ReDoS-audited linear (~1ms on 50k-char pathological input)
+    re: new RegExp(
+      "(^\\s*|[;&|]\\s*)([A-Za-z_][A-Za-z0-9_]*=[^\\s]*\\s+)*(BASH_ENV|ENV|SHELLOPTS|BASH_FUNC_[A-Za-z0-9_]+%*)="
+    )
+  },
+  {
+    // ev-al (spelled split in the bash to dodge scanners) — `eval ...`.
+    name: "eval",
+    re: new RegExp(`${BOUNDARY}eval(\\s|$)`)
+  },
+  {
+    // git -c hooksPath= / -c core.hooksPath= (overrides hooks for the next op).
+    name: "git-hookspath-override",
+    // eslint-disable-next-line security/detect-unsafe-regex -- safe-regex false positive: `(-[^\s]+\s+)*` chunks parse deterministically; ReDoS-audited linear (<1ms on 50k-char pathological input)
+    re: /git\s+(-[^\s]+\s+)*-c\s+(core\.)?hookspath=/i
+  },
+  {
+    // `git config [scope] core.hooksPath <value>`: a write needs a value after the key.
+    name: "git-config-hookspath",
+    re: /\bconfig\s[^|;&\n]*\bcore\.hookspath\s+[^\s|;&]/i
+  },
+  {
+    // `git --config-env=<key>=<VAR>` sets any key from the environment.
+    name: "git-config-env",
+    re: /--config-env[=\s]/
+  },
+  {
+    // Config injected through the environment: GIT_CONFIG_COUNT/KEY_n, GIT_CONFIG_GLOBAL, …
+    name: "git-config-env-vars",
+    re: new RegExp(`${BOUNDARY}GIT_CONFIG_(COUNT|KEY_\\d+|GLOBAL|SYSTEM|PARAMETERS)=`)
+  },
+  {
+    // Direct absolute-path shell with a quoted -flag arg: `/bin/sh -c '...'`,
+    // `/usr/bin/env bash -c '...'`.
+    name: "abs-path-shell",
+    re: new RegExp(`/(bin|usr/bin)/(bash|sh|zsh|env)\\s+-[A-Za-z]+\\s+${Q}`)
+  }
+];
+function isNestedShellOrHookBypass(cmd) {
+  if (cmd.length === 0) {
+    return false;
+  }
+  return BYPASS_PATTERNS.some((p) => p.re.test(cmd));
+}
+
+// src/hooks/bash-write-targets.ts
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute as isAbsolute2, join as join4 } from "node:path";
+var REDIRECT_TARGET_RE = /(?:\d+|&)?>{1,2}\|?\s*("[^"]+"|'[^']+'|[^\s;|&<>()`]+)/g;
+var INPUT_REDIRECT_RE = /<+\s*[^\s;|&<>()`]*/g;
+var ENV_PREFIX_RE2 = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "command", "nohup", "time", "nice", "stdbuf", "xargs"]);
+function nonFlagArgs(args) {
+  return args.filter((a) => !a.startsWith("-"));
+}
+function destArgs(args) {
+  const dests = [];
+  const positional = [];
+  let explicit = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = nonNull(args[i]);
+    if (a === "-t" || a === "--target-directory") {
+      const v = args[i + 1];
+      if (v !== void 0) {
+        dests.push(v);
+      }
+      explicit = true;
+      i++;
+    } else if (a.startsWith("--target-directory=")) {
+      dests.push(a.slice("--target-directory=".length));
+      explicit = true;
+    } else if (!a.startsWith("-")) {
+      positional.push(a);
+    }
+  }
+  const last = explicit ? void 0 : positional.pop();
+  if (last !== void 0) {
+    dests.push(last);
+  }
+  return { dests, sources: positional };
+}
+function copyTargets(args) {
+  const { dests, sources } = destArgs(args);
+  return [...dests, ...dests.flatMap((d) => sources.map((s) => join4(d, basenameOf(s.replace(/\/+$/, "")))))];
+}
+var RECURSIVE_RE = /^(-[A-Za-z]*[rR][A-Za-z]*|--recursive)$/;
+function inPlaceArgs(args) {
+  const inPlace = args.some((a) => a.startsWith("--in-place") || /^-[A-Za-z0-9.]*i/.test(a));
+  return inPlace ? nonFlagArgs(args) : [];
+}
+function gitWrites(args, sub) {
+  const paths = args.filter((a) => !a.startsWith("-"));
+  switch (sub) {
+    case "checkout": {
+      const dash = args.indexOf("--");
+      return { files: dash < 0 ? [] : args.slice(dash + 1), trees: [] };
+    }
+    case "restore":
+      return { files: paths, trees: [] };
+    case "rm":
+      return args.some((a) => RECURSIVE_RE.test(a)) ? { files: [], trees: paths } : { files: paths, trees: [] };
+    case "mv":
+      return { files: [], trees: [...paths, ...copyTargets([...args]).slice(1)] };
+    default:
+      return { files: [], trees: [] };
+  }
+}
+var WRITE_BINARIES = {
+  tee: (a) => ({ files: nonFlagArgs(a), trees: [] }),
+  rm: (a) => a.some((x) => RECURSIVE_RE.test(x)) ? { files: [], trees: nonFlagArgs(a) } : { files: nonFlagArgs(a), trees: [] },
+  unlink: (a) => ({ files: nonFlagArgs(a), trees: [] }),
+  truncate: (a) => ({ files: nonFlagArgs(a), trees: [] }),
+  cp: (a) => a.some((x) => RECURSIVE_RE.test(x)) ? { files: [], trees: copyTargets(a) } : { files: copyTargets(a), trees: [] },
+  mv: (a) => ({ files: [], trees: [...nonFlagArgs(a), ...copyTargets(a).slice(destArgs(a).dests.length)] }),
+  install: (a) => ({ files: copyTargets(a), trees: [] }),
+  ln: (a) => ({ files: destArgs(a).dests, trees: [] }),
+  dd: (a) => ({ files: a.filter((x) => x.startsWith("of=")).map((x) => x.slice(3)), trees: [] }),
+  sed: (a) => ({ files: inPlaceArgs(a), trees: [] }),
+  perl: (a) => ({ files: inPlaceArgs(a), trees: [] })
+};
+var SEGMENT_SPLIT_G = new RegExp(SEGMENT_SPLIT_RE.source, "g");
+function binaryIndex(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = nonNull(tokens[i]);
+    if (!ENV_PREFIX_RE2.test(tok) && !WRAPPERS.has(basenameOf(tok)) && !tok.startsWith("-") && tok !== "{") {
+      break;
+    }
+    i++;
+  }
+  return i;
+}
+function bashWrites(command, cwd) {
+  const targets = /* @__PURE__ */ new Set();
+  const subtrees = /* @__PURE__ */ new Set();
+  const uncertain = /* @__PURE__ */ new Set();
+  const add = (raw, state2, tree) => {
+    const path = state2.dir === void 0 || isAbsolute2(raw) ? raw : join4(state2.dir, raw);
+    targets.add(path);
+    if (tree) {
+      subtrees.add(path);
+    }
+    if (state2.unknown || /[$`]/.test(raw)) {
+      uncertain.add(path);
+    }
+  };
+  let state = { dir: cwd, unknown: false };
+  const stack = [];
+  let inBacktick = false;
+  const spans = [];
+  let pos = 0;
+  const separators = [...command.matchAll(SEGMENT_SPLIT_G)];
+  for (let k = 0; k <= separators.length; k++) {
+    const sep5 = separators[k];
+    const end = sep5 === void 0 ? command.length : sep5.index;
+    let seg = command.slice(pos, end);
+    const open2 = /^\s*(\(+)/.exec(seg);
+    if (open2) {
+      for (const _ of nonNull(open2[1])) {
+        stack.push(state);
+      }
+      seg = seg.slice(open2[0].length);
+    }
+    spans.push({ end, state });
+    state = segmentWrites(seg, state, sep5?.[0], add);
+    if (sep5 !== void 0) {
+      const s = sep5[0];
+      if (s === "$(" || s === "`" && !inBacktick) {
+        stack.push(state);
+      } else if (s === ")" || s === "`") {
+        state = stack.pop() ?? state;
+      }
+      if (s === "`") {
+        inBacktick = !inBacktick;
+      }
+      pos = sep5.index + s.length;
+    }
+  }
+  for (const m of command.matchAll(REDIRECT_TARGET_RE)) {
+    const at2 = spans.find((span) => m.index < span.end) ?? spans[spans.length - 1];
+    add(unquote(nonNull(m[1])), at2?.state ?? { dir: cwd, unknown: false }, false);
+  }
+  return { targets: [...targets], subtrees: [...subtrees], uncertain: [...uncertain] };
+}
+function segmentWrites(seg, state, nextSep, add) {
+  const cleaned = seg.replace(REDIRECT_TARGET_RE, " ").replace(INPUT_REDIRECT_RE, " ");
+  const tokens = cleaned.split(/\s+/).filter((t) => t.length > 0).map(unquote);
+  const i = binaryIndex(tokens);
+  const bin = i < tokens.length ? basenameOf(nonNull(tokens[i])) : void 0;
+  const args = tokens.slice(i + 1);
+  if (bin === "cd" || bin === "pushd") {
+    const rest = args.filter((a) => !a.startsWith("-") || a === "-");
+    const target = rest[0];
+    if (target === void 0 && (nextSep === "$(" || nextSep === "`")) {
+      return { ...state, unknown: true };
+    }
+    if (target === void 0 || target === "~") {
+      return { dir: homedir2(), unknown: state.unknown };
+    }
+    if (target === "-" || /[$`]/.test(target)) {
+      return { ...state, unknown: true };
+    }
+    const expanded = target.startsWith("~/") ? join4(homedir2(), target.slice(2)) : target;
+    const dir = isAbsolute2(expanded) || state.dir === void 0 ? expanded : join4(state.dir, expanded);
+    return { dir, unknown: state.unknown };
+  }
+  if (bin === "popd") {
+    return { ...state, unknown: true };
+  }
+  if (bin === "git") {
+    const inv = parseGitInvocation(tokens.slice(i).join(" "));
+    if (inv.subcommand !== null) {
+      const gitState = inv.workDir.length > 0 ? {
+        ...state,
+        dir: isAbsolute2(inv.workDir) || state.dir === void 0 ? inv.workDir : join4(state.dir, inv.workDir)
+      } : state;
+      const w = gitWrites(inv.args, inv.subcommand);
+      for (const f of w.files) {
+        add(f, gitState, false);
+      }
+      for (const t of w.trees) {
+        add(t, gitState, true);
+      }
+    }
+    return state;
+  }
+  const rule = bin === void 0 ? void 0 : WRITE_BINARIES[bin];
+  if (rule) {
+    const w = rule(args);
+    for (const f of w.files) {
+      add(f, state, false);
+    }
+    for (const t of w.trees) {
+      add(t, state, true);
+    }
+  }
+  return state;
+}
+
+// src/hooks/tcb.ts
+import { resolve as resolve4, sep as sep3 } from "node:path";
+
+// src/shared/gate-config-names.ts
+var STRYKER_CONFIG_BASENAMES = [
+  "stryker.conf.json",
+  "stryker.conf.js",
+  "stryker.conf.mjs",
+  "stryker.conf.cjs",
+  "stryker.config.json",
+  "stryker.config.js",
+  "stryker.config.mjs",
+  "stryker.config.cjs",
+  ".stryker.conf.json",
+  ".stryker.conf.js",
+  ".stryker.conf.mjs",
+  ".stryker.conf.cjs",
+  ".stryker.config.json",
+  ".stryker.config.js",
+  ".stryker.config.mjs",
+  ".stryker.config.cjs"
+];
+var DEPENDENCY_CRUISER_CONFIG_BASENAMES = [
+  ".dependency-cruiser.json",
+  ".dependency-cruiser.js",
+  ".dependency-cruiser.cjs",
+  ".dependency-cruiser.mjs"
+];
+
+// src/hooks/tcb.ts
+function isAtOrUnder(p, base) {
+  if (p === base) {
+    return true;
+  }
+  return p.startsWith(base.endsWith(sep3) ? base : base + sep3);
+}
+function hasComponent(absPath, component) {
+  return absPath.split(sep3).includes(component);
+}
+function hasAdjacentComponents(absPath, parent, child) {
+  const parts = absPath.split(sep3);
+  for (let i = 0; i + 1 < parts.length; i++) {
+    if (parts[i] === parent && parts[i + 1] === child) {
+      return true;
+    }
+  }
+  return false;
+}
+function foldFor(platform = process.platform) {
+  return platform === "darwin" || platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
+}
+function baseName(absPath) {
+  const parts = absPath.split(sep3).filter((s) => s.length > 0);
+  return parts[parts.length - 1] ?? "";
+}
+var GATE_CONFIG_BASENAMES = /* @__PURE__ */ new Set([...STRYKER_CONFIG_BASENAMES, ...DEPENDENCY_CRUISER_CONFIG_BASENAMES]);
+function buildTcbRules(ctx = {}) {
+  const raw = [];
+  const f = foldFor(ctx.platform);
+  const anchor = (base, rel) => f(canonicalizePath(resolve4(base, rel)));
+  raw.push({
+    category: "ci-workflows",
+    describe: ".github/workflows/** (CI / quality-gate machinery)",
+    test: (p) => hasAdjacentComponents(p, ".github", "workflows")
+  });
+  raw.push({
+    category: "ci-scripts",
+    describe: ".github/scripts/** (CI helper scripts the managed workflows run)",
+    test: (p) => hasAdjacentComponents(p, ".github", "scripts")
+  });
+  raw.push({
+    category: "gate-contract",
+    describe: ".factory/gates.json (the committed gate contract \u2014 Decision 46)",
+    test: (p) => hasAdjacentComponents(p, ".factory", "gates.json")
+  });
+  raw.push({
+    category: "scaffold-lock",
+    describe: ".factory/scaffold.lock (seed pristine-tracking \u2014 Decision 15)",
+    test: (p) => hasAdjacentComponents(p, ".factory", "scaffold.lock")
+  });
+  raw.push({
+    category: "mutation-exclude",
+    describe: ".factory/mutation-exclude.json (CI mutation exclusions \u2014 Decision 75)",
+    test: (p) => hasAdjacentComponents(p, ".factory", "mutation-exclude.json")
+  });
+  raw.push({
+    category: "gate-config",
+    describe: "gate/CI config (.stryker.config.json, .dependency-cruiser.cjs)",
+    test: (p) => GATE_CONFIG_BASENAMES.has(baseName(p))
+  });
+  if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
+    const hooksDir = anchor(ctx.pluginRoot, "hooks");
+    raw.push({
+      category: "hooks",
+      describe: "<plugin>/hooks/** (the guard hooks \u2014 editing one disables the boundary)",
+      test: (p) => isAtOrUnder(p, hooksDir)
+    });
+  }
+  if (ctx.dataDir != null && ctx.dataDir.length > 0) {
+    const dataDir = ctx.dataDir;
+    const runDirs = DATA_RUN_DIRS.map((dir) => anchor(dataDir, dir));
+    const specDirs = DATA_SPEC_DIRS.map((dir) => anchor(dataDir, dir));
+    raw.push({
+      category: "data-runs",
+      describe: "<dataDir>/{runs,runs-v2,locks-v2}/** (engine state, results and locks)",
+      test: (p) => runDirs.some((dir) => isAtOrUnder(p, dir))
+    });
+    raw.push({
+      category: "data-specs",
+      describe: "<dataDir>/{specs,v2/specs}/** (durable spec store)",
+      test: (p) => specDirs.some((dir) => isAtOrUnder(p, dir))
+    });
+    const configFile = anchor(dataDir, DATA_CONFIG_FILE);
+    raw.push({
+      category: "data-config",
+      describe: "<dataDir>/config.json (operator config \u2014 writing it enables arbitrary shell via setupCommand)",
+      test: (p) => p === configFile
+    });
+  } else {
+    raw.push({
+      category: "data-runs",
+      describe: "**/runs/{holdouts,reviews,state} (run store, dataDir unresolved)",
+      test: (p) => hasComponent(p, "holdouts") || hasComponent(p, "reviews")
+    });
+  }
+  return raw.map((rule) => ({ ...rule, test: (p) => rule.test(f(p)) }));
+}
+var DATA_RUN_DIRS = ["runs", "runs-v2", "locks-v2"];
+var DATA_SPEC_DIRS = ["specs", "v2/specs"];
+var DATA_CONFIG_FILE = "config.json";
+var REPO_LOCATIONS = [
+  ".github/workflows",
+  ".github/scripts",
+  ".factory/gates.json",
+  ".factory/scaffold.lock",
+  ".factory/mutation-exclude.json",
+  ...GATE_CONFIG_BASENAMES
+];
+function protectedLocations(ctx, roots) {
+  const out = roots.filter((r) => r.length > 0).flatMap((root) => REPO_LOCATIONS.map((rel) => resolve4(root, rel)));
+  if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
+    out.push(resolve4(ctx.pluginRoot, "hooks"));
+  }
+  const dataDir = ctx.dataDir;
+  if (dataDir != null && dataDir.length > 0) {
+    out.push(...[...DATA_RUN_DIRS, ...DATA_SPEC_DIRS, DATA_CONFIG_FILE].map((rel) => resolve4(dataDir, rel)));
+  }
+  return out;
+}
+function subtreeTcbMatches(subtree, ctx, roots, cwd = process.cwd()) {
+  const f = foldFor(ctx.platform);
+  const base = f(canonicalizePath(subtree, cwd));
+  const matches = [];
+  const own = isTcbProtected(subtree, ctx, cwd);
+  if (own) {
+    matches.push(own);
+  }
+  for (const location of protectedLocations(ctx, roots)) {
+    if (isAtOrUnder(f(canonicalizePath(location)), base)) {
+      const match = isTcbProtected(location, ctx, cwd);
+      if (match) {
+        matches.push(match);
+      }
+    }
+  }
+  return matches;
+}
+var TCB_DENY = buildTcbRules();
+function isTcbProtected(candidatePath, ctx = {}, cwd = process.cwd()) {
+  if (candidatePath.length === 0) {
+    return null;
+  }
+  const canonical = canonicalizePath(candidatePath, cwd);
+  for (const rule of buildTcbRules(ctx)) {
+    if (rule.test(canonical)) {
+      return { rule, canonical };
+    }
+  }
+  return null;
+}
+
 // src/hooks/feature-guards.ts
 function inside(root, path, platform = process.platform) {
   const fold = platform === "darwin" || platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
@@ -7965,7 +7896,8 @@ function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot) {
     return allow();
   }
   const cwd = input.cwd ?? process.cwd();
-  const paths = filePathsOf(input).map((path) => resolve5(cwd, path));
+  const writer = ["Edit", "Write", "MultiEdit"].includes(toolNameOf(input));
+  const paths = writer ? filePathsOf(input).map((path) => resolve5(cwd, path)) : [];
   const session = sessionIdOf(input);
   const corrupt = skipped.find((id) => [cwd, ...paths].some((path) => inRunWorktree(id, path)));
   if (corrupt !== void 0) {
@@ -8127,10 +8059,6 @@ var hookRegistry = {
   "branch-protection": {
     describe: "PreToolUse Bash: block destructive git ops on protected branches",
     run: (argv) => runBranchProtection(argv)
-  },
-  "write-protection": {
-    describe: "PreToolUse Edit|Write|MultiEdit: deny writes to hardcoded TCB paths (\u0394 W)",
-    run: (argv) => runWriteProtection(argv)
   },
   "secret-guard": {
     describe: "PreToolUse Bash: block git commit/push staging a known secret shape (\u0394 B)",

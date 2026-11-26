@@ -14,11 +14,9 @@ its output has drained, so piped JSON is never cut off.
 
 ## Command-specific `ERROR` results
 
-| Command                      | Returns `ERROR` when                                                       |
-| ---------------------------- | -------------------------------------------------------------------------- |
-| `factory spec <action>`      | The envelope is `unspecifiable` or `spec-defect` (regeneration exhausted). |
-| `factory autonomy status`    | The session is not autonomous.                                             |
-| `factory autonomy preflight` | The session is not autonomous (the relaunch command is printed).           |
+| Command                 | Returns `ERROR` when                                                       |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `factory spec <action>` | The envelope is `unspecifiable` or `spec-defect` (regeneration exhausted). |
 
 ## How a subcommand maps to a code
 

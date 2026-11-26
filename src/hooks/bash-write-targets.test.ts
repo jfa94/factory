@@ -1,16 +1,38 @@
 /**
- * WS9 — write-protection adversarial tests (Δ B/W/Y). An implementer Edit/Write/
- * MultiEdit against each TCB path is blocked; non-TCB passes; MultiEdit blocked
- * if ANY target is TCB.
+ * Write-target extraction, and the TCB deny it feeds in feature-guards for a session
+ * that owns a run. MultiEdit is blocked if ANY target is TCB.
  */
 import {describe, it, expect, beforeEach, afterEach} from 'vitest'
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {decideWriteProtection, bashWriteTargets, bashWrites} from './write-protection.js'
-import {parseHookInput, isDeny} from './hook-io.js'
+import {bashWriteTargets, bashWrites} from './bash-write-targets.js'
+import {decideFeatureGuard} from './feature-guards.js'
+import {parseHookInput, isDeny, type HookDecision, type HookInput} from './hook-io.js'
 
-describe('write-protection — TCB write-deny (Δ W)', () => {
+interface GuardDeps {
+    dataDir?: string
+    repoRoot?: string
+    pluginRoot?: string
+    cwd?: string
+}
+
+/** feature-guards for a session that owns an implement attempt rooted at `repoRoot`. */
+function guard(input: HookInput | null, deps: GuardDeps): HookDecision {
+    const cwd = deps.cwd ?? input?.cwd ?? process.cwd()
+    const root = deps.repoRoot ?? cwd
+    const run = {
+        run_id: 'r',
+        status: 'running',
+        root,
+        worktree: root,
+        owner_session: 'owner',
+        in_flight: {stage: 'implement', worktree: root},
+    } as never
+    return decideFeatureGuard(input && {...input, cwd, session_id: 'owner'}, [run], deps.dataDir, [], deps.pluginRoot)
+}
+
+describe('Bash write targets and the TCB deny', () => {
     let repoRoot: string
     let dataDir: string
 
@@ -35,17 +57,17 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
         return parseHookInput(JSON.stringify({tool_name: tool, tool_input}))
     }
 
-    const deps = () => ({dataDir, repoRoot, pluginRoot: repoRoot, cwd: repoRoot, autonomousMode: true})
+    const deps = () => ({dataDir, repoRoot, pluginRoot: repoRoot, cwd: repoRoot})
 
     it('Δ W: Edit to .github/workflows/quality-gate.yml is blocked', () => {
         const p = join(repoRoot, '.github', 'workflows', 'quality-gate.yml')
         writeFileSync(p, 'x')
-        expect(isDeny(decideWriteProtection(editInput('Edit', p), deps()))).toBe(true)
+        expect(isDeny(guard(editInput('Edit', p), deps()))).toBe(true)
     })
 
     it('Δ W: Write to .stryker.config.json (gate config) is blocked', () => {
         const p = join(repoRoot, '.stryker.config.json')
-        expect(isDeny(decideWriteProtection(editInput('Write', p), deps()))).toBe(true)
+        expect(isDeny(guard(editInput('Write', p), deps()))).toBe(true)
     })
 
     // jfa94/factory#11: an UNPROTECTED Stryker config sibling could be created and
@@ -60,7 +82,7 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
             '.stryker.config.mjs', // the dotted variant the outsidey repo actually had
         ]) {
             const p = join(repoRoot, name)
-            expect(isDeny(decideWriteProtection(editInput('Write', p), deps()))).toBe(true)
+            expect(isDeny(guard(editInput('Write', p), deps()))).toBe(true)
         }
     })
 
@@ -76,32 +98,32 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
             '.dependency-cruiser.mjs',
         ]) {
             const p = join(repoRoot, name)
-            expect(isDeny(decideWriteProtection(editInput('Write', p), deps()))).toBe(true)
+            expect(isDeny(guard(editInput('Write', p), deps()))).toBe(true)
         }
     })
 
-    it('Δ W: Edit to hooks/* is blocked', () => {
-        const p = join(repoRoot, 'hooks', 'write-protection.sh')
+    it('Edit to <pluginRoot>/hooks/* is blocked', () => {
+        const p = join(repoRoot, 'hooks', 'hooks.json')
         writeFileSync(p, 'x')
-        expect(isDeny(decideWriteProtection(editInput('Edit', p), deps()))).toBe(true)
+        expect(isDeny(guard(editInput('Edit', p), deps()))).toBe(true)
     })
 
     it('D46: Write/Edit to .factory/gates.json (the gate contract) is blocked', () => {
         const p = join(repoRoot, '.factory', 'gates.json')
         mkdirSync(join(repoRoot, '.factory'), {recursive: true})
-        expect(isDeny(decideWriteProtection(editInput('Write', p), deps()))).toBe(true)
+        expect(isDeny(guard(editInput('Write', p), deps()))).toBe(true)
         writeFileSync(p, '{}')
-        expect(isDeny(decideWriteProtection(editInput('Edit', p), deps()))).toBe(true)
+        expect(isDeny(guard(editInput('Edit', p), deps()))).toBe(true)
     })
 
     it('Δ Y: Write into the holdout store is blocked', () => {
         const p = join(dataDir, 'runs', 'run-1', 'holdouts', 'answers.json')
-        expect(isDeny(decideWriteProtection(editInput('Write', p), deps()))).toBe(true)
+        expect(isDeny(guard(editInput('Write', p), deps()))).toBe(true)
     })
 
     it('non-TCB src write passes', () => {
         const p = join(repoRoot, 'src', 'feature.ts')
-        expect(isDeny(decideWriteProtection(editInput('Write', p), deps()))).toBe(false)
+        expect(isDeny(guard(editInput('Write', p), deps()))).toBe(false)
     })
 
     it('MultiEdit blocked if ANY target is TCB', () => {
@@ -109,36 +131,20 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
         const tcb = join(repoRoot, '.github', 'workflows', 'ci.yml')
         writeFileSync(tcb, 'x')
         const input = editInput('MultiEdit', ok, [ok, tcb])
-        expect(isDeny(decideWriteProtection(input, deps()))).toBe(true)
+        expect(isDeny(guard(input, deps()))).toBe(true)
     })
 
     it('§4: a `..` traversal write into a workflow is blocked', () => {
         const traversal = join(repoRoot, 'src', '..', '.github', 'workflows', 'ci.yml')
         writeFileSync(join(repoRoot, '.github', 'workflows', 'ci.yml'), 'x')
-        expect(isDeny(decideWriteProtection(editInput('Edit', traversal), deps()))).toBe(true)
-    })
-
-    it('autonomous-mode gate: TCB writes pass through outside a pipeline session', () => {
-        const p = join(repoRoot, '.github', 'workflows', 'quality-gate.yml')
-        writeFileSync(p, 'x')
-        expect(isDeny(decideWriteProtection(editInput('Edit', p), {...deps(), autonomousMode: false}))).toBe(false)
-        const holdout = join(dataDir, 'runs', 'run-1', 'holdouts', 'a.json')
-        expect(isDeny(decideWriteProtection(editInput('Write', holdout), {...deps(), autonomousMode: false}))).toBe(
-            false
-        )
-    })
-
-    it('autonomous-mode gate: still denied when autonomous', () => {
-        const p = join(repoRoot, '.github', 'workflows', 'quality-gate.yml')
-        writeFileSync(p, 'x')
-        expect(isDeny(decideWriteProtection(editInput('Edit', p), {...deps(), autonomousMode: true}))).toBe(true)
+        expect(isDeny(guard(editInput('Edit', traversal), deps()))).toBe(true)
     })
 
     it('non-write tools (Read) pass through', () => {
         const p = join(repoRoot, '.github', 'workflows', 'ci.yml')
         writeFileSync(p, 'x')
         const input = parseHookInput(JSON.stringify({tool_name: 'Read', tool_input: {file_path: p}}))
-        expect(isDeny(decideWriteProtection(input, deps()))).toBe(false)
+        expect(isDeny(guard(input, deps()))).toBe(false)
     })
 
     // ── Bash arm: top-level shell writes to TCB paths (the config-bypass class the
@@ -148,7 +154,7 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
         function bashInput(command: string) {
             return parseHookInput(JSON.stringify({tool_name: 'Bash', tool_input: {command}}))
         }
-        const denied = (cmd: string) => isDeny(decideWriteProtection(bashInput(cmd), deps()))
+        const denied = (cmd: string) => isDeny(guard(bashInput(cmd), deps()))
 
         it('Δ W: redirect into a workflow is blocked (create + append + noclobber)', () => {
             writeFileSync(join(repoRoot, '.github', 'workflows', 'quality-gate.yml'), 'x')
@@ -255,7 +261,7 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
                 JSON.stringify({tool_name: 'Bash', ...(cwd === undefined ? {} : {cwd}), tool_input: {command}})
             )
         }
-        const denied = (cmd: string) => isDeny(decideWriteProtection(bashInput(cmd), deps()))
+        const denied = (cmd: string) => isDeny(guard(bashInput(cmd), deps()))
 
         it('ln link names, every mv argument and git path writes are targets', () => {
             const wf = '.github/workflows/ci.yml'
@@ -323,9 +329,9 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
             const elsewhere = mkdtempSync(join(tmpdir(), 'wp-other-'))
             try {
                 const input = bashInput('echo x > .github/workflows/ci.yml', repoRoot)
-                expect(isDeny(decideWriteProtection(input, {dataDir, autonomousMode: true}))).toBe(true)
+                expect(isDeny(guard(input, {dataDir}))).toBe(true)
                 const outside = bashInput('echo x > hooks/x.sh', elsewhere)
-                expect(isDeny(decideWriteProtection(outside, {dataDir, repoRoot, autonomousMode: true}))).toBe(false)
+                expect(isDeny(guard(outside, {dataDir, repoRoot}))).toBe(false)
             } finally {
                 rmSync(elsewhere, {recursive: true, force: true})
             }

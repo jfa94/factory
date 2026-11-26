@@ -20,7 +20,6 @@ import {configureCommand} from './subcommands/configure.js'
 import {scaffoldCommand} from './subcommands/scaffold.js'
 import {specCommand} from './subcommands/spec.js'
 import {featureCommand} from '../feature/cli.js'
-import {autonomyCommand} from './subcommands/autonomy.js'
 import {statuslineCommand} from './subcommands/statusline.js'
 
 /** The mutable subcommand registry. Downstream WS add entries to this object. */
@@ -34,7 +33,6 @@ export const cliRegistry: Record<string, Subcommand> = {
     scaffold: scaffoldCommand,
     'next-action': featureCommand('next-action'),
     statusline: statuslineCommand,
-    autonomy: autonomyCommand,
 }
 
 function printHelp(): void {

@@ -21,8 +21,6 @@ import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 import {exec as defaultExec, type ExecResult} from '../shared/exec.js'
 import {createLogger} from '../shared/index.js'
 import {parseGitInvocation, type GitInvocation} from './git-args.js'
-import {isNestedShellOrHookBypass} from './shell-bypass.js'
-import {isAutonomous} from '../autonomy/mode.js'
 import {SEGMENT_SPLIT_RE} from './token-helpers.js'
 import {
     allow,
@@ -51,8 +49,6 @@ export interface BranchProtectionDeps {
     exec?: ((command: string, args?: readonly string[], opts?: {cwd?: string}) => Promise<ExecResult>) | undefined
     /** Override current-branch resolution entirely (tests). */
     resolveCurrentBranch?: CurrentBranchResolver
-    /** Whether autonomous mode is active (defaults to FACTORY_AUTONOMOUS_MODE === "1"). */
-    autonomousMode?: boolean
 }
 
 /** Is `name` a protected branch? */
@@ -106,15 +102,6 @@ export async function decideBranchProtection(
     const command = commandOf(input)
     if (command.length === 0) {
         return allow()
-    }
-
-    const autonomousMode = deps.autonomousMode ?? isAutonomous()
-
-    // Nested-shell / hook-bypass denial is autonomous-only by design: a nested shell
-    // is everyday in a human session but the canonical way to smuggle a git write
-    // past the parsed-command checks in an unattended run (Decision 12).
-    if (autonomousMode && isNestedShellOrHookBypass(command)) {
-        return deny('nested_shell_denied', `nested-shell or hook-bypass not allowed in autonomous mode: ${command}`)
     }
 
     const resolveCurrent = deps.resolveCurrentBranch ?? makeDefaultResolver(deps.exec ?? defaultExec, input?.cwd)

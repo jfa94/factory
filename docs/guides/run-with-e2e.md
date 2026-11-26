@@ -14,7 +14,7 @@ pass at the feature check. This guide assumes you already know how to
    it, scaffold logs that it is not seeding them.
 3. Fill in the seeded config's `webServer.command` with the app's start command,
    or leave it for the `e2e-author` to configure. Keep `testDir` as `./e2e`: the
-   write-protection hook guards only the literal `e2e/` directory.
+   feature-guards protects only the literal `e2e/` directory.
 4. Make sure `pnpm exec playwright test` works in the repo. The feature check runs
    exactly that command.
 

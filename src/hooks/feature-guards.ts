@@ -4,7 +4,7 @@ import {terminal, type FeatureRun} from '../feature/schema.js'
 import {resolveDataDir, resolvePluginRoot} from '../config/load.js'
 import {isTestPath} from '../verifier/deterministic/scope.js'
 import {isNestedShellOrHookBypass} from './shell-bypass.js'
-import {bashWrites, binaryIndex} from './write-protection.js'
+import {bashWrites, binaryIndex} from './bash-write-targets.js'
 import {canonicalizePath, isTcbProtected, subtreeTcbMatches} from './tcb.js'
 import {parseGitInvocation} from './git-args.js'
 import {SEGMENT_SPLIT_RE, basenameOf, unquote} from './token-helpers.js'
@@ -13,6 +13,7 @@ import {
     deny,
     commandOf,
     filePathsOf,
+    toolNameOf,
     readHookInput,
     sessionIdOf,
     emitPermissionDecision,
@@ -99,7 +100,8 @@ export function decideFeatureGuard(
         return allow()
     }
     const cwd = input.cwd ?? process.cwd()
-    const paths = filePathsOf(input).map((path) => resolve(cwd, path))
+    const writer = ['Edit', 'Write', 'MultiEdit'].includes(toolNameOf(input))
+    const paths = writer ? filePathsOf(input).map((path) => resolve(cwd, path)) : []
     const session = sessionIdOf(input)
     const corrupt = skipped.find((id) => [cwd, ...paths].some((path) => inRunWorktree(id, path)))
     if (corrupt !== undefined) {

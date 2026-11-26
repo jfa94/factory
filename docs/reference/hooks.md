@@ -2,7 +2,7 @@
 
 ## Current v2 wiring
 
-`PreToolUse` runs write-protection and feature-guards for Edit, Write and MultiEdit.
+`PreToolUse` runs feature-guards for Edit, Write and MultiEdit.
 Bash also runs branch-protection and secret-guard. Feature ownership is resolved
 from the feature/review worktree path or owning session. Owned workers cannot write
 engine state, result journals, locks or durable specs, or publish PRs directly.
@@ -39,29 +39,26 @@ exits `2`.
 
 ## The guards
 
-| Hook                | Fires on                                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `branch-protection` | PreToolUse `Bash`                           | Block destructive git ops on protected branches (`main`, `master`, `develop`, `production`, `release`, `prod`), judging every segment of a compound command and every refspec of a push. A git alias definition (`-c alias.*`) or `--config-env` hides the real subcommand and is denied. In autonomous mode it also denies nested shells and hook bypasses.                                                                                                                                                                                                                                                                                              |
-| `secret-guard`      | PreToolUse `Bash`                           | Block a `git commit`/`push` that stages a known secret shape, and deny the redirection bypass forms that would decouple the scanned index/repo from the committed one (see [secret-guard](#secret-guard)).                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `write-protection`  | PreToolUse `Bash`, `Edit\|Write\|MultiEdit` | Deny writes to hardcoded TCB (trusted-computing-base) paths — via the `Edit`/`Write`/`MultiEdit` `file_path`(s) **and** via a `Bash` command's write targets (redirects, `tee`/`cp`/`mv`/`install`, `dd of=`, `sed`/`perl -i`, `truncate`, `rm`).                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `feature-guards`    | PreToolUse `Bash`, `Edit\|Write\|MultiEdit` | v2 path and session ownership: owned workers cannot write engine state, result journals, locks or durable specs, or publish (`git push`, `gh pr create\|merge\|close`, a non-GET `gh api`, judged per segment); review snapshots are read-only and test writers may edit test paths only, for edit-tool paths and `Bash` write targets alike. For every session that owns a non-terminal run, every TCB path is denied, and the committed e2e suite (`e2e/**` in the repository root or the feature worktree) is writable only by the `e2e-author` stage in the feature worktree (Decision 39). A run with unreadable state locks only its own worktrees. |
-| `feature-stop`      | Stop                                        | Observational Stop hook: reports persisted state and blocks once only for staged, unconsumed results (see [Current v2 wiring](#current-v2-wiring)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `session-start`     | SessionStart (`resume\|compact`)            | Inside a non-terminal run's root or worktree, re-inject the run id, status, next command and absolute runner-skill path. Emits nothing elsewhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Hook                | Fires on                                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `branch-protection` | PreToolUse `Bash`                           | Block destructive git ops on protected branches (`main`, `master`, `develop`, `production`, `release`, `prod`), judging every segment of a compound command and every refspec of a push. A git alias definition (`-c alias.*`) or `--config-env` hides the real subcommand and is denied.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `secret-guard`      | PreToolUse `Bash`                           | Block a `git commit`/`push` that stages a known secret shape, and deny the redirection bypass forms that would decouple the scanned index/repo from the committed one (see [secret-guard](#secret-guard)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `feature-guards`    | PreToolUse `Bash`, `Edit\|Write\|MultiEdit` | v2 path and session ownership: owned workers cannot write engine state, result journals, locks or durable specs, run a nested shell or hook bypass, or publish (`git push`, `gh pr create\|merge\|close`, a non-GET `gh api`, judged per segment); review snapshots are read-only and test writers may edit test paths only, for edit-tool paths and `Bash` write targets alike. For every session that owns a non-terminal run, every TCB path is denied, and the committed e2e suite (`e2e/**` in the repository root or the feature worktree) is writable only by the `e2e-author` stage in the feature worktree (Decision 39). A run with unreadable state locks only its own worktrees. |
+| `feature-stop`      | Stop                                        | Observational Stop hook: reports persisted state and blocks once only for staged, unconsumed results (see [Current v2 wiring](#current-v2-wiring)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `session-start`     | SessionStart (`resume\|compact`)            | Inside a non-terminal run's root or worktree, re-inject the run id, status, next command and absolute runner-skill path. Emits nothing elsewhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ## `hooks.json` wiring
 
-Six guards are wired across four matcher entries (some guards run under more
+Five guards are wired across four matcher entries (some guards run under more
 than one matcher):
 
 ```mermaid
 graph TD
   subgraph PreToolUse
-    Bash["matcher: ^Bash$"] --> wpB[write-protection]
-    Bash --> bp[branch-protection]
+    Bash["matcher: ^Bash$"] --> bp[branch-protection]
     Bash --> sg[secret-guard]
     Bash --> fg1[feature-guards]
-    EWM["matcher: ^(Edit|Write|MultiEdit)$"] --> wp[write-protection]
-    EWM --> fg2[feature-guards]
+    EWM["matcher: ^(Edit|Write|MultiEdit)$"] --> fg2[feature-guards]
   end
   Stop["Stop"] --> fs[feature-stop]
   SessionStart["SessionStart (matcher: resume|compact)"] --> sst[session-start]
@@ -70,17 +67,19 @@ graph TD
 Each entry carries a timeout (5–15s) and a status message. The full mapping is in
 `hooks/hooks.json`.
 
-`hooks/hooks.json` is TCB-protected (the `write-protection` guard denies edits to it),
-so every wiring change is hand-made; a wiring test in `src/hooks/main.test.ts` asserts
+`hooks/hooks.json` is TCB-protected (feature-guards denies edits to it from a run-owning
+session), so every wiring change is hand-made; a wiring test in `src/hooks/main.test.ts` asserts
 the file and the registry stay in agreement.
 
-## write-protection (TCB)
+## TCB protection (feature-guards)
 
-`write-protection` denies writes to the **trusted-computing-base** (TCB) — the paths
-whose contents control the boundary itself. It fires on both the file-editing tools
-(`Edit`/`Write`/`MultiEdit`, checking every `file_path`) and on `Bash` (checking the
-command's extracted write targets), so a redirect or coreutil write cannot slip past a
-guard that only watched the edit tools. The category enum (`TcbCategory`,
+For a session that owns a non-terminal run, `feature-guards` denies writes to the
+**trusted-computing-base** (TCB) — the paths whose contents control the boundary
+itself. It checks both the file-editing tools (`Edit`/`Write`/`MultiEdit`, every
+`file_path`) and `Bash` (the command's extracted write targets), so a redirect or
+coreutil write cannot slip past a guard that only watched the edit tools. Sessions
+that own no run are not restricted. The gate contract is read from the spec's base
+commit, so an edit to the worktree copy never changes the gates. The category enum (`TcbCategory`,
 `src/types/tcb.ts`) is **closed**; adding one is a deliberate design change. The
 protected set:
 
@@ -103,7 +102,7 @@ protected); elsewhere they are byte-exact. A `Bash` **subtree** target (`rm -r`,
 `rm -rf .github` is denied while `rm -rf node_modules` is not.
 
 When the data dir is unresolved, the out-of-repo rules fall back to component-anchored
-matching (`runs`/`holdouts`/`reviews`) as defense-in-depth. TCB write-protection is
+matching (`runs`/`holdouts`/`reviews`) as defense-in-depth. TCB protection is
 the guard layer; the engine's own `factory` CLI writes bypass it (the hook guards
 `Edit`/`Write`/`Bash` tool inputs, not the engine's fs writes — the CLI is the
 sanctioned writer).
@@ -111,9 +110,9 @@ sanctioned writer).
 ### The `Bash` arm
 
 A `Bash` command can write a file without ever touching an edit tool, so
-`write-protection` also parses each `Bash` command for **write targets** and denies any
+`feature-guards` also parses each `Bash` command for **write targets** and denies any
 that canonicalizes to a TCB path (same denylist, same category messages). The extractor
-(`bashWriteTargets`, `src/hooks/write-protection.ts`) is a token-level heuristic, not a
+(`bashWriteTargets`, `src/hooks/bash-write-targets.ts`) is a token-level heuristic, not a
 full shell parser; it covers the common file-writing forms:
 
 - **Output-redirection RHS** — `>`, `>>`, `>|`, `2>`, `&>` (scanned across the whole
@@ -138,11 +137,11 @@ are the floor.
 
 Env-prefixes (`VAR=…`) and pass-through wrappers (`sudo`, `env`, `xargs`, …) are skipped
 when locating a segment's binary. Exotic quoting or nested-shell forms that evade the
-heuristic are denied in autonomous mode by the `branch-protection` nested-shell / hook-bypass arm.
+heuristic are denied for run-owning sessions by the feature-guards nested-shell / hook-bypass rule.
 
 ## secret-guard
 
-`secret-guard` fires on every `Bash` (autonomous **and** human sessions). It
+`secret-guard` fires on every `Bash`, in every session. It
 detects `git commit` / `git push`, resolves the target repo, scans the staged
 (`git diff --cached`) or unpushed (`git log -p`) diff for known secret shapes, and
 denies on a match.

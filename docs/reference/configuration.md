@@ -33,9 +33,7 @@ Resolution order:
 | 2     | `FACTORY_DATA_DIR`   | When non-empty, used as-is (resolved to an absolute path). No foreign-plugin canonicalization is applied. |
 | 3     | `CLAUDE_PLUGIN_DATA` | Subject to the foreign-plugin canonicalization below; loud failure when unset (see above).                |
 
-`factory autonomy ensure` bakes both `FACTORY_DATA_DIR` and `CLAUDE_PLUGIN_DATA`
-(the canonical dir) into the autonomous settings `env`. An empty
-`FACTORY_DATA_DIR` is treated as unset.
+An empty `FACTORY_DATA_DIR` is treated as unset.
 
 ### The foreign-plugin leak (benign, self-corrected)
 

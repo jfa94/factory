@@ -62,8 +62,7 @@ This is idempotent. It:
   permission allow-list: the `factory` CLI, git/gh, the repo's package manager, the agent tools,
   the data dir) so an interactive `/factory:run` in this repo runs without a permission prompt
   per call. Factory allow rules an older scaffold put in the committed file are left alone; you
-  can delete them by hand, scaffold no longer re-adds them. It does **not** write a `statusLine` (that would clobber yours);
-  the factory statusline belongs only to the autonomous relaunch (`factory autonomy ensure`).
+  can delete them by hand, scaffold no longer re-adds them. It does **not** write a `statusLine`.
   Re-running is safe: existing keys (including your own statusLine) are preserved and entries
   are never duplicated;
 - probes branch protection on the base branch and **refuses loudly if it is missing**.

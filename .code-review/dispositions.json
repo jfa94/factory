@@ -15,19 +15,6 @@
       "runId": "20260715T184122Z-focused-Bmka5R"
     },
     {
-      "id": 2,
-      "status": "refuted",
-      "fingerprint": {
-        "file": "src/cli/subcommands/autonomy.ts",
-        "title": "FACTORY_SETTINGS_HASH is trusted verbatim from the merged-settings.json it is supposed to verify",
-        "keywords": []
-      },
-      "reason": "FACTORY_SETTINGS_HASH is a staleness/source-drift detector (stored stamp vs independent from-source recomputation of template + user settings), not an artifact-integrity check of merged-settings.json's own bytes; docs/explanation/decisions.md:772 documents exactly this contract. Reachability also fails: the file is written only by the local operator's own 'factory autonomy ensure'; the only party able to tamper already has full local privilege.",
-      "decidedBy": "report",
-      "decidedAt": "2026-08-14T14:39:30.936Z",
-      "runId": "20260813T204144Z-comprehensive-kfPBBm"
-    },
-    {
       "id": 3,
       "status": "refuted",
       "fingerprint": {
@@ -51,19 +38,6 @@
       "reason": "The two functions are not line-for-line duplicates. applyMutationRoots (src/ci/render-quality-gate.ts:320-341) takes an extra `contract: GateContract` parameter, computes `roots`/`spec` via `mutationRoots(contract)` and `rootsPathspec(roots)`, and has an early-return branch absent from applyMutableSourceExclude: `if (spec === DEFAULT_ROOTS_PATHSPEC) { return lines }` (line 323-325). Its match predicate checks `l.includes(DEFAULT_ROOTS_PATHSPEC)` and replaces the pathspec literal with `spec`, whereas applyMutableSourceExclude (298-314) checks `l.includes('grep -Ev')` and replaces via a regex `/grep -Ev '[^']*'/` with the constant MUTABLE_SOURCE_EXCLUDE — different signature, different predicate, different replace target, an extra branch, and different error messages. They share a similar map/count/throw shape (arguably a legitimate simplification opportunity to extract a shared helper) but are demonstrably not 'line-for-line duplicates' as claimed.",
       "decidedBy": "report",
       "decidedAt": "2026-08-17T20:46:20.080Z",
-      "runId": "20260817T203421Z-focused-iKiwGG"
-    },
-    {
-      "id": 5,
-      "status": "refuted",
-      "fingerprint": {
-        "file": "src/cli/subcommands/autonomy.ts",
-        "title": "Unparseable ~/.claude/settings.json silently drops the whole user settings layer, yet the relaunch command still prints as if complete",
-        "keywords": []
-      },
-      "reason": "The finding mischaracterizes both the mechanism and the intent. (1) Not silent: log.warn (src/shared/logging.ts) writes '[TS] [WARN] autonomy: could not parse <path> (<msg>); ignoring' to stderr before the relaunch command is printed (unless FACTORY_QUIET=1 or FACTORY_LOG_LEVEL raises the floor) — the operator running `factory autonomy ensure`/`preflight` interactively sees the warning right above the command. (2) Documented/intended: the function's own JSDoc at autonomy.ts:252 states 'Best-effort read of a user settings.json: missing / unparseable / non-object -> {}.' — dropping an unparseable settings.json and falling back to {} (continuing with template-only settings) is the explicit, documented contract, not an unintended silent failure. The relaunch command is correct to still print: the gate only requires FACTORY_AUTONOMOUS_MODE=1 to be set via the printed command's inline env block; a malformed user settings.json (e.g. hand-edited JSON syntax error) doesn't and shouldn't block autonomy setup — best-effort degrade-to-template is the stated design.",
-      "decidedBy": "report",
-      "decidedAt": "2026-08-17T20:46:20.114Z",
       "runId": "20260817T203421Z-focused-iKiwGG"
     },
     {

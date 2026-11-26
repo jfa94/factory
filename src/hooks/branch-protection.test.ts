@@ -18,7 +18,6 @@ function bashInput(command: string) {
 function deps(currentBranch: string, extra: Partial<BranchProtectionDeps> = {}): BranchProtectionDeps {
     return {
         resolveCurrentBranch: () => Promise.resolve(currentBranch),
-        autonomousMode: false,
         ...extra,
     }
 }
@@ -88,16 +87,6 @@ describe('branch-protection — allowed forms pass', () => {
     })
 })
 
-describe('branch-protection — nested-shell denial (autonomous)', () => {
-    it('denies a nested shell in autonomous mode', async () => {
-        const d = await decideBranchProtection(
-            bashInput("bash -c 'git push origin feature'"),
-            deps('feature', {autonomousMode: true})
-        )
-        expect(isDeny(d)).toBe(true)
-    })
-})
-
 describe('branch-protection — default current-branch resolver (WS9)', () => {
     async function captureStderr<T>(fn: () => Promise<T>): Promise<{result: T; stderr: string}> {
         const saved = process.env.FACTORY_LOG_LEVEL
@@ -118,7 +107,7 @@ describe('branch-protection — default current-branch resolver (WS9)', () => {
 
     /** deps that exercise the REAL default resolver via an injected exec seam. */
     function execDeps(exec: BranchProtectionDeps['exec']): BranchProtectionDeps {
-        return {exec, autonomousMode: false}
+        return {exec}
     }
 
     function execResult(over: Partial<ExecResult>): ExecResult {
@@ -261,7 +250,7 @@ describe('branch-protection — payload cwd', () => {
         const input = parseHookInput(
             JSON.stringify({tool_name: 'Bash', cwd: '/payload/repo', tool_input: {command: 'git push'}})
         )
-        expect(isDeny(await decideBranchProtection(input, {exec, autonomousMode: false}))).toBe(true)
+        expect(isDeny(await decideBranchProtection(input, {exec}))).toBe(true)
         expect(seen).toEqual(['/payload/repo'])
     })
 })

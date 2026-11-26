@@ -47,7 +47,7 @@ export function scorePasses(score: number, target: number): boolean {
  * the shared {@link STRYKER_CONFIG_BASENAMES} (Stryker's full discovery set) so
  * the gate recognizes EVERY config Stryker could load — a repo whose only config
  * is e.g. `.stryker.config.mjs` is no longer silently skipped `no-mutation-config`
- * while CI runs Stryker. Same list backs the TCB write-protection (jfa94#11).
+ * while CI runs Stryker. Same list backs the TCB denylist (jfa94#11).
  */
 export const STRYKER_CONFIGS = STRYKER_CONFIG_BASENAMES
 

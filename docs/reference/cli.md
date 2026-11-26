@@ -8,23 +8,22 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 
 ## Commands
 
-| Command                                                                          | Purpose                                                                            |
-| -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `factory spec resolve --issue <n> [--ignore-quota]`                              | Fetch the PRD and emit the generate spawn.                                         |
-| `factory spec gate --issue <n>`                                                  | Run the deterministic spec gates; emit revise blockers or the review spawn.        |
-| `factory spec store --issue <n>`                                                 | Adjudicate the review; emit revise or persist the v2 feature spec.                 |
-| `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]` | Create a fresh sequential feature run from the stored spec.                        |
-| `factory next-action --run <id> --driver <session>`                              | Consume staged results, advance, or return the outstanding attempt.                |
-| `factory run stop --run <id>`                                                    | Park the run explicitly (`operator`) without discarding work.                      |
-| `factory resume --run <id> [--answer <text>] [--recover] [--ship live\|no-ship]` | Resume a parked run.                                                               |
-| `factory run cancel --run <id>`                                                  | Cancel, retaining artifacts and Git work.                                          |
-| `factory state --run <id> [--ledger]`                                            | Print run state as JSON, or the Markdown audit ledger.                             |
-| `factory state --list`                                                           | List readable v2 runs.                                                             |
-| `factory debug create --base <ref> [--ignore-quota]`                             | Review and repair a clean committed diff; ends ready for review.                   |
-| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed]`  | Write the gate contract and managed workflows; check branch protection.            |
-| `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`              | Inspect or edit the global config overlay.                                         |
-| `factory autonomy ensure \| status [--json] \| preflight`                        | Build the autonomous relaunch command or report autonomous mode.                   |
-| `factory statusline`                                                             | Statusline writer: caches piped rate limits and shows feature progress.            |
+| Command                                                                          | Purpose                                                                     |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `factory spec resolve --issue <n> [--ignore-quota]`                              | Fetch the PRD and emit the generate spawn.                                  |
+| `factory spec gate --issue <n>`                                                  | Run the deterministic spec gates; emit revise blockers or the review spawn. |
+| `factory spec store --issue <n>`                                                 | Adjudicate the review; emit revise or persist the v2 feature spec.          |
+| `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]` | Create a fresh sequential feature run from the stored spec.                 |
+| `factory next-action --run <id> --driver <session>`                              | Consume staged results, advance, or return the outstanding attempt.         |
+| `factory run stop --run <id>`                                                    | Park the run explicitly (`operator`) without discarding work.               |
+| `factory resume --run <id> [--answer <text>] [--recover] [--ship live\|no-ship]` | Resume a parked run.                                                        |
+| `factory run cancel --run <id>`                                                  | Cancel, retaining artifacts and Git work.                                   |
+| `factory state --run <id> [--ledger]`                                            | Print run state as JSON, or the Markdown audit ledger.                      |
+| `factory state --list`                                                           | List readable v2 runs.                                                      |
+| `factory debug create --base <ref> [--ignore-quota]`                             | Review and repair a clean committed diff; ends ready for review.            |
+| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed]`  | Write the gate contract and managed workflows; check branch protection.     |
+| `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`              | Inspect or edit the global config overlay.                                  |
+| `factory statusline`                                                             | Statusline writer: caches piped rate limits and shows feature progress.     |
 
 `spec`, `run create`, `debug create` and `scaffold` accept `--repo <owner/name>`.
 It defaults to the `origin` remote; a mismatch with the remote fails.
@@ -90,13 +89,13 @@ commit or the repository contracts differ from the spec snapshot, and when
 preflight fails (missing gate contract, or base-branch protection that does not
 satisfy the required checks). It prints the created run, including `run_id`.
 
-| Flag             | Effect                                                                    |
-| ---------------- | ------------------------------------------------------------------------- |
+| Flag             | Effect                                                                                                                       |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | (none)           | Ship mode `live`: open the PR and complete only after an observed merge. Base `main`: end `ready-for-review` (never merged). |
-| `--no-ship`      | End `ready-for-review` with an open PR.                                   |
-| `--local`        | Park as `authorization` after full verification, before any remote write. |
-| `--e2e`          | Add the `e2e-author` stage and Playwright evidence at feature-check.      |
-| `--ignore-quota` | Skip quota waits for this run.                                            |
+| `--no-ship`      | End `ready-for-review` with an open PR.                                                                                      |
+| `--local`        | Park as `authorization` after full verification, before any remote write.                                                    |
+| `--e2e`          | Add the `e2e-author` stage and Playwright evidence at feature-check.                                                         |
+| `--ignore-quota` | Skip quota waits for this run.                                                                                               |
 
 `--no-ship` and `--local` are mutually exclusive. Ship mode and quota policy
 persist on the run. One active feature run is allowed per repository.
@@ -166,23 +165,6 @@ Values parse as JSON when possible, otherwise as a bare string. `--get` cannot b
 combined with `--set` or `--unset`. `--set` refuses a key the config schema does
 not know, so a typo is not saved; `--unset` accepts any key, so a stale one can be
 removed. Keys are listed in [configuration.md](./configuration.md).
-
-## `autonomy`
-
-| Action      | Behaviour                                                                                       |
-| ----------- | ----------------------------------------------------------------------------------------------- |
-| `ensure`    | Print the relaunch command with autonomous settings passed inline as one `--settings` argument. |
-| `status`    | Exit 0 when `FACTORY_AUTONOMOUS_MODE=1`, else 1. `--json` for machine output.                   |
-| `preflight` | Exit 0 when autonomous; otherwise print the relaunch command and exit 1.                        |
-
-The relaunch command is `caffeinate -di claude --settings '<json>'` on macOS and
-`claude --settings '<json>'` elsewhere. The inline settings `env` sets
-`FACTORY_AUTONOMOUS_MODE`, `CLAUDE_PLUGIN_DATA` and `FACTORY_DATA_DIR` (see
-[data dir](./configuration.md#data-dir-claude_plugin_data)).
-
-`ensure` and `preflight` accept `--user-settings <path>`. The v2 `run create` and
-`resume` paths do not check autonomous mode; it is read by the branch-protection
-and write-protection hooks.
 
 ## `statusline`
 

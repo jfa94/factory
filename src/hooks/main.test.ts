@@ -26,7 +26,6 @@ describe('hook dispatch', () => {
             'feature-stop',
             'secret-guard',
             'session-start',
-            'write-protection',
         ])
         hookRegistry['__test-hook'] = {describe: 't', run: () => EXIT.OK}
         try {

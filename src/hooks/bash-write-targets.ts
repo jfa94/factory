@@ -1,61 +1,17 @@
 /**
- * WS9 — PreToolUse Edit|Write|MultiEdit|Bash guard: the primary "implementer
- * cannot modify any TCB path" enforcer (Δ B/W/Y).
+ * Write targets of a `Bash` command, for the TCB and stage rules in feature-guards.
  *
- * Edit/Write/MultiEdit: extracts every target file_path from the tool input
- * (Edit/Write `.file_path` plus MultiEdit `.edits[].file_path`), canonicalizes
- * each, and DENIES if ANY is a TCB-protected path ({@link isTcbProtected}).
- *
- * Bash: extracts every WRITE TARGET from the command text — output-redirection
- * RHS (`>`, `>>`, `>|`, `2>`, `&>`), and the destination args of the writing
- * binaries (tee, cp, mv, install, dd of=, sed -i / perl -i, truncate, rm,
- * unlink) — and denies on the same TCB match. A plain top-level redirect is NOT
- * a nested shell, so shell-bypass never sees it; this arm closes that hole.
- *
- * The denylist is HARDCODED in tcb.ts and is NEVER consulted from config — the
- * load-bearing kill of the circular config bypass (Δ W). It does not depend on
- * config state; an implementer must never write a TCB path.
- *
- * Scoped to autonomous mode (mirrors branch-protection.ts's nested-shell gate):
- * the threat this guard defends against — an agent writing a TCB path — only
- * exists during a pipeline run, and pipeline sessions (+ their subagents)
- * always carry FACTORY_AUTONOMOUS_MODE=1. Firing unconditionally would also
- * block a HUMAN doing sanctioned maintenance on a project-owned TCB-adjacent
- * file (e.g. e2e/example.spec.ts, hooks/**) in an ordinary interactive
- * session — a constant false positive with no attacker on the other end.
- *
- * The data dir (so the out-of-repo `runs/**`/`specs/**` stores match at their
- * absolute paths) is resolved best-effort via the Config seam — PATH RESOLUTION
- * only, never policy (see tcb.ts header). If the data dir cannot be resolved the
- * component-anchored TCB rules still fire.
+ * A token-level, best-effort denylist, not a shell parser. It sees output redirects
+ * and the destinations of the common writing binaries and git path writes, and
+ * follows literal `cd`/`pushd`. It does not see targets built from `$` or backticks,
+ * globs, interpreter one-liners, `find -delete`, `xargs`, `git apply`, `patch`,
+ * `rsync` or `tar`; the engine's own checks are the floor.
  */
-import {EXIT, type ExitCode} from '../shared/exit-codes.js'
-import {createLogger, nonNull} from '../shared/index.js'
-
-const log = createLogger('write-protection')
-import {isAutonomous} from '../autonomy/mode.js'
-import {resolveDataDir, resolvePluginRoot, type DataDirOptions} from '../config/load.js'
-import {isTcbProtected, subtreeTcbMatches, type TcbContext} from './tcb.js'
-import {
-    allow,
-    commandOf,
-    deny,
-    decisionToExitCode,
-    emitPermissionDecision,
-    filePathsOf,
-    parseHookInput,
-    toolNameOf,
-    type HookDecision,
-    type HookInput,
-    readStdin,
-} from './hook-io.js'
+import {nonNull} from '../shared/index.js'
 import {SEGMENT_SPLIT_RE, basenameOf, unquote} from './token-helpers.js'
 import {parseGitInvocation} from './git-args.js'
 import {homedir} from 'node:os'
 import {isAbsolute, join} from 'node:path'
-
-/** Tools that perform a write and are therefore subject to TCB write-deny. */
-const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit'])
 
 /**
  * RHS of every output redirection: `> f`, `>> f`, `>| f`, `2> f`, `&> f`,
@@ -334,99 +290,4 @@ function segmentWrites(
 /** The write targets of a Bash command (see {@link bashWrites}). */
 export function bashWriteTargets(command: string, cwd?: string): string[] {
     return bashWrites(command, cwd).targets
-}
-
-/** Options for {@link decideWriteProtection} (all injectable). */
-export interface WriteProtectionDeps extends DataDirOptions {
-    /** cwd for path canonicalization (defaults to the payload cwd, then process.cwd()). */
-    cwd?: string
-    /** Repo root for subtree matching (defaults to cwd). */
-    repoRoot?: string
-    /** Plugin root for the `hooks/**` rule (defaults to {@link resolvePluginRoot}). */
-    pluginRoot?: string
-    /** Override the autonomous-mode signal (defaults to {@link isAutonomous}). */
-    autonomousMode?: boolean
-}
-
-/** Resolve the TCB context (data dir + repo root) for a check, best-effort. */
-function resolveTcbContext(deps: WriteProtectionDeps): TcbContext {
-    let dataDir: string | undefined
-    try {
-        dataDir = resolveDataDir(deps)
-    } catch (err) {
-        // resolveDataDir throws ONLY when CLAUDE_PLUGIN_DATA is unset — the data-dir TCB
-        // rules (runs/**, specs/**) then can't apply, but the repo-relative rules (hooks/**,
-        // dist/**) still do. Surface it rather than swallow: an UNEXPECTED resolver failure
-        // must be detectable, mirroring holdout-guard's identical best-effort resolve.
-        dataDir = undefined
-        log.warn(
-            `TCB data dir unresolved (${(err as Error).message}); ` +
-                `data-dir write-protection rules are inert — repo-relative rules still apply`
-        )
-    }
-    return {pluginRoot: deps.pluginRoot ?? resolvePluginRoot(), dataDir}
-}
-
-/**
- * Decide whether a write tool invocation must be blocked for touching a TCB path.
- * Pure-ish (only reads the data dir via the Config seam for path resolution).
- * A MultiEdit is blocked if ANY of its targets is TCB-protected.
- */
-export function decideWriteProtection(input: HookInput | null, deps: WriteProtectionDeps = {}): HookDecision {
-    const autonomousMode = deps.autonomousMode ?? isAutonomous()
-    if (!autonomousMode) {
-        return allow()
-    }
-
-    const tool = toolNameOf(input)
-    const isBash = tool === 'Bash'
-    if (!isBash && !WRITE_TOOLS.has(tool)) {
-        return allow()
-    }
-
-    const cwd = deps.cwd ?? input?.cwd ?? process.cwd()
-    const writes = isBash ? bashWrites(commandOf(input), cwd) : {targets: filePathsOf(input), subtrees: [] as string[]}
-    if (writes.targets.length === 0) {
-        return allow()
-    }
-
-    const ctx = resolveTcbContext(deps)
-    const roots = [deps.repoRoot ?? cwd]
-
-    for (const target of writes.targets) {
-        const match = writes.subtrees.includes(target)
-            ? subtreeTcbMatches(target, ctx, roots, cwd)[0]
-            : isTcbProtected(target, ctx, cwd)
-        if (match) {
-            return deny(
-                'tcb_write_denied',
-                `${isBash ? 'Bash write' : tool} to TCB-protected path '${match.canonical}' is forbidden ` +
-                    `(category=${match.rule.category}: ${match.rule.describe})`
-            )
-        }
-    }
-    return allow()
-}
-
-/**
- * Run the write-protection guard end-to-end: read+parse stdin, decide, emit the
- * permission-decision JSON on a deny, return the exit code. Malformed stdin fails
- * closed (deny). Injectable `readRaw` for tests.
- */
-export async function runWriteProtection(
-    _argv: string[] = [],
-    deps: WriteProtectionDeps & {readRaw?: () => Promise<string>} = {}
-): Promise<ExitCode> {
-    let input: HookInput | null
-    try {
-        const raw = deps.readRaw ? await deps.readRaw() : await readStdin()
-        input = parseHookInput(raw)
-    } catch {
-        const decision = deny('malformed_hook_input', 'write-protection: unparseable hook input')
-        emitPermissionDecision(decision)
-        return EXIT.ERROR
-    }
-    const decision = decideWriteProtection(input, deps)
-    emitPermissionDecision(decision)
-    return decisionToExitCode(decision)
 }

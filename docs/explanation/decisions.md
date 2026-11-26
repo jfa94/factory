@@ -290,6 +290,8 @@ Item 2 of the spike is what makes the fix free rather than a trade-off: the user
 
 Three pieces of the old merge disappear with it, all of them consequences rather than losses: the `permissions.allow` union with the user's layer (the template is now the sole source of the allow list), the `env` union with the user's layer, and the scrubs that existed only _because_ of that env union — deleting a stale `FACTORY_ORIGINAL_STATUSLINE` and a leftover `FACTORY_SETTINGS_HASH` inherited from a prior relaunch. A payload built from the template can carry neither, so there is nothing to scrub.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - autonomous mode retired).** Nothing in v2 invoked `factory autonomy`, so the autonomous relaunch never ran and every guard gated on `FACTORY_AUTONOMOUS_MODE` was inert. Autonomous mode is removed: `templates/settings.autonomous.json`, `src/autonomy/`, the `factory autonomy` subcommand, the `write-protection` hook and the autonomous-only nested-shell arms of `branch-protection` and `secret-guard` are deleted. Protection is now scoped by run ownership instead: `feature-guards` denies every TCB path, nested shells and hook bypasses for any session that owns a non-terminal run (by owner session or by a path inside the run's worktrees), and `feature-guards` does not restrict sessions that own no run (`branch-protection` and `secret-guard` still apply to every session). The Bash write-target extractor lives on in `src/hooks/bash-write-targets.ts`. The factory statusline, which only the relaunch used to wire, is written by `factory scaffold` instead.
+
 ---
 
 ## Decision 14: CI Integration and Conflict Handling
@@ -595,6 +597,8 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 
 **Amendment (2026-11-13, v2.0.0-rc.15 — E1 allow rules move to the local file).** `factory scaffold` no longer writes allow rules to the committed `.claude/settings.json`; that file now carries only `worktree.baseRef: "head"` (and scaffold still strips a dead path-form `Write(...)` rule). The factory allow-list and the tilde-form data-dir `Read`/`Edit` globs are unioned into the gitignored `.claude/settings.local.json` by `mergeLocalSettings`, next to `additionalDirectories`: user entries first, additions appended, nothing removed. The base list follows the lockfile-detected package manager (`targetBaseAllowlist`): pnpm repos get `Bash(pnpm:*)` instead of `Bash(npm:*)`/`Bash(npx:*)`; npm repos are unchanged. Factory entries already in a committed file are left alone and can be deleted by hand. Why: scaffold re-runs before every run, so repos that keep allow rules out of git (Comms Centre) had them re-added each time, and nothing in the plugin reads the committed allow-list. A fresh clone gets its rules on its first scaffold. This supersedes the "committed `.claude/settings.json` carries the allow-list + tilde-form data-dir globs" wording above.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - autonomous mode retired).** The coarse `Bash(*)` allow and its deny-list existed only in the autonomous settings, which are deleted (Decision 13 amendment). The scaffolded allow-list in `.claude/settings.local.json` is the only permission set; the hook layer it relies on now applies to every run-owning session.
+
 ---
 
 ## Decision 18: Reviewer Model is Fixed, Not Quota-Routed
@@ -871,6 +875,8 @@ Both are subscription-only; there is no headless `claude -p` / API-token path.
 
 **Relationship:** Operationalises the autonomy _condition_ of Decisions 19/20 as a runtime precondition; complements Decision 13 (how a session becomes autonomous) with the enforcement of _requiring_ it.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - superseded).** `isAutonomous` and the autonomous mode it detected are removed (Decision 13 amendment); the hooks no longer read it.
+
 ---
 
 ## Decision 30: Guards Derive Run Ownership From Their Own Inputs — No Hook Reads the Global Pointer
@@ -912,6 +918,8 @@ Both are subscription-only; there is no headless `claude -p` / API-token path.
 **Relationship:** Sits in front of Decision 29 (the mandatory gate, untouched); operationalises Decision 13 (how a session becomes autonomous) as an automatic run-entry step.
 
 **Amendment (2026-08-17, v1.47.0 — the staleness state machine is retired; preflight is two-state).** With no on-disk artifact (Decision 13 amendment) there is nothing to be stale: every relaunch carries the current settings by construction, so `decideAutonomyPreflight` and the `FACTORY_SETTINGS_HASH` stamp were deleted. Preflight now decides over the env alone — autonomous (however set, including a directly-exported CI env, the preserved `ci-raw-env` path) → proceed; not → build in memory, print the inline relaunch, halt (`AutonomyPreflightResult`: `ready` | `relaunch` with a `RelaunchSpec`). The `regenerate ⟹ halt` invariant survives trivially (the relaunch is still irreducible). **Breaking:** `autonomy status --json` now emits only `{ autonomous, envSet }` — `mergedSettingsPresent`/`mergedSettingsPath` are gone.
+
+**Amendment (2026-11-26, v2.0.0-rc.16 - superseded).** `factory autonomy preflight` is removed with autonomous mode (Decision 13 amendment).
 
 ---
 

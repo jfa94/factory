@@ -5,7 +5,6 @@ import {afterEach, describe, expect, it} from 'vitest'
 import {exec, execOrThrow, type ExecResult} from '../shared/exec.js'
 import {at} from '../shared/assert.js'
 import {decideFeatureGuard, decideFeatureStop} from '../hooks/feature-guards.js'
-import {decideWriteProtection} from '../hooks/write-protection.js'
 import {fileURLToPath} from 'node:url'
 import {defaultConfig} from '../config/schema.js'
 import {FeatureStore} from './store.js'
@@ -969,10 +968,6 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             for (const input of inputs) {
                 const owned = {...input, cwd: run.worktree}
                 expect(decideFeatureGuard(owned, [run], f.store.dataDir).action).toBe('deny')
-                expect(
-                    decideWriteProtection(owned, {cwd: run.worktree, autonomousMode: true, dataDir: f.store.dataDir})
-                        .action
-                ).toBe('deny')
             }
         }
     })

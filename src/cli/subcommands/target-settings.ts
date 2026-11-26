@@ -22,18 +22,10 @@
  * Both merges leave every other user key — including the user's OWN `statusLine`
  * — untouched.
  *
- * Why NO statusLine here (deliberate trade-off): the target repo's
- * `.claude/settings.json` is the user's interactive settings for that repo.
- * Injecting `statusLine` would clobber their own statusline. The factory
- * statusline (usage-cache pacing) belongs ONLY in the separate E2
- * inline-settings relaunch (`factory autonomy ensure`), never here.
- *
- * Why this allow-list and not autonomous-mode's coarse `Bash(*)`: this is an
- * INTERACTIVE session with a human present (Decision 17 "Scope"). We grant the
- * concrete command families the pipeline genuinely invokes — the `factory` CLI,
- * git/gh plumbing, the agent tools, and the data-dir reads/writes — and nothing
- * wider. The autonomous-mode deny-list / `Bash(*)` is intentionally NOT mirrored
- * here; a human approves anything the pipeline didn't anticipate.
+ * Why this allow-list and not a coarse `Bash(*)`: a human is present (Decision 17
+ * "Scope"). We grant the concrete command families the pipeline genuinely invokes —
+ * the `factory` CLI, git/gh plumbing, the agent tools, and the data-dir reads/writes —
+ * and nothing wider; a human approves anything the pipeline didn't anticipate.
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs seam: paths are internal derived run/spec/state/repo paths, never external input; runtime write-danger is covered by the TCB write-deny hook */
 import {mkdir, readFile} from 'node:fs/promises'

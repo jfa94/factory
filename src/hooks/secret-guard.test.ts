@@ -198,7 +198,7 @@ describe('secret-guard — redirection bypasses (Theme A root fix)', () => {
     }
 
     // Regression guard for the deny-all-GIT_* correction: this guard fires on EVERY
-    // Bash (not only autonomous), so a human's benign GIT_* must pass.
+    // Bash, so a human's benign GIT_* must pass.
     it('benign GIT_SSH_COMMAND= on push is ALLOWED (not a redirection bypass)', async () => {
         const d = await decideSecretGuard(bashInput('GIT_SSH_COMMAND=/usr/bin/ssh git push origin main'), {
             exec: fakeExec('+const x = 1'),
@@ -271,17 +271,6 @@ describe('secret-guard — clean & non-target pass', () => {
     it('a non-git command passes', async () => {
         const d = await decideSecretGuard(bashInput('ls -la'), {exec: fakeExec(''), cwd: '/repo'})
         expect(isDeny(d)).toBe(false)
-    })
-})
-
-describe('secret-guard — nested shell denied (autonomous)', () => {
-    it('denies a nested shell wrapping a commit', async () => {
-        const d = await decideSecretGuard(bashInput("bash -c 'git commit -m x'"), {
-            exec: fakeExec('+clean'),
-            cwd: '/repo',
-            autonomousMode: true,
-        })
-        expect(isDeny(d)).toBe(true)
     })
 })
 

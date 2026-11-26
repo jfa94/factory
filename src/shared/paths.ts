@@ -1,10 +1,8 @@
 /**
  * Path string helpers — pure, no IO.
  *
- * Extracted so BOTH settings emitters share one definition: E2 (`autonomy.ts`,
- * the `${CLAUDE_PLUGIN_DATA_TILDE}` substitution) and E1 (`target-settings.ts`,
- * the baked data-dir permission rules). The tilde form keeps a committed
- * `.claude/settings.json` git-safe (no `$HOME`/username leaked) and portable.
+ * The tilde form keeps the data-dir permission rules `target-settings.ts` writes
+ * free of `$HOME`/username and portable across machines.
  */
 
 /**

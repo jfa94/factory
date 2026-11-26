@@ -1,11 +1,10 @@
 /**
- * The stdin run wrappers of the three PreToolUse guards: malformed input fails
+ * The stdin run wrappers of the two PreToolUse guards: malformed input fails
  * closed with a deny on stdout, a benign input exits OK, a deny exits ERROR.
  */
 import {afterEach, beforeEach, describe, expect, it} from 'vitest'
 import {runBranchProtection} from './branch-protection.js'
 import {runSecretGuard} from './secret-guard.js'
-import {runWriteProtection} from './write-protection.js'
 import {captureStream, type CapturedStream} from '../cli/test-helpers.js'
 import {EXIT} from '../shared/exit-codes.js'
 
@@ -23,7 +22,6 @@ afterEach(() => {
 describe.each([
     ['branch-protection', runBranchProtection],
     ['secret-guard', runSecretGuard],
-    ['write-protection', runWriteProtection],
 ] as const)('%s run wrapper', (name, runGuard) => {
     it('fails closed on malformed stdin', async () => {
         await expect(runGuard([], {readRaw: malformed})).resolves.toBe(EXIT.ERROR)
@@ -42,7 +40,6 @@ describe('run wrapper deny path', () => {
         const code = await runBranchProtection([], {
             readRaw: raw({tool_name: 'Bash', tool_input: {command: 'git push origin main'}}),
             resolveCurrentBranch: () => Promise.resolve('feature'),
-            autonomousMode: false,
         })
         expect(code).toBe(EXIT.ERROR)
         expect(out.read()).toContain('"permissionDecision":"deny"')

@@ -350,7 +350,7 @@ mutation` to opt out; `--waive mutation` wins even when Stryker is installed.
   are listed; the remainder is summarised as
   `+N more (reports/mutation/mutation.json)`. Example:
   `score-below-target: 60 < 80; undetected mutants: src/a.ts:12 ConditionalExpression -> true`.
-- **The Stryker config is shadow-proof.** TCB write-protection covers **every**
+- **The Stryker config is shadow-proof.** TCB protection covers **every**
   basename Stryker's discovery can load (the full `{'',.'} × {.conf,.config} ×
 {json,js,mjs,cjs}` set), not just the scaffolded `.stryker.config.json`. An
   implementer therefore cannot create an unprotected sibling (e.g. `stryker.config.mjs`

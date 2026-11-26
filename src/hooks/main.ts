@@ -16,7 +16,6 @@ import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 import {nonNull} from '../shared/index.js'
 import type {Hook} from './registry-types.js'
 import {runBranchProtection} from './branch-protection.js'
-import {runWriteProtection} from './write-protection.js'
 import {runSecretGuard} from './secret-guard.js'
 import {runSessionStart} from './session-start.js'
 import {runFeatureGuard, runFeatureStop} from './feature-guards.js'
@@ -31,10 +30,6 @@ export const hookRegistry: Record<string, Hook> = {
     'branch-protection': {
         describe: 'PreToolUse Bash: block destructive git ops on protected branches',
         run: (argv) => runBranchProtection(argv),
-    },
-    'write-protection': {
-        describe: 'PreToolUse Edit|Write|MultiEdit: deny writes to hardcoded TCB paths (Δ W)',
-        run: (argv) => runWriteProtection(argv),
     },
     'secret-guard': {
         describe: 'PreToolUse Bash: block git commit/push staging a known secret shape (Δ B)',

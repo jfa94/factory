@@ -38,7 +38,7 @@ They are bundled to `dist/factory.js` and `dist/factory-hook.js`.
 (unknown flags are usage errors) and `io.ts` emits JSON. The feature commands
 (`run`, `resume`, `debug`, `next-action`, `next-task`, `state`) are built by
 `featureCommand` in `src/feature/cli.ts`. `subcommands/` holds `spec`, `scaffold`
-(with `scaffold-gates.ts` and `scaffold-lock.ts`), `configure`, `autonomy` and
+(with `scaffold-gates.ts` and `scaffold-lock.ts`), `configure` and
 `statusline`. See [reference/cli.md](../reference/cli.md).
 
 ## Feature engine (`src/feature`)
@@ -101,15 +101,10 @@ contract and base branch; `inject-gate-env.ts` writes `quality.gateEnv` into it;
 ## Hooks (`src/hooks`)
 
 The `factory-hook` dispatcher (`main.ts`) and its guards: `feature-guards`
-(producer scope and publication ownership, plus the Stop hook),
-`write-protection` (TCB paths, `tcb.ts`), `branch-protection`, `secret-guard`
-and `session-start` (the post-compaction run reminder). See
+(producer scope, TCB paths via `tcb.ts` and `bash-write-targets.ts`, publication
+ownership, plus the Stop hook), `branch-protection`, `secret-guard` and
+`session-start` (the post-compaction run reminder). See
 [reference/hooks.md](../reference/hooks.md).
-
-## Autonomy (`src/autonomy`)
-
-`mode.ts` reads `FACTORY_AUTONOMOUS_MODE`. The `factory autonomy` subcommand
-builds the autonomous relaunch command.
 
 ## Config and shared (`src/config`, `src/shared`, `src/types`)
 

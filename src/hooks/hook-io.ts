@@ -134,7 +134,7 @@ export function sessionIdOf(input: HookInput | null): string | undefined {
 /**
  * Collect every file-path target from a tool input (Edit/Write `.file_path` plus
  * MultiEdit `.edits[].file_path`). De-duplicated, empties dropped. Used by the
- * write-protection + path-scope guards so a MultiEdit touching N files is
+ * feature guards so a MultiEdit touching N files is
  * checked target-by-target.
  */
 export function filePathsOf(input: HookInput | null): string[] {

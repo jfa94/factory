@@ -77,7 +77,7 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
     })
 
     it('matches <pluginRoot>/hooks/** (the guard hooks)', () => {
-        const p = join(repoRoot, 'hooks', 'write-protection.sh')
+        const p = join(repoRoot, 'hooks', 'hooks.json')
         writeFileSync(p, 'x')
         expect(isTcbProtected(p, ctx())?.rule.category).toBe('hooks')
     })
