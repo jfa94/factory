@@ -16,7 +16,7 @@
 import type {Prd} from './gh.js'
 import type {SpecTask} from './schema.js'
 import {nonNull} from '../shared/index.js'
-import {executionOrder} from './execution.js'
+import {executionOrder, violationsOf} from './execution.js'
 
 /** Result of a single gate. */
 export interface GateResult {
@@ -216,15 +216,30 @@ const VAGUE_MARKERS = [
     'and so on',
 ]
 
-/** Significant words shared between a criterion and a test description. */
-function keywords(text: string): Set<string> {
-    return new Set(
-        text
-            .toLowerCase()
-            .replace(/[^a-z0-9\s]/g, ' ')
-            .split(/\s+/)
-            .filter((w) => w.length >= 4)
-    )
+// English function words of four letters or more, and requirement boilerplate.
+const STOP_WORDS = new Set(
+    (
+        'that this with from have will when then which should must shall into each than they them ' +
+        'their there these those what where while been being were also only other some such very ' +
+        'does done after before about over under upon your more most same both either neither ' +
+        'system user users able allow allows support supports ensure ensures provide provides given ' +
+        'feature application'
+    ).split(' ')
+)
+
+/**
+ * Significant words shared between a criterion and a test description: four letters or more,
+ * stop words dropped unless nothing else is left. These gates are a floor under the reviewer,
+ * not a judgement of coverage.
+ */
+export function keywords(text: string): Set<string> {
+    const words = text
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4)
+    const content = words.filter((w) => !STOP_WORDS.has(w))
+    return new Set(content.length > 0 ? content : words)
 }
 
 function isVague(criterion: string): boolean {
@@ -437,7 +452,7 @@ export function runSpecGates(prd: Prd, tasks: SpecTask[]): GateResult {
         executionOrder(tasks)
     } catch (error) {
         structural.passed = false
-        structural.blockers.push(error instanceof Error ? error.message : String(error))
+        structural.blockers.push(...violationsOf(error))
     }
     return combineGates(structural, verticalSliceGate(tasks), testabilityGate(tasks), traceabilityGate(prd, tasks))
 }

@@ -18,6 +18,7 @@ const fake = vi.hoisted(() => ({
     preflight: vi.fn(),
     clean: vi.fn(),
     diff: vi.fn<() => string>(),
+    ancestor: vi.fn<() => boolean>(),
 }))
 vi.mock('../git/index.js', () => ({DefaultGitClient: vi.fn(), resolveRepo: () => Promise.resolve('owner/repo')}))
 vi.mock('../spec/store.js', () => ({
@@ -40,7 +41,7 @@ vi.mock('./runtime.js', () => ({
             Promise.resolve(args.includes('--show-toplevel') ? fake.root : args[0] === 'diff' ? fake.diff() : fake.sha)
         head = () => Promise.resolve(fake.sha)
         clean = fake.clean
-        ancestor = () => Promise.resolve(true)
+        ancestor = () => Promise.resolve(fake.ancestor())
         prepare = () => Promise.resolve(undefined)
         exempt = () => Promise.resolve(true)
         quota = () => Promise.resolve(undefined)
@@ -75,6 +76,7 @@ beforeEach(async () => {
     errors = ''
     fake.clean.mockResolvedValue(true)
     fake.diff.mockReturnValue('value.ts')
+    fake.ancestor.mockReturnValue(true)
     fake.preflight.mockResolvedValue(undefined)
     const spec = validateFeatureSpec({
         version: 2,
@@ -317,6 +319,43 @@ describe('v2 CLI contract', () => {
             expect(await new FeatureStore(dataDir).list()).toEqual([])
         }
     )
+    describe('when the base moved after spec review', () => {
+        const NEW_BASE = 'b'.repeat(40)
+        const stored = () =>
+            readFileSync(join(specDir(join(dataDir, 'v2'), 'owner/repo', '1-value'), 'feature.json'), 'utf8')
+        beforeEach(() => {
+            fake.snapshot.mockResolvedValue({base_sha: NEW_BASE, contracts: {}})
+        })
+
+        it.each([
+            ['a task file', 'value.ts', 'changed value.ts'],
+            ['a file under a task entry', 'value.ts/inner.ts', 'changed value.ts/inner.ts'],
+            ['the gate contract', '.factory/gates.json', 'changed .factory/gates.json'],
+        ])('refuses when the change touches %s', async (_label, changed, message) => {
+            fake.diff.mockReturnValue(`other.ts\n${changed}`)
+            await expect(call('run', 'create', '--issue', '1')).rejects.toThrow(message)
+            expect(await new FeatureStore(dataDir).list()).toEqual([])
+        })
+
+        it('refuses when the reviewed base is not an ancestor of the current one', async () => {
+            fake.ancestor.mockReturnValue(false)
+            fake.diff.mockReturnValue('other.ts')
+            await expect(call('run', 'create', '--issue', '1')).rejects.toThrow('base changed after spec review')
+            expect(await new FeatureStore(dataDir).list()).toEqual([])
+        })
+
+        it('creates the run at the current base when the change is unrelated', async () => {
+            fake.diff.mockReturnValue('other.ts\nCLAUDE.md')
+            fake.snapshot.mockResolvedValue({base_sha: NEW_BASE, contracts: {'CLAUDE.md': 'current rules'}})
+            const before = stored()
+            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            const run = await new FeatureStore(dataDir).read('run')
+            expect(run.spec.base_sha).toBe(NEW_BASE)
+            expect(run.spec.contracts).toEqual({'CLAUDE.md': 'current rules'})
+            expect([run.accepted_sha, run.task_base_sha, run.slice_base_sha]).toEqual([NEW_BASE, NEW_BASE, NEW_BASE])
+            expect(stored()).toBe(before)
+        })
+    })
     it('rejects malformed flags and unsupported operations while retaining help', async () => {
         expect(await call('run', '--help')).toBe(0)
         expect(output).toContain('Factory v2')

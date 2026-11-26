@@ -7683,23 +7683,68 @@ var PrdSchema = external_exports.object({
   title: external_exports.string(),
   body: external_exports.string(),
   labels: external_exports.array(external_exports.string()),
-  body_truncated: external_exports.boolean()
+  body_truncated: external_exports.boolean(),
+  body_bytes: external_exports.number().int().optional()
 }).strict();
 
 // src/spec/execution.ts
 function safeRepoPath(path3) {
-  return !path3.includes(String.fromCharCode(0)) && !/[\\*?[\]{}:]/.test(path3) && path3.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  return !path3.includes(String.fromCharCode(0)) && !/[\\*?[\]{}:]/.test(path3) && path3.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+}
+var SpecViolations = class extends Error {
+  constructor(violations) {
+    super(violations.join("; "));
+    this.violations = violations;
+    this.name = "SpecViolations";
+  }
+};
+function violationsOf(error) {
+  if (error instanceof SpecViolations) {
+    return [...error.violations];
+  }
+  return [error instanceof Error ? error.message : String(error)];
+}
+function taskViolations(tasks, ids) {
+  const violations = [];
+  const spellings = /* @__PURE__ */ new Map();
+  for (const task of tasks) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(task.task_id) || ids.has(task.task_id)) {
+      violations.push(`invalid or duplicate task id: ${task.task_id}`);
+    } else {
+      ids.set(task.task_id, task);
+    }
+    if (task.files.some((file) => !safeRepoPath(file))) {
+      violations.push(`${task.task_id}: files must be exact, safe repository-relative paths`);
+    }
+    if (new Set(task.files).size !== task.files.length) {
+      violations.push(`${task.task_id}: lists the same file more than once`);
+    }
+    for (const file of task.files) {
+      const seen = spellings.get(file.toLowerCase());
+      if (seen === void 0) {
+        spellings.set(file.toLowerCase(), file);
+      } else if (seen !== file) {
+        violations.push(`${task.task_id}: ${file} differs only by case from ${seen}`);
+      }
+    }
+  }
+  for (const task of tasks) {
+    for (const dependency of new Set(task.depends_on)) {
+      if (!ids.has(dependency)) {
+        violations.push(`${task.task_id}: unknown dependency: ${dependency}`);
+      }
+    }
+    if (new Set(task.depends_on).size !== task.depends_on.length) {
+      violations.push(`${task.task_id}: duplicate dependencies`);
+    }
+  }
+  return violations;
 }
 function executionOrder(tasks) {
   const ids = /* @__PURE__ */ new Map();
-  for (const task of tasks) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(task.task_id) || ids.has(task.task_id)) {
-      throw new Error(`invalid or duplicate task id: ${task.task_id}`);
-    }
-    if (task.files.some((file) => !safeRepoPath(file))) {
-      throw new Error(`${task.task_id}: files must be exact, safe repository-relative paths`);
-    }
-    ids.set(task.task_id, task);
+  const broken = taskViolations(tasks, ids);
+  if (broken.length > 0) {
+    throw new SpecViolations(broken);
   }
   const ordered = [];
   const visiting = /* @__PURE__ */ new Set();
@@ -7709,14 +7754,11 @@ function executionOrder(tasks) {
       return;
     }
     if (visiting.has(id)) {
-      throw new Error(`dependency cycle at ${id}`);
+      throw new SpecViolations([`dependency cycle at ${id}`]);
     }
     const task = ids.get(id);
-    if (!task) {
-      throw new Error(`unknown dependency: ${id}`);
-    }
-    if (new Set(task.depends_on).size !== task.depends_on.length) {
-      throw new Error(`${id}: duplicate dependencies`);
+    if (task === void 0) {
+      throw new SpecViolations([`unknown dependency: ${id}`]);
     }
     visiting.add(id);
     for (const dependency of task.depends_on) {
@@ -7729,6 +7771,7 @@ function executionOrder(tasks) {
   for (const task of tasks) {
     visit(task.task_id);
   }
+  const violations = [];
   const ancestors = /* @__PURE__ */ new Map();
   const owners = /* @__PURE__ */ new Map();
   for (const task of ordered) {
@@ -7741,7 +7784,7 @@ function executionOrder(tasks) {
     for (const file of task.files) {
       const prior = owners.get(file);
       if (prior !== void 0 && !before.has(prior)) {
-        throw new Error(`${task.task_id}: shared file ${file} requires a dependency on ${prior}`);
+        violations.push(`${task.task_id}: shared file ${file} requires a dependency on ${prior}`);
       }
       owners.set(file, task.task_id);
     }
@@ -7756,11 +7799,19 @@ function executionOrder(tasks) {
       }
       current = task.slice_id;
       if (current !== void 0 && closedSlices.has(current)) {
-        throw new Error(`slice ${current} is interleaved; order dependencies within complete slices`);
+        violations.push(`slice ${current} is interleaved; order dependencies within complete slices`);
       }
     }
   }
+  if (violations.length > 0) {
+    throw new SpecViolations(violations);
+  }
   return ordered;
+}
+function driftConflicts(taskFiles, changed) {
+  return changed.filter(
+    (path3) => path3 === ".factory/gates.json" || taskFiles.some((file) => path3 === file || path3.startsWith(`${file}/`))
+  );
 }
 
 // src/spec/gates.ts
@@ -7891,10 +7942,13 @@ var VAGUE_MARKERS = [
   "etc.",
   "and so on"
 ];
+var STOP_WORDS = new Set(
+  "that this with from have will when then which should must shall into each than they them their there these those what where while been being were also only other some such very does done after before about over under upon your more most same both either neither system user users able allow allows support supports ensure ensures provide provides given feature application".split(" ")
+);
 function keywords(text) {
-  return new Set(
-    text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4)
-  );
+  const words = text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4);
+  const content = words.filter((w) => !STOP_WORDS.has(w));
+  return new Set(content.length > 0 ? content : words);
 }
 function isVague(criterion) {
   const c = criterion.trim().toLowerCase();
@@ -8053,7 +8107,7 @@ function runSpecGates(prd2, tasks) {
     executionOrder(tasks);
   } catch (error) {
     structural.passed = false;
-    structural.blockers.push(error instanceof Error ? error.message : String(error));
+    structural.blockers.push(...violationsOf(error));
   }
   return combineGates(structural, verticalSliceGate(tasks), testabilityGate(tasks), traceabilityGate(prd2, tasks));
 }
@@ -8136,25 +8190,34 @@ function digest(value) {
 }
 function validateFeatureSpec(raw) {
   const spec = FeatureSpecSchema.parse(raw);
-  spec.tasks = executionOrder(spec.tasks);
+  const violations = [];
+  try {
+    spec.tasks = executionOrder(spec.tasks);
+  } catch (error) {
+    violations.push(...violationsOf(error));
+  }
   const requirements2 = extractPrdRequirements(spec.prd.body).map((text, index) => ({ id: `R${index + 1}`, text }));
   if (requirements2.length === 0) {
-    throw new Error("PRD has no requirements");
+    violations.push("PRD has no requirements");
   }
   const ids = new Set(requirements2.map((row) => row.id));
   const covered = /* @__PURE__ */ new Set();
   for (const task of spec.tasks) {
     for (const id of task.requirement_ids) {
-      if (!ids.has(id)) {
-        throw new Error(`${task.task_id}: unknown requirement ${id}`);
+      if (ids.has(id)) {
+        covered.add(id);
+      } else {
+        violations.push(`${task.task_id}: unknown requirement ${id}`);
       }
-      covered.add(id);
     }
   }
   for (const id of ids) {
     if (!covered.has(id)) {
-      throw new Error(`uncovered requirement ${id}`);
+      violations.push(`uncovered requirement ${id}`);
     }
+  }
+  if (violations.length > 0) {
+    throw new SpecViolations(violations);
   }
   return spec;
 }
@@ -10869,6 +10932,7 @@ var RealGhClient = class {
     }
     const rawBody = typeof parsed.body === "string" ? parsed.body : "";
     const { body: body2, body_truncated } = this.capBody(rawBody);
+    const bodyBytes = Buffer.byteLength(rawBody, "utf8");
     if (body_truncated) {
       log11.warn(`PRD body for issue #${issueNumber} exceeded ${this.bodyMaxBytes} bytes; truncated`);
     }
@@ -10880,7 +10944,8 @@ var RealGhClient = class {
       title,
       body: body2,
       labels,
-      body_truncated
+      body_truncated,
+      ...body_truncated ? { body_bytes: bodyBytes } : {}
     };
   }
   /** Cap the body to `bodyMaxBytes` on a UTF-8 byte boundary. */
@@ -10932,6 +10997,15 @@ function decideSpecReview(verdict, opts = {}) {
       total,
       floorFailures,
       reason: `auto-fail floor tripped: dimension(s) ${floorFailures.join(", ")} scored <= ${floor} (total ${total}/${REVIEW_MAX_TOTAL})`
+    };
+  }
+  const blockers = verdict.blockers.filter((blocker) => blocker.trim() !== "");
+  if (blockers.length > 0) {
+    return {
+      decision: "NEEDS_REVISION",
+      total,
+      floorFailures: [],
+      reason: `reviewer blockers: ${blockers.join("; ")} (total ${total}/${REVIEW_MAX_TOTAL})`
     };
   }
   if (total >= threshold) {
@@ -11075,6 +11149,17 @@ async function resolveSpec(deps, repo, issue, { ignoreQuota = false } = {}) {
       stringifyJson(await deps.snapshot())
     );
   }
+  if (prd2.body_truncated) {
+    return {
+      kind: "unspecifiable",
+      repo,
+      issue,
+      prd_path: prdPath,
+      blockers: [
+        `PRD body is ${String(prd2.body_bytes ?? "more than")} bytes, over spec.prdBodyMaxBytes (${String(deps.config.spec.prdBodyMaxBytes)}); shorten the PRD or raise the setting`
+      ]
+    };
+  }
   const specifiability = specifiabilityGate(prd2.body);
   if (!specifiability.passed) {
     return {
@@ -11184,9 +11269,10 @@ ${raw}`,
       });
     } catch (error) {
       gates.passed = false;
-      gates.blockers.push(error instanceof Error ? error.message : String(error));
+      gates.blockers.push(...violationsOf(error));
     }
   }
+  gates.blockers = [...new Set(gates.blockers)];
   if (!gates.passed) {
     const defect = await consumeRegenOrDefect(deps, repo, issue, { source: "gate", blockers: gates.blockers });
     if (defect) {
@@ -11230,8 +11316,21 @@ ${raw}`,
 async function storeSpec(deps, repo, issue) {
   const { prdPath, generatedPath, verdictPath } = scratchPaths(deps.scratchRoot, repo, issue);
   const generated = parseGenerateResult(await readAgentJsonFile(generatedPath));
-  if (await readResult(verdictPath) === void 0) {
-    const blockers = [`No review verdict was written to ${verdictPath}`];
+  const raw = await readResult(verdictPath);
+  let verdict;
+  let problem = `No review verdict was written to ${verdictPath}`;
+  if (raw !== void 0) {
+    try {
+      verdict = parseReviewVerdict(parseJson(unwrapJson(raw), verdictPath));
+    } catch (error) {
+      if (!(error instanceof JsonParseError || error instanceof external_exports.ZodError)) {
+        throw error;
+      }
+      problem = `The review verdict at ${verdictPath} is invalid: ${error.message}`;
+    }
+  }
+  if (verdict === void 0) {
+    const blockers = [problem];
     const defect = await consumeRegenOrDefect(deps, repo, issue, { source: "review", blockers });
     if (defect) {
       return defect;
@@ -11251,7 +11350,6 @@ async function storeSpec(deps, repo, issue) {
       verdict_path: verdictPath
     };
   }
-  const verdict = parseReviewVerdict(await readAgentJsonFile(verdictPath));
   if (deps.snapshot) {
     const expected = await readJsonFile(
       join13(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json")
@@ -11265,7 +11363,8 @@ async function storeSpec(deps, repo, issue) {
     dimensionFloor: deps.config.spec.dimensionFloor
   });
   if (decision.decision === "NEEDS_REVISION") {
-    const blockers = verdict.blockers.length > 0 ? verdict.blockers : [decision.reason];
+    const stated = verdict.blockers.filter((blocker) => blocker.trim() !== "");
+    const blockers = stated.length > 0 ? stated : [decision.reason];
     const defect = await consumeRegenOrDefect(deps, repo, issue, { source: "review", blockers });
     if (defect) {
       return defect;
@@ -11290,7 +11389,6 @@ async function storeSpec(deps, repo, issue) {
   const request = buildManifest(repo, issue, generated);
   const prd2 = await readJsonFile(prdPath);
   await deps.store.deleteByIssue(repo, issue);
-  const pointer = await deps.store.write(request, generated.specMd, prd2);
   if (deps.snapshot && deps.featureDataDir !== void 0) {
     const snapshot = await readJsonFile(
       join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
@@ -11308,6 +11406,7 @@ async function storeSpec(deps, repo, issue) {
       stringifyJson(feature)
     );
   }
+  const pointer = await deps.store.write(request, generated.specMd, prd2);
   return { kind: "stored", repo, issue, pointer };
 }
 function buildManifest(repo, issueNumber, generated) {
@@ -14226,13 +14325,35 @@ function featureCommand(name) {
         if (!manifest) {
           throw new Error("generate and review a fresh v2 spec first");
         }
-        const spec = validateFeatureSpec(
+        let spec = validateFeatureSpec(
           JSON.parse(await readFile11(join17(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
         );
-        const currentPrd = await new RealGhClient().fetchPrd(issue, { repo });
+        const currentPrd = await new RealGhClient({ bodyMaxBytes: config.spec.prdBodyMaxBytes }).fetchPrd(issue, {
+          repo
+        });
         const snapshot = await repositorySnapshot(root, baseBranch);
-        if (digest(currentPrd) !== digest(spec.prd) || snapshot.base_sha !== spec.base_sha || digest(snapshot.contracts) !== digest(spec.contracts)) {
-          throw new Error("PRD or base changed after spec review; regenerate against the current repository");
+        if (digest(currentPrd) !== digest(spec.prd)) {
+          throw new Error("PRD changed after spec review; regenerate against the current repository");
+        }
+        if (snapshot.base_sha !== spec.base_sha) {
+          if (!await runtime.ancestor(root, spec.base_sha, snapshot.base_sha)) {
+            throw new Error("base changed after spec review; regenerate against the current repository");
+          }
+          const changed = await runtime.checked(
+            "git",
+            ["diff", "--name-only", "--no-renames", spec.base_sha, snapshot.base_sha],
+            root
+          );
+          const conflicts = driftConflicts(
+            spec.tasks.flatMap((task) => task.files),
+            changed.split("\n").filter((path3) => path3 !== "")
+          );
+          if (conflicts.length > 0) {
+            throw new Error(
+              `base moved after spec review and changed ${conflicts.join(", ")}; regenerate against the current repository`
+            );
+          }
+          spec = validateFeatureSpec({ ...spec, base_sha: snapshot.base_sha, contracts: snapshot.contracts });
         }
         await assertFeatureEnvironment(spec, repo, config, baseBranch);
         emitJson(

@@ -76,8 +76,11 @@ its own JSON result: `generated_path` (`generated.json`) for generate and revise
 `verdict_path` (`verdict.json`) for review. The runner never copies results.
 
 A missing `generated.json` at `gate` yields a `revise` envelope; a missing
-`verdict.json` at `store` re-emits `review`. Each consumes one iteration of
-`spec.maxRegenIterations`, the same counter invalid output and blocked reviews use.
+`verdict.json` at `store` re-emits `review`; so does one that is not JSON or fails
+the verdict schema. Each consumes one iteration of `spec.maxRegenIterations`, the
+same counter invalid output and blocked reviews use. A verdict with any non-blank
+blocker is a revision, whatever its scores. `resolve` refuses a PRD body over
+`spec.prdBodyMaxBytes` with an `unspecifiable` envelope.
 
 PRD extraction preserves wrapped list items and `R1.`-style requirements through
 the next item, paragraph or heading. Fenced examples are excluded from extraction.
@@ -85,10 +88,14 @@ The complete PRD remains visible to generation, review and acceptance.
 
 ## `run create`
 
-Requires a stored spec for the issue. Creation fails when the live PRD, the base
-commit or the repository contracts differ from the spec snapshot, and when
-preflight fails (missing gate contract, or base-branch protection that does not
-satisfy the required checks). It prints the created run, including `run_id`.
+Requires a stored spec for the issue. Creation fails when the live PRD differs
+from the spec snapshot, and when preflight fails (missing gate contract, or
+base-branch protection that does not satisfy the required checks). When the base
+has moved since review, creation fails if the reviewed base is not an ancestor of
+the current one, or if the change touched a task file, a path under a task entry,
+or `.factory/gates.json` (the error names them). Otherwise the run starts from a
+copy of the spec with the current base commit and repository contracts; the stored
+spec is not rewritten. It prints the created run, including `run_id`.
 
 | Flag             | Effect                                                                                                                       |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |

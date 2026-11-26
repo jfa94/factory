@@ -6953,8 +6953,14 @@ var PrdSchema = external_exports.object({
   title: external_exports.string(),
   body: external_exports.string(),
   labels: external_exports.array(external_exports.string()),
-  body_truncated: external_exports.boolean()
+  body_truncated: external_exports.boolean(),
+  body_bytes: external_exports.number().int().optional()
 }).strict();
+
+// src/spec/gates.ts
+var STOP_WORDS = new Set(
+  "that this with from have will when then which should must shall into each than they them their there these those what where while been being were also only other some such very does done after before about over under upon your more most same both either neither system user users able allow allows support supports ensure ensures provide provides given feature application".split(" ")
+);
 
 // src/spec/agents.ts
 var GenerateResultSchema = external_exports.object({

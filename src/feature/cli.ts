@@ -15,6 +15,7 @@ import {SpecStore} from '../spec/store.js'
 import {RealGhClient} from '../spec/gh.js'
 import {specDir} from '../spec/paths.js'
 import {repositorySnapshot} from '../spec/snapshot.js'
+import {driftConflicts} from '../spec/execution.js'
 import {FeatureEngine} from './engine.js'
 import {FeatureStore, renderLedger} from './store.js'
 import {LocalFeatureRuntime} from './runtime.js'
@@ -175,17 +176,36 @@ export function featureCommand(name: string): Subcommand {
                 if (!manifest) {
                     throw new Error('generate and review a fresh v2 spec first')
                 }
-                const spec = validateFeatureSpec(
+                let spec = validateFeatureSpec(
                     JSON.parse(await readFile(join(specDir(specData, repo, manifest.spec_id), 'feature.json'), 'utf8'))
                 )
-                const currentPrd = await new RealGhClient().fetchPrd(issue, {repo})
+                const currentPrd = await new RealGhClient({bodyMaxBytes: config.spec.prdBodyMaxBytes}).fetchPrd(issue, {
+                    repo,
+                })
                 const snapshot = await repositorySnapshot(root, baseBranch)
-                if (
-                    digest(currentPrd) !== digest(spec.prd) ||
-                    snapshot.base_sha !== spec.base_sha ||
-                    digest(snapshot.contracts) !== digest(spec.contracts)
-                ) {
-                    throw new Error('PRD or base changed after spec review; regenerate against the current repository')
+                if (digest(currentPrd) !== digest(spec.prd)) {
+                    throw new Error('PRD changed after spec review; regenerate against the current repository')
+                }
+                if (snapshot.base_sha !== spec.base_sha) {
+                    // The stored spec stays the reviewed artifact; the run gets a copy at the current base.
+                    if (!(await runtime.ancestor(root, spec.base_sha, snapshot.base_sha))) {
+                        throw new Error('base changed after spec review; regenerate against the current repository')
+                    }
+                    const changed = await runtime.checked(
+                        'git',
+                        ['diff', '--name-only', '--no-renames', spec.base_sha, snapshot.base_sha],
+                        root
+                    )
+                    const conflicts = driftConflicts(
+                        spec.tasks.flatMap((task) => task.files),
+                        changed.split('\n').filter((path) => path !== '')
+                    )
+                    if (conflicts.length > 0) {
+                        throw new Error(
+                            `base moved after spec review and changed ${conflicts.join(', ')}; regenerate against the current repository`
+                        )
+                    }
+                    spec = validateFeatureSpec({...spec, base_sha: snapshot.base_sha, contracts: snapshot.contracts})
                 }
                 await assertFeatureEnvironment(spec, repo, config, baseBranch)
                 emitJson(

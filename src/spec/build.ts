@@ -40,12 +40,12 @@ import {dirname, join} from 'node:path'
 import {readFile, rm} from 'node:fs/promises'
 import {z} from 'zod'
 import {atomicWriteFile} from '../shared/atomic-write.js'
-import {stringifyJson, readJsonFile, readAgentJsonFile, unwrapJson} from '../shared/json.js'
+import {stringifyJson, readJsonFile, readAgentJsonFile, unwrapJson, parseJson, JsonParseError} from '../shared/json.js'
 import {specBuildDir, specDir} from './paths.js'
 import {makeSpecId, type SpecStore} from './store.js'
 import type {GhClient, Prd} from './gh.js'
 import {runSpecGates, specifiabilityGate, extractPrdRequirements} from './gates.js'
-import {decideSpecReview, parseReviewVerdict} from './review.js'
+import {decideSpecReview, parseReviewVerdict, type ReviewVerdict} from './review.js'
 import {
     parseGenerateResult,
     buildGenerateSpawn,
@@ -57,6 +57,7 @@ import {
 import type {Config} from '../config/schema.js'
 import {evaluate as evaluateQuota, type UsageSignal} from '../quota/index.js'
 import {parseSpecManifest, type SpecManifest, type SpecPointer} from './schema.js'
+import {violationsOf} from './execution.js'
 import {nowIso} from '../shared/time.js'
 import {digest, validateFeatureSpec} from '../feature/schema.js'
 import type {RepositorySnapshot} from './snapshot.js'
@@ -380,6 +381,19 @@ export async function resolveSpec(
         )
     }
 
+    if (prd.body_truncated) {
+        return {
+            kind: 'unspecifiable',
+            repo,
+            issue,
+            prd_path: prdPath,
+            blockers: [
+                `PRD body is ${String(prd.body_bytes ?? 'more than')} bytes, over spec.prdBodyMaxBytes ` +
+                    `(${String(deps.config.spec.prdBodyMaxBytes)}); shorten the PRD or raise the setting`,
+            ],
+        }
+    }
+
     // S9 (Decision 47): deterministic specifiability refusal BEFORE any agent
     // spawn — an unspecifiable PRD never costs an apex generator turn.
     const specifiability = specifiabilityGate(prd.body)
@@ -519,9 +533,10 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
             })
         } catch (error) {
             gates.passed = false
-            gates.blockers.push(error instanceof Error ? error.message : String(error))
+            gates.blockers.push(...violationsOf(error))
         }
     }
+    gates.blockers = [...new Set(gates.blockers)]
     if (!gates.passed) {
         const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'gate', blockers: gates.blockers})
         if (defect) {
@@ -577,8 +592,21 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
 export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number): Promise<SpecBuildEnvelope> {
     const {prdPath, generatedPath, verdictPath} = scratchPaths(deps.scratchRoot, repo, issue)
     const generated = parseGenerateResult(await readAgentJsonFile(generatedPath))
-    if ((await readResult(verdictPath)) === undefined) {
-        const blockers = [`No review verdict was written to ${verdictPath}`]
+    const raw = await readResult(verdictPath)
+    let verdict: ReviewVerdict | undefined
+    let problem = `No review verdict was written to ${verdictPath}`
+    if (raw !== undefined) {
+        try {
+            verdict = parseReviewVerdict(parseJson(unwrapJson(raw), verdictPath))
+        } catch (error) {
+            if (!(error instanceof JsonParseError || error instanceof z.ZodError)) {
+                throw error
+            }
+            problem = `The review verdict at ${verdictPath} is invalid: ${error.message}`
+        }
+    }
+    if (verdict === undefined) {
+        const blockers = [problem]
         const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'review', blockers})
         if (defect) {
             return defect
@@ -598,7 +626,6 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
             verdict_path: verdictPath,
         }
     }
-    const verdict = parseReviewVerdict(await readAgentJsonFile(verdictPath))
     if (deps.snapshot) {
         const expected = await readJsonFile<string>(
             join(specBuildDir(deps.scratchRoot, repo, issue), 'review-input-digest.json')
@@ -613,7 +640,8 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
         dimensionFloor: deps.config.spec.dimensionFloor,
     })
     if (decision.decision === 'NEEDS_REVISION') {
-        const blockers = verdict.blockers.length > 0 ? verdict.blockers : [decision.reason]
+        const stated = verdict.blockers.filter((blocker) => blocker.trim() !== '')
+        const blockers = stated.length > 0 ? stated : [decision.reason]
         const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'review', blockers})
         if (defect) {
             return defect
@@ -650,7 +678,7 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
     // to two dirs, which resolveByIssue treats as a store-integrity error.
     // Idempotent no-op on the fresh path (nothing matches).
     await deps.store.deleteByIssue(repo, issue)
-    const pointer = await deps.store.write(request, generated.specMd, prd)
+    // feature.json first: the store's own files, written last, are what makes the spec resolvable.
     if (deps.snapshot && deps.featureDataDir !== undefined) {
         const snapshot = await readJsonFile<RepositorySnapshot>(
             join(specBuildDir(deps.scratchRoot, repo, issue), 'context.json')
@@ -668,6 +696,7 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
             stringifyJson(feature)
         )
     }
+    const pointer = await deps.store.write(request, generated.specMd, prd)
     return {kind: 'stored', repo, issue, pointer}
 }
 

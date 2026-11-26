@@ -1,5 +1,8 @@
+import {readFileSync} from 'node:fs'
+import fc from 'fast-check'
 import {describe, it, expect} from 'vitest'
 import {
+    keywords,
     verticalSliceGate,
     testabilityGate,
     traceabilityGate,
@@ -8,6 +11,7 @@ import {
     specifiabilityGate,
 } from './gates.js'
 import type {SpecTask} from './schema.js'
+import {parseGenerateResult} from './agents.js'
 import type {Prd} from './gh.js'
 
 function task(overrides: Partial<SpecTask> = {}): SpecTask {
@@ -52,6 +56,35 @@ describe('testability gate — per-criterion (Δ vague criterion blocks)', () =>
         const r = testabilityGate([t])
         expect(r.passed).toBe(false)
         expect(r.blockers.some((b) => b.includes('vague'))).toBe(true)
+    })
+
+    it('requirement boilerplate alone does not cover a criterion', () => {
+        const t = task({
+            acceptance_criteria: ['The system must let users export invoices as PDF'],
+            tests_to_write: ['The system must let users show a login form'],
+        })
+        expect(testabilityGate([t]).passed).toBe(false)
+    })
+
+    it('a criterion made only of stop words keeps them as keywords', () => {
+        expect(keywords('The system should allow users')).toEqual(new Set(['system', 'should', 'allow', 'users']))
+    })
+
+    it('adding stop words never changes a non-empty keyword set', () => {
+        const stop = fc.constantFrom('that', 'with', 'should', 'system', 'users', 'ensure', 'feature')
+        // The trailing digit keeps every generated word out of the stop list.
+        const word = fc.stringMatching(/^[a-z]{3,8}[0-9]$/)
+        fc.assert(
+            fc.property(
+                fc.array(word, {minLength: 1, maxLength: 6}),
+                fc.array(stop, {maxLength: 6}),
+                (words, extra) => {
+                    const base = keywords(words.join(' '))
+                    expect(base.size).toBeGreaterThan(0)
+                    expect(keywords([...words, ...extra].join(' '))).toEqual(base)
+                }
+            )
+        )
     })
 
     it('Δ testability: a concrete criterion with a matching test PASSES', () => {
@@ -380,5 +413,15 @@ describe('specifiability gate — deterministic pre-generation refusal (S9)', ()
         expect(r.passed).toBe(false)
         expect(r.blockers.some((b) => b.includes('acceptance-criteria'))).toBe(true)
         expect(r.blockers).toHaveLength(1)
+    })
+})
+
+describe('the spec-generator example', () => {
+    it('passes the spec gates it is an example for', () => {
+        const md = readFileSync(new URL('../../agents/spec-generator.md', import.meta.url), 'utf8')
+        const block = /## Output contract[\s\S]*?```json\n([\s\S]*?)\n```/.exec(md)?.[1]
+        const example = parseGenerateResult(JSON.parse(block ?? ''))
+        const body = example.tasks.map((t) => `- ${t.title}: ${t.description}`).join('\n')
+        expect(runSpecGates(prd(body), [...example.tasks]).blockers).toEqual([])
     })
 })

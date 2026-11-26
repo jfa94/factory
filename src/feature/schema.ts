@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import {z} from 'zod'
 import {PrdSchema, SpecTaskSchema} from '../spec/schema.js'
-import {executionOrder} from '../spec/execution.js'
+import {executionOrder, SpecViolations, violationsOf} from '../spec/execution.js'
 import {extractPrdRequirements} from '../spec/gates.js'
 import {GenerateResultSchema} from '../spec/agents.js'
 
@@ -35,25 +35,34 @@ export function digest(value: unknown): string {
 
 export function validateFeatureSpec(raw: unknown): FeatureSpec {
     const spec = FeatureSpecSchema.parse(raw)
-    spec.tasks = executionOrder(spec.tasks) as FeatureTask[]
+    const violations: string[] = []
+    try {
+        spec.tasks = executionOrder(spec.tasks) as FeatureTask[]
+    } catch (error) {
+        violations.push(...violationsOf(error))
+    }
     const requirements = extractPrdRequirements(spec.prd.body).map((text, index) => ({id: `R${index + 1}`, text}))
     if (requirements.length === 0) {
-        throw new Error('PRD has no requirements')
+        violations.push('PRD has no requirements')
     }
     const ids = new Set(requirements.map((row) => row.id))
     const covered = new Set<string>()
     for (const task of spec.tasks) {
         for (const id of task.requirement_ids) {
-            if (!ids.has(id)) {
-                throw new Error(`${task.task_id}: unknown requirement ${id}`)
+            if (ids.has(id)) {
+                covered.add(id)
+            } else {
+                violations.push(`${task.task_id}: unknown requirement ${id}`)
             }
-            covered.add(id)
         }
     }
     for (const id of ids) {
         if (!covered.has(id)) {
-            throw new Error(`uncovered requirement ${id}`)
+            violations.push(`uncovered requirement ${id}`)
         }
+    }
+    if (violations.length > 0) {
+        throw new SpecViolations(violations)
     }
     return spec
 }

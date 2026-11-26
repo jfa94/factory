@@ -41,10 +41,17 @@ the run and never written back to config. The spec generator and reviewer read a
 engine-written brief and write their own JSON result file; the runner never copies
 it, and a missing result spends one bounded regeneration. A result may arrive
 wrapped in a fence or prose; the parser reads the JSON object inside and the file
-stays verbatim. Run creation
-revalidates live PRD/base inputs. Every requirement has an ID and coverage mapping.
-Tasks have exact safe paths, explicit shared-file dependencies and contiguous
-slice membership. There is no file-count ceiling.
+stays verbatim. A review verdict that lists any blocker fails, whatever its
+scores. A PRD body over `spec.prdBodyMaxBytes` is refused rather than specified
+from a truncated copy. Run creation revalidates the live PRD; when the base has
+moved since review, the run starts from a copy of the spec at the current base
+unless the change touched a task file (or a path under a task entry) or
+`.factory/gates.json`, or the reviewed base is not an ancestor of the current one.
+Every requirement has an ID and coverage mapping.
+Tasks have exact safe paths (no `.git` component, no repeats, no case-only
+variants), explicit shared-file dependencies and contiguous slice membership.
+Every structural violation is reported in the same revision. There is no
+file-count ceiling.
 
 One worktree at `.claude/worktrees/feature-<id>` accumulates accepted work.
 Review attempts receive detached snapshots of exact commits. A snapshot is removed

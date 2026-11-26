@@ -192,3 +192,14 @@ describe('parseReviewVerdict — loud on malformed input', () => {
         expect(v.concerns).toEqual([])
     })
 })
+
+describe('reviewer blockers (decision 14)', () => {
+    it('a stated blocker cannot pass, whatever the scores', () => {
+        const r = decideSpecReview(verdict({...dims(10), alignment: 8}, {blockers: ['task t2 has no test']}))
+        expect(r.decision).toBe('NEEDS_REVISION')
+        expect(r.reason).toContain('task t2 has no test')
+    })
+    it('blank blockers are ignored', () => {
+        expect(decideSpecReview(verdict(dims(10), {blockers: ['', '   ']})).decision).toBe('PASS')
+    })
+})

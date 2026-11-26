@@ -85,7 +85,8 @@ export interface DecideOptions {
  * Order of operations (the floor is dominant):
  *   1. Re-derive the total from per_dimension (never trust the claimed `score`).
  *   2. Any dimension `<= dimensionFloor` → NEEDS_REVISION (floor overrides total).
- *   3. Total `>= passReviewThreshold` → PASS, else NEEDS_REVISION.
+ *   3. Any non-blank blocker → NEEDS_REVISION, whatever the scores.
+ *   4. Total `>= passReviewThreshold` → PASS, else NEEDS_REVISION.
  */
 export function decideSpecReview(verdict: ReviewVerdict, opts: DecideOptions = {}): SpecReviewResult {
     const threshold = opts.passReviewThreshold ?? SPEC_DEFAULTS.passReviewThreshold
@@ -112,6 +113,16 @@ export function decideSpecReview(verdict: ReviewVerdict, opts: DecideOptions = {
             reason:
                 `auto-fail floor tripped: dimension(s) ${floorFailures.join(', ')} ` +
                 `scored <= ${floor} (total ${total}/${REVIEW_MAX_TOTAL})`,
+        }
+    }
+
+    const blockers = verdict.blockers.filter((blocker) => blocker.trim() !== '')
+    if (blockers.length > 0) {
+        return {
+            decision: 'NEEDS_REVISION',
+            total,
+            floorFailures: [],
+            reason: `reviewer blockers: ${blockers.join('; ')} (total ${total}/${REVIEW_MAX_TOTAL})`,
         }
     }
 

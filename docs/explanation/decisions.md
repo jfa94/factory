@@ -1807,6 +1807,23 @@ removed. `storeSpec` still replaces the old spec only after the new one passes g
 The `prd.json` snapshot is still written beside the spec; its unused readers (`hasPrd`,
 `readPrd`, `parsePrd`) are deleted. The `docs/factory/<spec-id>/` mirror is no longer written.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - reviewer blockers bind; a moved base keeps the spec).**
+A review verdict with any non-blank blocker is a revision whatever its scores; before, the
+CLI read only the scores, so a 58/60 verdict naming a blocker stored the spec. An unreadable
+or schema-invalid verdict spends one revision like a missing one. A PRD body over
+`spec.prdBodyMaxBytes` refuses generation instead of specifying a truncated copy, and `run
+create` fetches with the same cap. The keyword gates drop function words and requirement
+boilerplate, so two texts no longer match on "system" or "should"; they stay a floor under
+the reviewer. Every structural violation (ids, paths, dependencies, shared files, slices,
+requirement coverage) is reported in one revision. `run create` no longer refuses every base
+movement: when the reviewed base is an ancestor of the current one and the change touches no
+task file, no path under a task entry and not `.factory/gates.json`, the run starts from a
+copy of the spec carrying the current base and contracts. Other contract documents (CLAUDE.md,
+ADRs, `package.json`) no longer invalidate the spec; the copy carries their current text. Why:
+any merge to the base branch forced a full regeneration. Cost: a base change that alters an
+untouched file the spec relies on reaches the run unreviewed; task checks and review still
+run against it.
+
 ---
 
 ## Decision 48 — `factory recover` + Bounded Auto-Rescue (Self-Heal)

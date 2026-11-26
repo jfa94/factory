@@ -58,7 +58,8 @@ export function specBuildRoot(root: string): string {
 
 /**
  * `<root>/spec-build/<repo-key>/<issue>` — the TRANSIENT, discardable scratch dir
- * for one generate/review loop, keyed by the PRD issue number.
+ * for one generate/review loop, keyed by the PRD issue number. It stays
+ * agent-writable: the spec agents write their result files here.
  */
 export function specBuildDir(root: string, repo: string, issueNumber: number): string {
     if (!Number.isInteger(issueNumber) || issueNumber <= 0) {

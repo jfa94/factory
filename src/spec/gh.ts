@@ -28,6 +28,8 @@ export interface Prd {
     labels: string[]
     /** True iff the body was clipped to the byte cap. */
     body_truncated: boolean
+    /** The unclipped body size in UTF-8 bytes; present only when clipped. */
+    body_bytes?: number | undefined
 }
 
 /** The injectable PRD-fetch boundary. */
@@ -124,6 +126,7 @@ export class RealGhClient implements GhClient {
 
         const rawBody = typeof parsed.body === 'string' ? parsed.body : ''
         const {body, body_truncated} = this.capBody(rawBody)
+        const bodyBytes = Buffer.byteLength(rawBody, 'utf8')
         if (body_truncated) {
             log.warn(`PRD body for issue #${issueNumber} exceeded ${this.bodyMaxBytes} bytes; truncated`)
         }
@@ -146,6 +149,7 @@ export class RealGhClient implements GhClient {
             body,
             labels,
             body_truncated,
+            ...(body_truncated ? {body_bytes: bodyBytes} : {}),
         }
     }
 

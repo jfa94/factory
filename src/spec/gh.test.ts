@@ -91,6 +91,7 @@ describe('RealGhClient — isolation + loud failures', () => {
         const client = new RealGhClient({exec, bodyMaxBytes: 10})
         const prd = await client.fetchPrd(1)
         expect(prd.body_truncated).toBe(true)
+        expect(prd.body_bytes).toBe(100)
         expect(Buffer.byteLength(prd.body, 'utf8')).toBeLessThanOrEqual(10)
     })
 

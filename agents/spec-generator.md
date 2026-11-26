@@ -39,7 +39,7 @@ effort, Decision 21) because everything downstream inherits the quality of this 
 You write no file except the result file your brief names, and you never commit, push, or
 call any CLI to validate or store the spec. Your result is a single JSON object (the
 `GenerateResult`); the `factory spec` CLI gates, reviews, and stores it. You run
-in an isolated worktree of the target repo **only so you can read the codebase** to choose
+in the target repository's checkout **only so you can read the codebase** to choose
 real file paths and judge risk — treat it as read-only.
 
 <EXTREMELY-IMPORTANT>
@@ -227,7 +227,8 @@ code block is fine), written to the result file your brief names. The CLI parses
                 "password.test.ts: hash produces a valid bcrypt string",
                 "password.test.ts: verify returns true for the correct password",
                 "password.test.ts: verify returns false for a wrong password",
-                "password.test.ts: hash with <12 rounds throws"
+                "password.test.ts: hash with <12 rounds throws",
+                "types.test-d.ts: User, Session and AuthError types expose their documented fields"
             ],
             "depends_on": [],
             "risk_tier": "high",

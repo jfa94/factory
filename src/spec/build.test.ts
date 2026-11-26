@@ -235,6 +235,29 @@ describe('resolveSpec', () => {
 })
 
 describe('resolveSpec specifiability refusal (S9 — Δ pre-generation, zero agent cost)', () => {
+    it('a truncated PRD body ends generation, naming the setting and both sizes', async () => {
+        const base = depsWithBody(PRD_BODY)
+        const env = await resolveSpec(
+            {
+                ...base,
+                gh: {
+                    fetchPrd: async (n: number) => ({
+                        ...(await base.gh.fetchPrd(n)),
+                        body_truncated: true,
+                        body_bytes: 70_000,
+                    }),
+                },
+            },
+            REPO,
+            ISSUE
+        )
+        expect(env).toMatchObject({kind: 'unspecifiable'})
+        const blocker = env.kind === 'unspecifiable' ? env.blockers.join('') : ''
+        expect(blocker).toContain('spec.prdBodyMaxBytes')
+        expect(blocker).toContain('70000')
+        expect(blocker).toContain(String(base.config.spec.prdBodyMaxBytes))
+    })
+
     it('Δ an unspecifiable PRD emits the refusal envelope instead of generate', async () => {
         const env = await resolveSpec(depsWithBody(TRIVIAL_BODY), REPO, ISSUE)
         expect(env.kind).toBe('unspecifiable')
@@ -332,6 +355,29 @@ describe('gateSpec', () => {
             throw new Error('missing revision')
         }
         expect(revision.blockers.join(' ')).toContain('uncovered requirement')
+    })
+
+    it('reports every structural violation once in a single revision', async () => {
+        const v2 = {...deps(), snapshot: () => Promise.resolve({base_sha: 'a'.repeat(40), contracts: {}})}
+        await resolveSpec(v2, REPO, ISSUE)
+        await writeScratch('generated.json', {
+            ...PASS_GENERATED,
+            tasks: [
+                {...PASS_TASK, slice_id: 'login', requirement_ids: ['R9'], files: ['src/a.ts', 'src/a.ts']},
+                {...PASS_TASK, task_id: 'T2', slice_id: 'login', requirement_ids: ['R1'], depends_on: ['T9']},
+            ],
+        })
+        const revision = await gateSpec(v2, REPO, ISSUE)
+        if (revision.kind !== 'revise') {
+            throw new Error('missing revision')
+        }
+        for (const violation of [
+            'T1: lists the same file more than once',
+            'T2: unknown dependency: T9',
+            'T1: unknown requirement R9',
+        ]) {
+            expect(revision.blockers.filter((blocker) => blocker === violation)).toHaveLength(1)
+        }
     })
 
     it('refuses to store output changed after the v2 gate/review snapshot', async () => {
@@ -561,12 +607,24 @@ describe('storeSpec', () => {
         })
     })
 
-    it('fails LOUD on a verdict missing a rubric dimension', async () => {
+    it.each([
+        ['missing a rubric dimension', 'schema'],
+        ['that is not JSON', 'json'],
+    ])('re-dispatches the reviewer for a verdict %s, spending one revision', async (_name, kind) => {
+        await resolveSpec(deps(), REPO, ISSUE)
         await writeScratch('generated.json', PASS_GENERATED)
         const {alignment, ...missingDim} = PASS_VERDICT.per_dimension
         void alignment
-        await writeScratch('verdict.json', {...PASS_VERDICT, per_dimension: missingDim})
-        await expect(storeSpec(deps(), REPO, ISSUE)).rejects.toThrow()
+        const dir = specBuildDir(dataDir, REPO, ISSUE)
+        if (kind === 'schema') {
+            await writeScratch('verdict.json', {...PASS_VERDICT, per_dimension: missingDim})
+        } else {
+            await writeFile(join(dir, 'verdict.json'), '{"decision": ', 'utf8')
+        }
+        const env = await storeSpec(deps(), REPO, ISSUE)
+        expect(env.kind).toBe('review')
+        await expect(readFile(join(dir, 'verdict.json'), 'utf8')).rejects.toThrow()
+        expect(JSON.parse(await readFile(join(dir, 'attempts.json'), 'utf8'))).toEqual({iterations: 1})
     })
 })
 

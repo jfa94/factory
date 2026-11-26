@@ -106,5 +106,6 @@ export const PrdSchema = z
         body: z.string(),
         labels: z.array(z.string()),
         body_truncated: z.boolean(),
+        body_bytes: z.number().int().optional(),
     })
     .strict()

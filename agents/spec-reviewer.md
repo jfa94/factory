@@ -38,9 +38,9 @@ write it. That independence is the whole point: the generating context cannot ob
 judge its own output. You run at the **apex** (Opus, xhigh effort, Decision 21).
 
 The spec under review is embedded in your prompt context: `prd_body` (the source PRD),
-`spec_md` (the design doc), and `tasks` (the structured task list). You run in an isolated
-worktree of the target repo so you can read the codebase to validate file paths and
-alignment — treat it as read-only.
+`spec_md` (the design doc), and `tasks` (the structured task list). You run in the target
+repository's checkout so you can read the codebase to validate file paths and alignment —
+treat it as read-only and write only the result file your brief names.
 
 In generation review your output is a **single JSON `ReviewVerdict`**. The `factory spec`
 CLI re-derives the outcome from your per-dimension scores (it does not trust your claimed
@@ -48,6 +48,10 @@ CLI re-derives the outcome from your per-dimension scores (it does not trust you
 either stores the spec or sends it back for revision with your blockers attached. In a
 `spec-review` attempt the same dimensions drive your judgement, but the engine consumes only
 `status` and `message`.
+
+The CLI's keyword gates (requirement traceability, criterion-to-test overlap) are a floor
+under your review, not a judgement of coverage: a spec that passes them can still leave a
+criterion untested. Judge coverage yourself.
 
 <EXTREMELY-IMPORTANT>
 ## Iron Laws
@@ -135,13 +139,15 @@ an out-of-range score, or any extra field is a LOUD parse error.
         "vertical_slices": 9,
         "alignment": 10
     },
-    "blockers": ["Exact, fixable hard-rule violations — empty when none"],
+    "blockers": [],
     "concerns": ["Non-blocking issues with specific fix suggestions"]
 }
 ```
 
 - `score` is the sum of the six `per_dimension` values (0–60). The CLI re-derives it anyway;
   make it consistent.
+- `blockers` lists exact, fixable hard-rule violations and is empty when there are none. Any
+  blocker fails the review, whatever the scores.
 - Set `decision` to `PASS` only when there are zero blockers, no dimension ≤5, and the total
   ≥56. Otherwise `NEEDS_REVISION` with concrete `blockers`.
 - Keep `blockers` + `concerns` to the highest-impact 5–12 items; prioritize by effect on
