@@ -546,8 +546,8 @@ var require_graceful_fs = __commonJS({
         }
       }
       var fs$writeFile = fs2.writeFile;
-      fs2.writeFile = writeFile4;
-      function writeFile4(path3, data, options, cb) {
+      fs2.writeFile = writeFile5;
+      function writeFile5(path3, data, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$writeFile(path3, data, options, cb);
@@ -2054,30 +2054,47 @@ var DEFAULT_FILE_LOCK_TUNING = {
   retryMinTimeout: 20,
   retryMaxTimeout: 500
 };
+var LockBusyError = class extends Error {
+  constructor(resource) {
+    super(`${resource} is locked by another factory process`);
+    this.resource = resource;
+    this.name = "LockBusyError";
+  }
+};
 async function withFileLock(opts, fn) {
   if (opts.dirPolicy === "create") {
     await mkdir2(opts.dir, { recursive: true });
   } else if (!existsSync(opts.dir)) {
     throw new Error(`cannot lock ${opts.label} \u2014 dir '${opts.dir}' does not exist`);
   }
-  const release = await (0, import_proper_lockfile.lock)(opts.lockfile, {
-    realpath: false,
-    stale: opts.tuning.stale,
-    retries: {
-      retries: opts.tuning.retries,
-      minTimeout: opts.tuning.retryMinTimeout,
-      maxTimeout: opts.tuning.retryMaxTimeout,
-      factor: 1.5
-    },
-    onCompromised: (err) => {
-      log2.error(`lock for ${opts.label} was compromised: ${err.message}`);
-      throw err;
-    }
-  });
+  const release = await acquire(opts);
   try {
     return await fn();
   } finally {
     await release();
+  }
+}
+async function acquire(opts) {
+  try {
+    return await (0, import_proper_lockfile.lock)(opts.lockfile, {
+      realpath: false,
+      stale: opts.tuning.stale,
+      retries: {
+        retries: opts.tuning.retries,
+        minTimeout: opts.tuning.retryMinTimeout,
+        maxTimeout: opts.tuning.retryMaxTimeout,
+        factor: 1.5
+      },
+      onCompromised: (err) => {
+        log2.error(`lock for ${opts.label} was compromised: ${err.message}`);
+        throw err;
+      }
+    });
+  } catch (error) {
+    if (error.code === "ELOCKED") {
+      throw new LockBusyError(opts.label);
+    }
+    throw error;
   }
 }
 
@@ -6676,7 +6693,7 @@ var configureCommand = {
 };
 
 // src/cli/subcommands/scaffold.ts
-import { mkdir as mkdir8, readFile as readFile8, rm as rm2, unlink as unlink3, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir8, readFile as readFile8, rm as rm3, unlink as unlink3, writeFile as writeFile4 } from "node:fs/promises";
 import { existsSync as existsSync7 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname5, join as join8, relative } from "node:path";
@@ -7594,7 +7611,7 @@ function resolveNodeRuntimeDeclarations(declarations) {
 }
 
 // src/feature/store.ts
-import { access as access2, mkdir as mkdir4, readFile as readFile3, readdir, rename as rename2 } from "node:fs/promises";
+import { access as access2, mkdir as mkdir4, readFile as readFile3, readdir, rename as rename2, rm, writeFile } from "node:fs/promises";
 import { join as join4 } from "node:path";
 
 // src/feature/schema.ts
@@ -8365,6 +8382,22 @@ var FeatureStore = class {
     await atomicWriteFile(join4(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
     await atomicWriteFile(join4(dir, "ledger.md"), renderLedger(checked));
   }
+  /** `run stop` while the repository lock is held leaves this marker; the next advance parks. */
+  async requestStop(id) {
+    await writeFile(this.stopMarker(id), "");
+  }
+  async stopRequested(id) {
+    return access2(this.stopMarker(id)).then(
+      () => true,
+      () => false
+    );
+  }
+  async clearStop(id) {
+    await rm(this.stopMarker(id), { force: true });
+  }
+  stopMarker(id) {
+    return join4(this.dir(id), "stop-requested");
+  }
   async withRepo(repo, fn) {
     const dir = join4(this.dataDir, "locks-v2");
     return withFileLock(
@@ -8716,7 +8749,7 @@ async function ensureTargetSettings(opts) {
 
 // src/cli/subcommands/scaffold-gates.ts
 import { existsSync as existsSync5, readdirSync, statSync } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile6, writeFile } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile6, writeFile as writeFile2 } from "node:fs/promises";
 import { dirname as dirname3, join as join6 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
@@ -8806,7 +8839,7 @@ function skip(gate, reason) {
 }
 
 // src/verifier/deterministic/tools.ts
-import { access as access3, mkdtemp, readFile as readFile5, rm, symlink, unlink as unlink2 } from "node:fs/promises";
+import { access as access3, mkdtemp, readFile as readFile5, rm as rm2, symlink, unlink as unlink2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path2 from "node:path";
 var GATE_TIMEOUT_MS = 60 * 6e4;
@@ -9030,7 +9063,7 @@ var DefaultCoverageTool = class _DefaultCoverageTool {
   static SUMMARY_PATH = path2.join("coverage", "coverage-summary.json");
   async measure(cmd, opts) {
     const summaryPath = path2.join(opts.cwd, _DefaultCoverageTool.SUMMARY_PATH);
-    await rm(summaryPath, { force: true });
+    await rm2(summaryPath, { force: true });
     let result;
     if (cmd.kind === "vitest") {
       result = await runTool(this.resolve, "vitest", cmd.args, opts, this.env);
@@ -9080,7 +9113,7 @@ var DefaultCoverageTool = class _DefaultCoverageTool {
         cwd: opts.cwd
       }).catch(() => {
       });
-      await rm(scratch, { recursive: true, force: true }).catch(() => {
+      await rm2(scratch, { recursive: true, force: true }).catch(() => {
       });
       await exec("git", ["-C", opts.cwd, "worktree", "prune"], { cwd: opts.cwd }).catch(() => {
       });
@@ -9495,13 +9528,13 @@ async function ensureGateContract(opts) {
   const contract2 = await resolveGateContract(opts);
   const dest = join6(opts.targetRoot, GATE_CONTRACT_REL);
   await mkdir6(dirname3(dest), { recursive: true });
-  await writeFile(dest, JSON.stringify(contract2, null, 2) + "\n", "utf8");
+  await writeFile2(dest, JSON.stringify(contract2, null, 2) + "\n", "utf8");
   return { status: "created", stack: contract2.stack, contract: contract2 };
 }
 
 // src/cli/subcommands/scaffold-lock.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir7, readFile as readFile7, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir7, readFile as readFile7, writeFile as writeFile3 } from "node:fs/promises";
 import { existsSync as existsSync6 } from "node:fs";
 import { dirname as dirname4, join as join7 } from "node:path";
 var SCAFFOLD_LOCK_REL = ".factory/scaffold.lock";
@@ -9562,7 +9595,7 @@ async function saveScaffoldLock(targetRoot, lock2) {
     return out;
   };
   await mkdir7(dirname4(path3), { recursive: true });
-  await writeFile2(
+  await writeFile3(
     path3,
     JSON.stringify({ version: 1, seeds: sorted(lock2.seeds), managed: sorted(lock2.managed) }, null, 2) + "\n",
     "utf8"
@@ -9686,7 +9719,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
   if (!existsSync7(dest)) {
     const rendered2 = await render();
     await mkdir8(dirname5(dest), { recursive: true });
-    await writeFile3(dest, rendered2, "utf8");
+    await writeFile4(dest, rendered2, "utf8");
     if (lock2) {
       const map = entry.policy === "seed" ? lock2.seeds : lock2.managed;
       map[entry.rel] = sha256Hex(rendered2);
@@ -9706,7 +9739,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
           lists.present.push(entry.rel);
           return;
         }
-        await writeFile3(dest, rendered2, "utf8");
+        await writeFile4(dest, rendered2, "utf8");
         if (lock2) {
           lock2.seeds[entry.rel] = sha256Hex(rendered2);
           lock2.dirty = true;
@@ -9718,7 +9751,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
     if (lock2 !== void 0 && entry.legacySeedHashes?.includes(destHash) === true) {
       const rendered2 = await render();
       if (rendered2 !== destText2) {
-        await writeFile3(dest, rendered2, "utf8");
+        await writeFile4(dest, rendered2, "utf8");
         lists.updated.push(entry.rel);
       } else {
         lists.present.push(entry.rel);
@@ -9740,7 +9773,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
     lists.present.push(entry.rel);
     return;
   }
-  await writeFile3(dest, rendered, "utf8");
+  await writeFile4(dest, rendered, "utf8");
   lists.updated.push(entry.rel);
 }
 function detectPackageManager(targetRoot) {
@@ -9790,7 +9823,7 @@ async function ensureIgnoreFile(root, filename, entries, lists) {
   const path3 = join8(root, filename);
   const rel = relative(root, path3);
   if (!existsSync7(path3)) {
-    await writeFile3(path3, entries.join("\n") + "\n", "utf8");
+    await writeFile4(path3, entries.join("\n") + "\n", "utf8");
     lists.created.push(rel);
     return;
   }
@@ -9817,7 +9850,7 @@ async function ensureIgnoreFile(root, filename, entries, lists) {
     return;
   }
   const sep2 = current.endsWith("\n") ? "" : "\n";
-  await writeFile3(path3, current + sep2 + missing.join("\n") + "\n", "utf8");
+  await writeFile4(path3, current + sep2 + missing.join("\n") + "\n", "utf8");
   lists.present.push(rel);
 }
 async function ensureGitignore(root, lists) {
@@ -10024,7 +10057,7 @@ async function runScaffold(opts) {
     const facts = await readWorkflowFacts(opts.targetRoot);
     const legacyShardTest = join8(opts.targetRoot, ...LEGACY_SHARD_TEST_REL.split("/"));
     if (existsSync7(legacyShardTest)) {
-      await rm2(legacyShardTest);
+      await rm3(legacyShardTest);
       lists.updated.push(LEGACY_SHARD_TEST_REL);
     }
     for (const entry of TEMPLATE_MANIFEST) {
@@ -10405,7 +10438,7 @@ function evaluate(reading, config, nowEpoch2) {
 }
 
 // src/spec/store.ts
-import { readFile as readFile9, readdir as readdir2, rm as rm3 } from "node:fs/promises";
+import { readFile as readFile9, readdir as readdir2, rm as rm4 } from "node:fs/promises";
 import { join as join11 } from "node:path";
 var log10 = createLogger("spec:store");
 var SPEC_MD_FILE = "spec.md";
@@ -10497,7 +10530,7 @@ var SpecStore = class {
       return false;
     }
     for (const specId of matches) {
-      await rm3(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
+      await rm4(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
     }
     log10.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
     return true;
@@ -10651,7 +10684,7 @@ var RealGhClient = class {
 
 // src/spec/build.ts
 import { dirname as dirname6, join as join12 } from "node:path";
-import { readFile as readFile10, rm as rm4 } from "node:fs/promises";
+import { readFile as readFile10, rm as rm5 } from "node:fs/promises";
 
 // src/spec/review.ts
 var REVIEW_DIMENSION_COUNT = 6;
@@ -10735,7 +10768,7 @@ async function dispatch(spawn2, repo, task, resultPath) {
   const { context, ...pin } = spawn2;
   const briefPath = join12(dirname6(resultPath), `${spawn2.role}.brief.md`);
   const shape = spawn2.role === "spec-reviewer" ? "ReviewVerdict" : "GenerateResult";
-  await rm4(resultPath, { force: true });
+  await rm5(resultPath, { force: true });
   await atomicWriteFile(
     briefPath,
     [
@@ -11483,6 +11516,7 @@ var PRODUCERS = ["tests", "implement", "docs", "e2e-author", "spec-repair"];
 var REISSUES = 2;
 var BLOCKED = "agent reported blocked:";
 var TRANSIENT_LIMIT = 5;
+var STOP_MESSAGE = "Explicit stop; resume is required even after quota recovery";
 var KEPT = "the staged result is kept; fix the cause and run `resume --recover` again, or cancel the run";
 var FeatureEngine = class {
   constructor(store, runtime) {
@@ -11551,6 +11585,19 @@ var FeatureEngine = class {
       if (run4.status === "parked") {
         return this.parked(run4);
       }
+      const stopped = async () => {
+        if (!await this.store.stopRequested(id)) {
+          return void 0;
+        }
+        this.park(run4, "operator", STOP_MESSAGE);
+        await this.store.write(run4);
+        await this.store.clearStop(id);
+        return this.parked(run4);
+      };
+      const requested = await stopped();
+      if (requested) {
+        return requested;
+      }
       const failures = run4.transient_failures ?? 0;
       delete run4.transient_failures;
       try {
@@ -11589,6 +11636,10 @@ var FeatureEngine = class {
         }
         let quotaChecked = run4.ignore_quota;
         for (let step = 0; step < 12; step++) {
+          const halted = step > 0 ? await stopped() : void 0;
+          if (halted) {
+            return halted;
+          }
           if (!quotaChecked && run4.stage !== "deliver") {
             quotaChecked = true;
             const quota = await this.runtime.quota(run4);
@@ -11675,13 +11726,15 @@ var FeatureEngine = class {
     return this.execute(run4, { ...attempt, roles });
   }
   async stop(id) {
-    return this.mutate(id, (run4) => {
-      if (terminal(run4)) {
+    const run4 = await this.mutate(id, (current) => {
+      if (terminal(current)) {
         throw new Error("terminal run cannot be stopped");
       }
-      this.park(run4, "operator", "Explicit stop; resume is required even after quota recovery");
-      return run4;
+      this.park(current, "operator", STOP_MESSAGE);
+      return current;
     });
+    await this.store.clearStop(id);
+    return run4;
   }
   /** The session driving next-action or resume becomes the owner the Stop hook and guards follow. */
   async own(id, session) {
@@ -11700,6 +11753,7 @@ var FeatureEngine = class {
   async resume(id, options = {}) {
     let retired;
     const resumed = await this.mutate(id, async (initial) => {
+      await this.store.clearStop(id);
       let run4 = initial;
       if (terminal(run4)) {
         throw new Error("terminal run requires a fresh run");
@@ -13755,31 +13809,60 @@ function featureCommand(name) {
             `run ${id} belongs to ${run4.root}; run ${name} from that repository (cwd is ${root})`
           );
         }
-        if (ownerSession !== void 0 && ownerSession !== "") {
-          await engine.own(id, ownerSession);
-        }
       }
       if (name === "next-action") {
-        emitJson(await engine.advance(id, args.requireFlag("driver")));
+        const driver = args.requireFlag("driver");
+        try {
+          if (ownerSession !== void 0 && ownerSession !== "") {
+            await engine.own(id, ownerSession);
+          }
+          emitJson(await engine.advance(id, driver));
+        } catch (error) {
+          if (!(error instanceof LockBusyError)) {
+            throw error;
+          }
+          emitJson({
+            kind: "wait",
+            run_id: id,
+            reason: "the repository lock is held by a running check",
+            retry_after_seconds: 30
+          });
+        }
         return EXIT.OK;
       }
       if (name === "resume") {
         emitJson(
-          await engine.resume(id, {
-            ...args.has("answer") ? { answer: args.requireFlag("answer") } : {},
-            ...args.has("ship") ? { ship: shipAuthorization(args.requireFlag("ship")) } : {},
-            recover: args.has("recover"),
-            accept: args.has("accept")
+          await busy(async () => {
+            if (ownerSession !== void 0 && ownerSession !== "") {
+              await engine.own(id, ownerSession);
+            }
+            return engine.resume(id, {
+              ...args.has("answer") ? { answer: args.requireFlag("answer") } : {},
+              ...args.has("ship") ? { ship: shipAuthorization(args.requireFlag("ship")) } : {},
+              recover: args.has("recover"),
+              accept: args.has("accept")
+            });
           })
         );
         return EXIT.OK;
       }
       if (name === "run" && operation === "stop") {
-        emitJson(await engine.stop(id));
+        try {
+          emitJson(await engine.stop(id));
+        } catch (error) {
+          if (!(error instanceof LockBusyError)) {
+            throw error;
+          }
+          if (terminal(await store.read(id))) {
+            throw new Error("terminal run cannot be stopped");
+          }
+          await store.requestStop(id);
+          process.stdout.write("stop requested; the run parks when the current check finishes\n");
+        }
         return EXIT.OK;
       }
       if (name === "run" && operation === "cancel") {
-        emitJson(await engine.resume(id, { cancel: true }));
+        emitJson(await busy(() => engine.resume(id, { cancel: true })));
         return EXIT.OK;
       }
       if (name === "state") {
@@ -13796,9 +13879,19 @@ function featureCommand(name) {
     })
   };
 }
+async function busy(fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof LockBusyError) {
+      throw new Error("run is busy; retry when the current check finishes");
+    }
+    throw error;
+  }
+}
 
 // src/cli/subcommands/statusline.ts
-import { readdir as readdir3, rm as rm5, stat } from "node:fs/promises";
+import { readdir as readdir3, rm as rm6, stat } from "node:fs/promises";
 import { join as join17 } from "node:path";
 
 // src/shared/stdin.ts
@@ -13882,7 +13975,7 @@ async function removeStaleTemps(dataDir, now) {
       }
       const file = join17(dataDir, name);
       if (now * 1e3 - (await stat(file)).mtimeMs > 6e4) {
-        await rm5(file, { force: true });
+        await rm6(file, { force: true });
       }
     }
   } catch {

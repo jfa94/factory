@@ -1,5 +1,5 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- validated run IDs and engine-owned data paths */
-import {access, mkdir, readFile, readdir, rename} from 'node:fs/promises'
+import {access, mkdir, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {ZodError} from 'zod'
 import {atomicWriteFile} from '../shared/atomic-write.js'
@@ -105,6 +105,26 @@ export class FeatureStore {
         const dir = this.dir(run.run_id)
         await atomicWriteFile(join(dir, 'state.json'), JSON.stringify(checked, null, 2) + '\n')
         await atomicWriteFile(join(dir, 'ledger.md'), renderLedger(checked))
+    }
+
+    /** `run stop` while the repository lock is held leaves this marker; the next advance parks. */
+    async requestStop(id: string): Promise<void> {
+        await writeFile(this.stopMarker(id), '')
+    }
+
+    async stopRequested(id: string): Promise<boolean> {
+        return access(this.stopMarker(id)).then(
+            () => true,
+            () => false
+        )
+    }
+
+    async clearStop(id: string): Promise<void> {
+        await rm(this.stopMarker(id), {force: true})
+    }
+
+    private stopMarker(id: string): string {
+        return join(this.dir(id), 'stop-requested')
     }
 
     async withRepo<T>(repo: string, fn: () => Promise<T>): Promise<T> {

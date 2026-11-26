@@ -63,9 +63,17 @@ interface FileLockOptions {
     tuning: FileLockTuning
 }
 
+/** The lock stayed held by another process for the whole retry window. */
+export class LockBusyError extends Error {
+    constructor(readonly resource: string) {
+        super(`${resource} is locked by another factory process`)
+        this.name = 'LockBusyError'
+    }
+}
+
 /**
  * Acquire the lock at `opts.lockfile`, run `fn`, and ALWAYS release — even if
- * `fn` throws. Returns whatever `fn` returns.
+ * `fn` throws. Returns whatever `fn` returns. Acquisition timing out throws `LockBusyError`.
  */
 export async function withFileLock<T>(opts: FileLockOptions, fn: () => Promise<T>): Promise<T> {
     if (opts.dirPolicy === 'create') {
@@ -73,24 +81,35 @@ export async function withFileLock<T>(opts: FileLockOptions, fn: () => Promise<T
     } else if (!existsSync(opts.dir)) {
         throw new Error(`cannot lock ${opts.label} — dir '${opts.dir}' does not exist`)
     }
-    const release = await lock(opts.lockfile, {
-        realpath: false,
-        stale: opts.tuning.stale,
-        retries: {
-            retries: opts.tuning.retries,
-            minTimeout: opts.tuning.retryMinTimeout,
-            maxTimeout: opts.tuning.retryMaxTimeout,
-            factor: 1.5,
-        },
-        onCompromised: (err) => {
-            // Loud, never silent. Re-throw per proper-lockfile's contract.
-            log.error(`lock for ${opts.label} was compromised: ${err.message}`)
-            throw err
-        },
-    })
+    const release = await acquire(opts)
     try {
         return await fn()
     } finally {
         await release()
+    }
+}
+
+async function acquire(opts: FileLockOptions): Promise<() => Promise<void>> {
+    try {
+        return await lock(opts.lockfile, {
+            realpath: false,
+            stale: opts.tuning.stale,
+            retries: {
+                retries: opts.tuning.retries,
+                minTimeout: opts.tuning.retryMinTimeout,
+                maxTimeout: opts.tuning.retryMaxTimeout,
+                factor: 1.5,
+            },
+            onCompromised: (err) => {
+                // Loud, never silent. Re-throw per proper-lockfile's contract.
+                log.error(`lock for ${opts.label} was compromised: ${err.message}`)
+                throw err
+            },
+        })
+    } catch (error) {
+        if ((error as {code?: unknown}).code === 'ELOCKED') {
+            throw new LockBusyError(opts.label)
+        }
+        throw error
     }
 }

@@ -546,8 +546,8 @@ var require_graceful_fs = __commonJS({
         }
       }
       var fs$writeFile = fs2.writeFile;
-      fs2.writeFile = writeFile;
-      function writeFile(path, data, options, cb) {
+      fs2.writeFile = writeFile2;
+      function writeFile2(path, data, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$writeFile(path, data, options, cb);
@@ -1983,30 +1983,47 @@ var DEFAULT_FILE_LOCK_TUNING = {
   retryMinTimeout: 20,
   retryMaxTimeout: 500
 };
+var LockBusyError = class extends Error {
+  constructor(resource) {
+    super(`${resource} is locked by another factory process`);
+    this.resource = resource;
+    this.name = "LockBusyError";
+  }
+};
 async function withFileLock(opts, fn) {
   if (opts.dirPolicy === "create") {
     await mkdir2(opts.dir, { recursive: true });
   } else if (!existsSync(opts.dir)) {
     throw new Error(`cannot lock ${opts.label} \u2014 dir '${opts.dir}' does not exist`);
   }
-  const release = await (0, import_proper_lockfile.lock)(opts.lockfile, {
-    realpath: false,
-    stale: opts.tuning.stale,
-    retries: {
-      retries: opts.tuning.retries,
-      minTimeout: opts.tuning.retryMinTimeout,
-      maxTimeout: opts.tuning.retryMaxTimeout,
-      factor: 1.5
-    },
-    onCompromised: (err) => {
-      log2.error(`lock for ${opts.label} was compromised: ${err.message}`);
-      throw err;
-    }
-  });
+  const release = await acquire(opts);
   try {
     return await fn();
   } finally {
     await release();
+  }
+}
+async function acquire(opts) {
+  try {
+    return await (0, import_proper_lockfile.lock)(opts.lockfile, {
+      realpath: false,
+      stale: opts.tuning.stale,
+      retries: {
+        retries: opts.tuning.retries,
+        minTimeout: opts.tuning.retryMinTimeout,
+        maxTimeout: opts.tuning.retryMaxTimeout,
+        factor: 1.5
+      },
+      onCompromised: (err) => {
+        log2.error(`lock for ${opts.label} was compromised: ${err.message}`);
+        throw err;
+      }
+    });
+  } catch (error) {
+    if (error.code === "ELOCKED") {
+      throw new LockBusyError(opts.label);
+    }
+    throw error;
   }
 }
 
@@ -6877,7 +6894,7 @@ function resolveDataDir(opts = {}) {
 }
 
 // src/feature/store.ts
-import { access, mkdir as mkdir3, readFile, readdir, rename as rename2 } from "node:fs/promises";
+import { access, mkdir as mkdir3, readFile, readdir, rename as rename2, rm, writeFile } from "node:fs/promises";
 import { join as join3 } from "node:path";
 
 // src/feature/schema.ts
@@ -7196,6 +7213,22 @@ var FeatureStore = class {
     const dir = this.dir(run.run_id);
     await atomicWriteFile(join3(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
     await atomicWriteFile(join3(dir, "ledger.md"), renderLedger(checked));
+  }
+  /** `run stop` while the repository lock is held leaves this marker; the next advance parks. */
+  async requestStop(id) {
+    await writeFile(this.stopMarker(id), "");
+  }
+  async stopRequested(id) {
+    return access(this.stopMarker(id)).then(
+      () => true,
+      () => false
+    );
+  }
+  async clearStop(id) {
+    await rm(this.stopMarker(id), { force: true });
+  }
+  stopMarker(id) {
+    return join3(this.dir(id), "stop-requested");
   }
   async withRepo(repo, fn) {
     const dir = join3(this.dataDir, "locks-v2");

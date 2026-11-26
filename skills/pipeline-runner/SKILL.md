@@ -106,7 +106,10 @@ A failed command, missing evidence, or unavailable environment cannot count as a
 
 ## Stop and resume
 
-Stop with `factory run stop --run <id>`. Preserve branches, commits, uncommitted
+Stop with `factory run stop --run <id>`. If it prints "stop requested", a check
+holds the repository lock; the run parks when that check finishes and the session
+needs to do nothing more. `resume` and `run cancel` exit 1 with "run is busy" in
+the same situation; retry them once the check finishes. Preserve branches, commits, uncommitted
 work, answers and result files. Do not reset, rebase away accepted work, force-push,
 delete branches, change protection, or edit engine state.
 

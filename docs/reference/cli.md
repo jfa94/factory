@@ -127,6 +127,18 @@ mirrors `attempt.models`; when absent, the runner omits `model`.
 
 Submitting the accepted acceptance result pushes and opens the PR in the same call.
 
+## Busy runs
+
+A check runs while `next-action` holds the repository lock. A second process that
+cannot take the lock within about 20 seconds does not fail:
+
+- `next-action` returns a 30-second `wait`.
+- `resume` and `run cancel` exit 1 with "run is busy; retry when the current check
+  finishes" and change nothing.
+- `run stop` records a stop request, prints "stop requested; the run parks when the
+  current check finishes" and exits 0. The running `next-action` parks the run
+  (`operator`) before its next step. Any `resume` discards a pending request.
+
 ## `resume`
 
 Must run from the run's repository, like `next-action`.

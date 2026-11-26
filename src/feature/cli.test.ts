@@ -4,6 +4,8 @@ import {join} from 'node:path'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
 import {featureCommand} from './cli.js'
 import {FeatureStore} from './store.js'
+import {LockBusyError} from '../shared/file-lock.js'
+import {existsSync, readFileSync} from 'node:fs'
 import {specDir} from '../spec/paths.js'
 import {validateFeatureSpec} from './schema.js'
 
@@ -112,6 +114,69 @@ afterEach(async () => {
 const call = (name: string, ...args: string[]) => featureCommand(name).run(args)
 
 describe('v2 CLI contract', () => {
+    describe('while a check holds the repository lock', () => {
+        const marker = () => join(dataDir, 'runs-v2', 'run', 'stop-requested')
+        const state = () => readFileSync(join(dataDir, 'runs-v2', 'run', 'state.json'), 'utf8')
+        const hold = () =>
+            vi.spyOn(FeatureStore.prototype, 'withRepo').mockRejectedValue(new LockBusyError('owner/repo'))
+
+        it('next-action waits, resume and cancel refuse without a state change', async () => {
+            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            const before = state()
+            hold()
+            output = ''
+            expect(await call('next-action', '--run', 'run', '--driver', 'driver')).toBe(0)
+            expect(JSON.parse(output)).toEqual({
+                kind: 'wait',
+                run_id: 'run',
+                reason: 'the repository lock is held by a running check',
+                retry_after_seconds: 30,
+            })
+            await expect(call('resume', '--run', 'run', '--recover')).rejects.toThrow(
+                'run is busy; retry when the current check finishes'
+            )
+            await expect(call('run', 'cancel', '--run', 'run')).rejects.toThrow('run is busy')
+            expect(state()).toBe(before)
+        })
+
+        it('stop leaves a request that the next advance honours, then clears', async () => {
+            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            const held = hold()
+            output = ''
+            expect(await call('run', 'stop', '--run', 'run')).toBe(0)
+            expect(output).toBe('stop requested; the run parks when the current check finishes\n')
+            expect(existsSync(marker())).toBe(true)
+            held.mockRestore()
+            output = ''
+            expect(await call('next-action', '--run', 'run', '--driver', 'driver')).toBe(0)
+            const parked = JSON.parse(output) as {kind: string; reason: string}
+            expect(parked.kind).toBe('park')
+            expect(parked.reason).toContain('Explicit stop')
+            expect(existsSync(marker())).toBe(false)
+            expect((await new FeatureStore(dataDir).read('run')).stop_reason?.kind).toBe('operator')
+        })
+
+        it('resume clears a stale stop request; an idle stop leaves none', async () => {
+            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'stop', '--run', 'run')).toBe(0)
+            expect(existsSync(marker())).toBe(false)
+            await new FeatureStore(dataDir).requestStop('run')
+            expect(await call('resume', '--run', 'run')).toBe(0)
+            expect(existsSync(marker())).toBe(false)
+            output = ''
+            expect(await call('next-action', '--run', 'run', '--driver', 'driver')).toBe(0)
+            expect((JSON.parse(output) as {kind: string}).kind).not.toBe('park')
+        })
+
+        it('a busy stop of a terminal run is refused and leaves no request', async () => {
+            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'cancel', '--run', 'run')).toBe(0)
+            hold()
+            await expect(call('run', 'stop', '--run', 'run')).rejects.toThrow('terminal run cannot be stopped')
+            expect(existsSync(marker())).toBe(false)
+        })
+    })
+
     it('refuses next-action and resume from a session rooted in another repository', async () => {
         expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
         fake.root = join(dir, 'elsewhere')

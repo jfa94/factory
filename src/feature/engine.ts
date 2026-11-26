@@ -26,6 +26,7 @@ const PRODUCERS: readonly Stage[] = ['tests', 'implement', 'docs', 'e2e-author',
 const REISSUES = 2
 const BLOCKED = 'agent reported blocked:'
 const TRANSIENT_LIMIT = 5
+const STOP_MESSAGE = 'Explicit stop; resume is required even after quota recovery'
 const KEPT = 'the staged result is kept; fix the cause and run `resume --recover` again, or cancel the run'
 
 export class FeatureEngine {
@@ -113,6 +114,19 @@ export class FeatureEngine {
             if (run.status === 'parked') {
                 return this.parked(run)
             }
+            const stopped = async (): Promise<FeatureAction | undefined> => {
+                if (!(await this.store.stopRequested(id))) {
+                    return undefined
+                }
+                this.park(run, 'operator', STOP_MESSAGE)
+                await this.store.write(run)
+                await this.store.clearStop(id)
+                return this.parked(run)
+            }
+            const requested = await stopped()
+            if (requested) {
+                return requested
+            }
             const failures = run.transient_failures ?? 0
             delete run.transient_failures
             try {
@@ -154,6 +168,10 @@ export class FeatureEngine {
                 // Delivery spends no agent tokens, so quota is checked only once work leaves it.
                 let quotaChecked = run.ignore_quota
                 for (let step = 0; step < 12; step++) {
+                    const halted = step > 0 ? await stopped() : undefined
+                    if (halted) {
+                        return halted
+                    }
                     if (!quotaChecked && run.stage !== 'deliver') {
                         quotaChecked = true
                         const quota = await this.runtime.quota(run)
@@ -243,13 +261,15 @@ export class FeatureEngine {
     }
 
     async stop(id: string): Promise<FeatureRun> {
-        return this.mutate(id, (run) => {
-            if (terminal(run)) {
+        const run = await this.mutate(id, (current) => {
+            if (terminal(current)) {
                 throw new Error('terminal run cannot be stopped')
             }
-            this.park(run, 'operator', 'Explicit stop; resume is required even after quota recovery')
-            return run
+            this.park(current, 'operator', STOP_MESSAGE)
+            return current
         })
+        await this.store.clearStop(id)
+        return run
     }
 
     /** The session driving next-action or resume becomes the owner the Stop hook and guards follow. */
@@ -279,6 +299,7 @@ export class FeatureEngine {
     ): Promise<FeatureRun> {
         let retired: Attempt | undefined
         const resumed = await this.mutate(id, async (initial) => {
+            await this.store.clearStop(id)
             let run = initial
             if (terminal(run)) {
                 throw new Error('terminal run requires a fresh run')

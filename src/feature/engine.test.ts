@@ -1570,3 +1570,23 @@ describe('repair returns to the boundary that raised it', {timeout: 60_000}, () 
         expect((await f.store.read('run')).task_index).toBe(0)
     })
 })
+
+describe('a stop requested during a check', () => {
+    it('parks before the next step and clears the request', async () => {
+        const f = await fixture()
+        const first = await f.engine.advance('run', 'driver')
+        expect(first).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        const checks = f.runtime.checks.bind(f.runtime)
+        f.runtime.checks = async (...args) => {
+            await f.store.requestStop('run')
+            return checks(...args)
+        }
+        const parked = await respond(f, first)
+        expect(parked.kind).toBe('park')
+        expect(parked.kind === 'park' && parked.reason).toContain('Explicit stop')
+        const run = await f.store.read('run')
+        expect(run.stop_reason?.kind).toBe('operator')
+        expect(run.audit.some((row) => row.event === 'checks executed')).toBe(true)
+        expect(await f.store.stopRequested('run')).toBe(false)
+    })
+})

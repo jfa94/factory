@@ -6,6 +6,7 @@ import {parseArgs, optionalString, UsageError, type ParsedArgs} from '../cli/arg
 import {withUsageGuard, type Subcommand} from '../cli/registry-types.js'
 import {emitJson, emitHelp} from '../cli/io.js'
 import {EXIT} from '../shared/exit-codes.js'
+import {LockBusyError} from '../shared/file-lock.js'
 import {loadConfig, resolveDataDir} from '../config/index.js'
 import {StatuslineUsageSignal} from '../quota/index.js'
 import {DefaultGitClient, resolveRepo} from '../git/index.js'
@@ -17,7 +18,7 @@ import {repositorySnapshot} from '../spec/snapshot.js'
 import {FeatureEngine} from './engine.js'
 import {FeatureStore, renderLedger} from './store.js'
 import {LocalFeatureRuntime} from './runtime.js'
-import {digest, validateFeatureSpec} from './schema.js'
+import {digest, terminal, validateFeatureSpec} from './schema.js'
 import {assertFeatureEnvironment} from './preflight.js'
 
 const HELP = `Factory v2 — sequential feature delivery
@@ -214,31 +215,60 @@ export function featureCommand(name: string): Subcommand {
                         `run ${id} belongs to ${run.root}; run ${name} from that repository (cwd is ${root})`
                     )
                 }
-                if (ownerSession !== undefined && ownerSession !== '') {
-                    await engine.own(id, ownerSession)
-                }
             }
             if (name === 'next-action') {
-                emitJson(await engine.advance(id, args.requireFlag('driver')))
+                const driver = args.requireFlag('driver')
+                try {
+                    if (ownerSession !== undefined && ownerSession !== '') {
+                        await engine.own(id, ownerSession)
+                    }
+                    emitJson(await engine.advance(id, driver))
+                } catch (error) {
+                    if (!(error instanceof LockBusyError)) {
+                        throw error
+                    }
+                    emitJson({
+                        kind: 'wait',
+                        run_id: id,
+                        reason: 'the repository lock is held by a running check',
+                        retry_after_seconds: 30,
+                    })
+                }
                 return EXIT.OK
             }
             if (name === 'resume') {
                 emitJson(
-                    await engine.resume(id, {
-                        ...(args.has('answer') ? {answer: args.requireFlag('answer')} : {}),
-                        ...(args.has('ship') ? {ship: shipAuthorization(args.requireFlag('ship'))} : {}),
-                        recover: args.has('recover'),
-                        accept: args.has('accept'),
+                    await busy(async () => {
+                        if (ownerSession !== undefined && ownerSession !== '') {
+                            await engine.own(id, ownerSession)
+                        }
+                        return engine.resume(id, {
+                            ...(args.has('answer') ? {answer: args.requireFlag('answer')} : {}),
+                            ...(args.has('ship') ? {ship: shipAuthorization(args.requireFlag('ship'))} : {}),
+                            recover: args.has('recover'),
+                            accept: args.has('accept'),
+                        })
                     })
                 )
                 return EXIT.OK
             }
             if (name === 'run' && operation === 'stop') {
-                emitJson(await engine.stop(id))
+                try {
+                    emitJson(await engine.stop(id))
+                } catch (error) {
+                    if (!(error instanceof LockBusyError)) {
+                        throw error
+                    }
+                    if (terminal(await store.read(id))) {
+                        throw new Error('terminal run cannot be stopped')
+                    }
+                    await store.requestStop(id)
+                    process.stdout.write('stop requested; the run parks when the current check finishes\n')
+                }
                 return EXIT.OK
             }
             if (name === 'run' && operation === 'cancel') {
-                emitJson(await engine.resume(id, {cancel: true}))
+                emitJson(await busy(() => engine.resume(id, {cancel: true})))
                 return EXIT.OK
             }
             if (name === 'state') {
@@ -253,5 +283,16 @@ export function featureCommand(name: string): Subcommand {
             }
             throw new UsageError(`unsupported ${name} operation; see --help`)
         }),
+    }
+}
+
+async function busy<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+        return await fn()
+    } catch (error) {
+        if (error instanceof LockBusyError) {
+            throw new Error('run is busy; retry when the current check finishes')
+        }
+        throw error
     }
 }

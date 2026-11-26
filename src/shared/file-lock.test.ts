@@ -2,7 +2,7 @@ import {describe, it, expect, beforeEach, afterEach} from 'vitest'
 import {mkdtempSync, rmSync, existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {withFileLock, DEFAULT_FILE_LOCK_TUNING, type FileLockTuning} from './file-lock.js'
+import {withFileLock, DEFAULT_FILE_LOCK_TUNING, LockBusyError, type FileLockTuning} from './file-lock.js'
 
 let dir: string
 
@@ -84,5 +84,20 @@ describe('withFileLock', () => {
 
         await Promise.all(Array.from({length: N}, run))
         expect(counter).toBe(N)
+    })
+
+    it('a lock held past the retry window throws LockBusyError naming the resource', async () => {
+        const quick = {...TUNING, retries: 2}
+        await withFileLock(opts(), async () => {
+            const contended = withFileLock(opts({tuning: quick}), () => Promise.resolve('never'))
+            await expect(contended).rejects.toBeInstanceOf(LockBusyError)
+            await expect(contended).rejects.toThrow('test is locked by another factory process')
+        })
+    })
+
+    it('an ELOCKED thrown by the callback is not converted', async () => {
+        const inner = Object.assign(new Error('inner'), {code: 'ELOCKED'})
+        const failed = withFileLock(opts(), () => Promise.reject(inner))
+        await expect(failed).rejects.toBe(inner)
     })
 })
