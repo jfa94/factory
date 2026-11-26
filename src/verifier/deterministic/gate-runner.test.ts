@@ -233,7 +233,7 @@ describe('GateRunner — ONE config drives every gate (Δ V)', () => {
             makeFakeTools({
                 git: new FakeGitProbe({
                     refs: {'origin/staging': 'sha-base', HEAD: 'sha-head'},
-                    changedFiles: ['src/foo.ts'],
+                    mutationScope: ['src/foo.ts'],
                 }),
                 stryker: new FakeStryker(strykerResult({code: 0, score: 75})),
             })

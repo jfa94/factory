@@ -27,12 +27,36 @@ describe('test execution evidence', () => {
         })
         expect(testEvidence(proc('{"numPassedTests":2,"numFailedTests":0}')).executed).toBe(2)
     })
-    it.each(['', 'Everything passed', 'Tests 3 skipped (3)', '# pass 0\n# fail 0'])(
-        'refuses vacuous success: %s',
+    it.each(['', 'Everything passed'])('refuses success from an unrecognized reporter: %j', (output) => {
+        expect(() => testEvidence(proc(output))).toThrow('executed-test evidence')
+    })
+    it.each(['Tests 3 skipped (3)', '# pass 0\n# fail 0', '{"numPassedTests":0,"numFailedTests":0}'])(
+        'reads a recognized reporter that ran nothing as zero executed: %j',
         (output) => {
-            expect(() => testEvidence(proc(output))).toThrow('executed-test evidence')
+            expect(testEvidence(proc(output))).toEqual({executed: 0, assertionFailure: false})
         }
     )
+    const file = (name: string, code: number) => ({
+        stdout: readFileSync(new URL(`fixtures/${name}.stdout.txt`, import.meta.url), 'utf8'),
+        stderr: '',
+        code,
+        truncated: false,
+    })
+    it('sums the last Vitest summary of each package in a pnpm -r run', () => {
+        // Captured: `pnpm -r test` over two packages, two tests each (pnpm 11, Vitest 3.2.6).
+        expect(testEvidence(file('pnpm-r-vitest', 0)).executed).toBe(4)
+    })
+    it('takes the real summary over a fake one a test printed earlier', () => {
+        const output =
+            '      Tests  99 passed (99)\n ✓ a.test.ts (1 test)\n Test Files  1 passed (1)\n      Tests  1 passed (1)\n'
+        expect(testEvidence(proc(output)).executed).toBe(1)
+    })
+    it('recognizes deno test summaries', () => {
+        // Captured from deno test (Homebrew deno), colored output.
+        expect(testEvidence(file('deno-pass', 0))).toEqual({executed: 2, assertionFailure: false})
+        expect(testEvidence(file('deno-fail', 1)).executed).toBe(2)
+        expect(testEvidence(file('deno-ign', 0))).toEqual({executed: 0, assertionFailure: false})
+    })
     it('does not call a compiler or module-loading error a meaningful red assertion', () => {
         expect(testEvidence(proc('# pass 0\n# fail 1\nSyntaxError: unexpected token', 1)).assertionFailure).toBe(false)
     })

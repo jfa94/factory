@@ -2,9 +2,11 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- Reads Git paths constrained to validated repository roots; preserves the source annotation. */
 
 // src/bin/shard-mutation-scope.ts
+import { pathToFileURL } from "node:url";
+
+// src/verifier/deterministic/mutation-scope.ts
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 
 // src/verifier/deterministic/scope.ts
 function escapeStrykerGlob(p) {
@@ -31,7 +33,7 @@ function shardByHash(files, n) {
   return bins.map((b) => b.map(escapeStrykerGlob).join(","));
 }
 
-// src/bin/shard-mutation-scope.ts
+// src/verifier/deterministic/mutation-scope.ts
 var SHARD_COUNT = 8;
 var HUNK_PADDING = 2;
 var readUtf8 = (path) => {
@@ -189,6 +191,8 @@ function fullScope(roots, git = defaultGit, readText, excluded) {
 function shardScope(patterns) {
   return shardByHash([...patterns], SHARD_COUNT);
 }
+
+// src/bin/shard-mutation-scope.ts
 function usage() {
   throw new Error("usage: shard-mutation-scope.mjs diff <base-ref> <root...> | full <root...>");
 }

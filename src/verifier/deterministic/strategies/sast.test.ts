@@ -85,6 +85,17 @@ describe('sastStrategy', () => {
         expect(ev.detail).toContain('non-blocking')
     })
 
+    it.each([2, 7, null])(
+        'securityAllowFailures=true still fails a scanner that could not run (exit %s)',
+        async (code) => {
+            const tools = makeFakeTools({semgrep: new FakeArgvRunner(proc(code))})
+            const out = await sastStrategy.run(
+                ctx(tools, withSecurity('semgrep --config auto', {securityAllowFailures: true}))
+            )
+            expect((out as GateRan).evidence.observed).toBe(false)
+        }
+    )
+
     it('unsafe command → fail-closed with reason', async () => {
         const out = await sastStrategy.run(ctx(makeFakeTools(), withSecurity('bash;evil')))
         const ev = (out as GateRan).evidence

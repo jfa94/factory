@@ -36,6 +36,14 @@ describe('lintStrategy applicability (Δ skip)', () => {
         expect((out as GateSkip).reason).toBe('no-eslint-config')
     })
 
+    it('an eslint binary hoisted to a parent node_modules is found, as the runner finds it', async () => {
+        const eslint = new FakeEslint(proc(0))
+        const tools = makeFakeTools({fs: new FakeFs(['../node_modules/.bin/eslint', 'eslint.config.mjs']), eslint})
+        const out = await lintStrategy.run(ctx(tools))
+        expect(out.kind).toBe('ran')
+        expect(eslint.calls).toHaveLength(1)
+    })
+
     it('an absent gate does NOT invoke eslint (no run when not applicable)', async () => {
         const eslint = new FakeEslint(proc(1))
         const tools = makeFakeTools({fs: new FakeFs([]), eslint})

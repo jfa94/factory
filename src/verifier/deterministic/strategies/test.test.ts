@@ -46,14 +46,26 @@ describe('testStrategy — non-vitest test files (pgTAP regression)', () => {
         expect(fakeVitest.calls).toHaveLength(0)
     })
 
-    it('.d.ts declaration file in tests/ → skip (not handed to vitest)', async () => {
+    it.each(['tests/fixtures/user.json', 'src/__tests__/notes.txt', 'tests/globals.d.ts'])(
+        '%s is not a delegable test: vitest runs un-scoped instead of skipping',
+        async (file) => {
+            const fakeVitest = new FakeVitest(proc(1))
+            const tools = makeFakeTools({git: probe([file]), vitest: fakeVitest})
+            const out = await testStrategy.run(ctx(tools))
+            expect(out.kind).toBe('ran')
+            expect((out as GateRan).evidence.observed).toBe(false)
+            expect(fakeVitest.calls).toHaveLength(1)
+            expect(at(fakeVitest.calls, 0).files).toEqual([])
+        }
+    )
+
+    it('a fixture beside a pgTAP test still delegates', async () => {
         const fakeVitest = new FakeVitest(proc(1))
         const tools = makeFakeTools({
-            git: probe(['tests/globals.d.ts']),
+            git: probe(['supabase/tests/a.test.sql', 'supabase/tests/fixture.json']),
             vitest: fakeVitest,
         })
-        const out = await testStrategy.run(ctx(tools))
-        expect(out.kind).toBe('skip')
+        expect((await testStrategy.run(ctx(tools))).kind).toBe('skip')
         expect(fakeVitest.calls).toHaveLength(0)
     })
 })

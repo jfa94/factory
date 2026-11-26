@@ -3,8 +3,9 @@
  * (bin/tests/tdd-gate.sh case_is_test_path_unit + language cases) and the
  * mutation-scope filter (mutation-gate.sh T3a/T3b/T3c) as a HARD parity target.
  */
+import fc from 'fast-check'
 import {describe, expect, it} from 'vitest'
-import {diffScopedTestFiles, escapeStrykerGlob, isDocsPath, isMutableSrc, isTestPath, mutationScope} from './scope.js'
+import {diffScopedTestFiles, escapeStrykerGlob, hasTestSuffix, isDocsPath, isMutableSrc, isTestPath} from './scope.js'
 
 describe('isTestPath matrix (Δ N/O — ports is_test_path)', () => {
     it('classifies suffix patterns across languages as TEST', () => {
@@ -35,8 +36,11 @@ describe('isTestPath matrix (Δ N/O — ports is_test_path)', () => {
             'a/b/c/tests/d.ts',
             'packages/foo/tests/bar.ts',
             'packages/foo/test/bar.ts',
-            'packages/foo/spec/x.rb',
             'apps/bar/__tests__/x.ts',
+            'src/__mocks__/fs.ts',
+            'src/test-utils.ts',
+            'vitest.setup.ts',
+            'packages/foo/jest.setup.js',
         ]
         for (const p of tests) {
             expect(isTestPath(p), p).toBe(true)
@@ -44,10 +48,63 @@ describe('isTestPath matrix (Δ N/O — ports is_test_path)', () => {
     })
 
     it('classifies plain source as NOT-test (negative vectors)', () => {
-        const notTests = ['src/foo.ts', 'packages/foo/src/bar.ts', 'apps/bar/lib/x.rb', 'pkg/foo.go']
+        const notTests = [
+            'src/foo.ts',
+            'packages/foo/src/bar.ts',
+            'apps/bar/lib/x.rb',
+            'pkg/foo.go',
+            'src/spec/gates.ts',
+            'packages/foo/spec/x.rb',
+            'src/testing.ts',
+        ]
         for (const p of notTests) {
             expect(isTestPath(p), p).toBe(false)
         }
+    })
+
+    it('needs a test suffix inside a nested spec/ directory', () => {
+        expect(isTestPath('src/spec/gates.test.ts')).toBe(true)
+        expect(isTestPath('packages/foo/spec/x_spec.rb')).toBe(true)
+    })
+
+    it('recognises mts, cts, type tests and pgTAP suffixes', () => {
+        for (const p of ['a.test.mts', 'a.spec.cts', 'a.test-d.ts', 'supabase/db/a.test.sql', 'db/a.spec.sql']) {
+            expect(hasTestSuffix(p), p).toBe(true)
+            expect(isTestPath(p), p).toBe(true)
+        }
+        expect(hasTestSuffix('tests/fixtures/user.json')).toBe(false)
+    })
+
+    const segment = fc.stringMatching(/^[a-z][a-z0-9-]{0,7}$/)
+    const OWNED = new Set(['tests', 'test', '__tests__', '__mocks__', 'spec'])
+
+    it('property: a test suffix makes a test path wherever it sits', () => {
+        fc.assert(
+            fc.property(
+                fc.array(segment, {maxLength: 4}),
+                segment,
+                fc.constantFrom('.test.ts', '.spec.js', '_test.go', '.test.sql'),
+                (dirs, base, suffix) => {
+                    expect(isTestPath([...dirs, base + suffix].join('/'))).toBe(true)
+                }
+            )
+        )
+    })
+
+    it('property: a non-test directory prefix never turns a non-test into a test', () => {
+        fc.assert(
+            fc.property(
+                fc.array(segment, {minLength: 1, maxLength: 3}),
+                fc.array(segment, {maxLength: 3}),
+                segment,
+                (prefix, dirs, base) => {
+                    fc.pre(!prefix.some((d) => OWNED.has(d)))
+                    const rel = [...dirs, `${base}.ts`].join('/')
+                    fc.pre(!isTestPath(rel))
+                    expect(isTestPath([...prefix, rel].join('/'))).toBe(false)
+                }
+            )
+        )
     })
 })
 
@@ -60,8 +117,8 @@ describe('isDocsPath (ports _is_docs_path)', () => {
     })
 })
 
-describe('isMutableSrc + mutationScope (Δ O — ports mutation-gate T3a/b/c)', () => {
-    it('T3c: mixed src+filtered → scope keeps mutable src, drops test/types/data/index', () => {
+describe('isMutableSrc', () => {
+    it('keeps mutable src, drops test/types/data/index', () => {
         const changed = [
             'src/foo.ts',
             'src/foo.test.ts',
@@ -72,7 +129,7 @@ describe('isMutableSrc + mutationScope (Δ O — ports mutation-gate T3a/b/c)', 
             'src/index.ts',
             'src/feature/index.ts',
         ]
-        const scope = mutationScope(changed)
+        const scope = changed.filter((f) => isMutableSrc(f))
         expect(scope).toContain('src/foo.ts')
         expect(scope).toContain('src/bar.ts')
         expect(scope).not.toContain('src/foo.test.ts')
@@ -83,23 +140,10 @@ describe('isMutableSrc + mutationScope (Δ O — ports mutation-gate T3a/b/c)', 
         expect(scope).not.toContain('src/feature/index.ts')
     })
 
-    it('T3a: docs-only changes → empty scope (no-mutable-changes)', () => {
-        expect(mutationScope(['docs/readme.md', 'README.md'])).toEqual([])
-    })
-
-    it('T3b: only test/d.ts/types/data/index changes → empty scope', () => {
-        const changed = ['src/foo.test.ts', 'src/types/x.d.ts', 'src/data/y.ts', 'src/index.ts']
-        expect(mutationScope(changed)).toEqual([])
-    })
-
     it('excludes files outside src/ and non-.ts files', () => {
         expect(isMutableSrc('lib/foo.ts')).toBe(false)
         expect(isMutableSrc('src/foo.js')).toBe(false)
         expect(isMutableSrc('src/foo.ts')).toBe(true)
-    })
-
-    it('de-duplicates while preserving order', () => {
-        expect(mutationScope(['src/a.ts', 'src/a.ts', 'src/b.ts'])).toEqual(['src/a.ts', 'src/b.ts'])
     })
 })
 
@@ -142,10 +186,5 @@ describe('mutation roots (A4)', () => {
         expect(isMutableSrc('app/page.test.ts', ['app'])).toBe(false)
         expect(isMutableSrc('app/types/api.ts', ['app'])).toBe(false)
         expect(isMutableSrc('appendix/x.ts', ['app'])).toBe(false) // prefix, not dir
-    })
-
-    it('mutationScope filters by roots', () => {
-        const changed = ['app/page.ts', 'db/schema.ts', 'src/foo.ts', 'app/page.test.ts']
-        expect(mutationScope(changed, ['app', 'db'])).toEqual(['app/page.ts', 'db/schema.ts'])
     })
 })

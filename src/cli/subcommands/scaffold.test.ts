@@ -432,6 +432,8 @@ describe('runScaffold', () => {
             '.claude/projects/',
             '.claude-plugin-data/',
             '*.worktree',
+            'coverage/',
+            'reports/mutation/',
         ]) {
             expect(lines).toContain(entry)
         }

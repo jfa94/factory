@@ -17,7 +17,7 @@ import {
 } from '../verifier/deterministic/tools.js'
 import {failedTestFiles, missingDeclaredModules, testEvidence, type TestEvidence} from './test-evidence.js'
 import {diffScopedTestFiles} from '../verifier/deterministic/scope.js'
-import {isVitestRunnable} from '../verifier/deterministic/strategies/test.js'
+import {isDelegableTest} from '../verifier/deterministic/strategies/test.js'
 import {deriveTddVerdict, classifyCommit} from '../verifier/deterministic/tdd-classify.js'
 import type {GateId} from '../verifier/deterministic/gate-id.js'
 import {isTddExempt} from '../verifier/deterministic/tdd-exempt.js'
@@ -360,11 +360,15 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                 JSON.stringify(item)
             ),
         }
+        if (!delegated && tests.executed === 0) {
+            report.passed = false
+            report.details.push('No test executed: the test command ran zero tests.')
+        }
         if (stage === 'tests') {
             if (delegated) {
                 const files = diffScopedTestFiles(await tools.git.changedFiles(run.task_base_sha, {cwd: run.worktree}))
                 report.red = 'delegated-to-ci'
-                report.details.push(`Delegated to CI: ${files.filter((file) => !isVitestRunnable(file)).join(', ')}`)
+                report.details.push(`Delegated to CI: ${files.filter(isDelegableTest).join(', ')}`)
             } else if (!report.passed && tests.executed > 0 && tests.assertionFailure) {
                 report.red = 'assertion'
             } else if (
@@ -461,12 +465,19 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         ) {
             return false
         }
+        // Whitespace runs compare as one space, so a re-indented quote still matches.
+        const squash = (text: string): string => text.replace(/\s+/g, ' ').trim()
+        const quote = squash(claim.quote)
+        if (quote === '') {
+            return false
+        }
         const source = await this.checked('git', ['show', `HEAD:${claim.file}`], worktree)
-        return source
-            .split('\n')
-            .slice(Math.max(0, claim.line - 3), claim.line + 2)
-            .join('\n')
-            .includes(claim.quote)
+        return squash(
+            source
+                .split('\n')
+                .slice(Math.max(0, claim.line - 3), claim.line + 2)
+                .join('\n')
+        ).includes(quote)
     }
     async databaseChanged(run: FeatureRun, base: string): Promise<boolean> {
         return (await this.checked('git', ['diff', '--name-only', `${base}...HEAD`], run.worktree))

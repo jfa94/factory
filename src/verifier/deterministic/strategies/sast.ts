@@ -9,8 +9,9 @@
  *     go|cargo|deno test, bundle exec rspec; else "unallowed_runner").
  *
  * No securityCommand ⇒ SKIP "no-security-command" (bash exit 2 / skip — never a
- * fail). observed = command exit 0. `securityAllowFailures` makes a non-zero exit
- * non-blocking (observed:true with a recorded note). `securityRedactFindings`
+ * fail). observed = command exit 0. `securityAllowFailures` makes exit 1 (findings, for
+ * semgrep and the test runners alike) non-blocking; any other non-zero exit means the
+ * scanner could not run and still fails. `securityRedactFindings`
  * (default true) scrubs the captured stdout/stderr via the frozen redactSecrets
  * BEFORE the detail is surfaced/persisted (Δ K, M14).
  */
@@ -85,7 +86,7 @@ export const sastStrategy: GateStrategy<GateTools> = {
         if (clean) {
             return ran('sast', true, `security ${detail}`)
         }
-        if (ctx.config.quality.securityAllowFailures) {
+        if (ctx.config.quality.securityAllowFailures && result.code === 1) {
             // Non-blocking: findings recorded but do not fail the conjunction (bash exit 0
             // with allow_failures, ok=false recorded). We mark observed:true so the merge gate
             // is not blocked, and name the non-blocking decision in the detail.

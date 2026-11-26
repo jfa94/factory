@@ -32,6 +32,7 @@ import {parseArgs, optionalString} from '../args.js'
 import {emitJson, emitHelp} from '../io.js'
 import {createLogger, nonNull} from '../../shared/index.js'
 import {STRYKER_CONFIG_BASENAMES} from '../../shared/gate-config-names.js'
+import {detectPackageManager} from '../../shared/package-manager.js'
 import {
     DefaultGitClient,
     DefaultGhClient,
@@ -128,6 +129,9 @@ const GITIGNORE_ENTRIES = [
     '# factory plugin state',
     '.claude-plugin-data/',
     '*.worktree',
+    '# factory gate output',
+    'coverage/',
+    'reports/mutation/',
 ]
 
 /** Injectable inputs to the scaffold CORE (the `run(argv)` wrapper wires real ones). */
@@ -466,11 +470,6 @@ interface WorkflowFacts {
     readonly scripts: Readonly<Record<string, string>>
     readonly hasNextDep: boolean
     readonly nodeRuntime: NodeRuntime
-}
-
-/** Lockfile-detect the package manager: a `pnpm-lock.yaml` means pnpm, anything else npm. */
-function detectPackageManager(targetRoot: string): 'pnpm' | 'npm' {
-    return existsSync(join(targetRoot, 'pnpm-lock.yaml')) ? 'pnpm' : 'npm'
 }
 
 /** Lockfile-detect the package manager + read the scripts/next facts from package.json. */

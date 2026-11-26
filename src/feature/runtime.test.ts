@@ -423,6 +423,9 @@ describe('feature runtime external evidence', () => {
         expect(await f.runtime.citation('/repo', claim)).toBe(true)
         expect(await f.runtime.citation('/repo', {...claim, quote: 'not present in source'})).toBe(false)
         expect(await f.runtime.citation('/repo', {...claim, file: '../outside'})).toBe(false)
+        expect(await f.runtime.citation('/repo', {...claim, quote: '  return\t  requestedValue\n'})).toBe(true)
+        expect(await f.runtime.citation('/repo', {...claim, quote: 'line\n   return requestedValue'})).toBe(true)
+        expect(await f.runtime.citation('/repo', {...claim, quote: ' '.repeat(10)})).toBe(false)
         f.command.mockImplementation((_name, args) => reply(args[0] === 'ls-tree' ? '' : 'return requestedValue'))
         expect(await f.runtime.citation('/repo', claim)).toBe(false)
         f.command.mockResolvedValue(response('supabase/migrations/001.sql'))
@@ -601,6 +604,26 @@ describe('feature runtime external evidence', () => {
         )
         expect(result.passed).toBe(false)
         expect(result.details).toContain('E2E: timed out after 60 min')
+    })
+    it('fails a check whose test command ran zero tests', async () => {
+        const f = setup()
+        f.command.mockImplementation((_name: string, args: readonly string[]) =>
+            reply(
+                args[0] === 'rev-parse' || args[0] === 'merge-base'
+                    ? sha
+                    : args[0] === 'ls-tree'
+                      ? '.factory/gates.json'
+                      : args[0] === 'show'
+                        ? JSON.stringify(validContract())
+                        : ''
+            )
+        )
+        vi.mocked(defaultGateTools).mockReturnValueOnce(
+            makeFakeTools({vitest: new FakeVitest(proc(0, '      Tests  3 skipped (3)'))})
+        )
+        const result = await f.runtime.checks(run, 'feature-check')
+        expect(result.passed).toBe(false)
+        expect(result.details).toContain('No test executed: the test command ran zero tests.')
     })
     it('reads the gate contract from the spec base, never the worktree copy', async () => {
         const f = setup()

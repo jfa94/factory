@@ -10,7 +10,7 @@
 import {contractCommand} from '../gate-contract.js'
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran, skip} from '../strategy.js'
-import {diffScopedTestFiles} from '../scope.js'
+import {diffScopedTestFiles, hasTestSuffix} from '../scope.js'
 import {GATE_TIMEOUT_MS, timeoutNote, type GateTools} from '../tools.js'
 import {excerpt, procOutcome} from './proc-strategy.js'
 
@@ -22,6 +22,11 @@ import {excerpt, procOutcome} from './proc-strategy.js'
  */
 export function isVitestRunnable(file: string): boolean {
     return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(file) && !file.endsWith('.d.ts')
+}
+
+/** A scoped test vitest cannot run but CI can: a real test suffix outside the JS family. */
+export function isDelegableTest(file: string): boolean {
+    return !isVitestRunnable(file) && hasTestSuffix(file)
 }
 
 export const testStrategy: GateStrategy<GateTools> = {
@@ -43,13 +48,10 @@ export const testStrategy: GateStrategy<GateTools> = {
         const scoped =
             ctx.full === true ? [] : diffScopedTestFiles(await ctx.tools.git.changedFiles(base, {cwd: ctx.worktree}))
         const runnable = scoped.filter(isVitestRunnable)
-        // Only non-JS/TS tests changed (e.g. pure pgTAP, Go, declaration files):
-        // vitest can't execute them and "nothing ran" must never read as "passed".
-        // Skip so the gate is excluded from the conjunction — the same mechanism
-        // mutation/coverage/lint use for "not applicable". The tdd gate owns test
-        // EXISTENCE; non-JS green-ness is delegated to the reviewer panel + the
-        // target repo's own CI (which runs pgTAP / Go / etc.).
-        if (scoped.length > 0 && runnable.length === 0) {
+        // Only non-JS tests changed (pgTAP, Go): vitest cannot run them, so they are left to
+        // the repo's CI. Fixtures, notes and declaration files are not tests: with nothing
+        // runnable or delegable the suite runs un-scoped, and "nothing ran" never passes.
+        if (runnable.length === 0 && scoped.some(isDelegableTest)) {
             return skip('test', 'no-vitest-runnable-tests-in-scope')
         }
         const result = await ctx.tools.vitest.run(runnable, {cwd: ctx.worktree})

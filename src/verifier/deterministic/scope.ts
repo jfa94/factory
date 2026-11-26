@@ -4,57 +4,44 @@
  * THE single source of truth for "is this a test path?" and "is this a mutable
  * source file?", shared by the tdd, mutation, and test strategies. Ported VERBATIM
  * from the bash gate-math oracle so the classification is byte-for-byte the same:
- *   - {@link isTestPath} ← `is_test_path` in bin/pipeline-lib.sh:940 (the suffix +
- *     directory matrix: *.test.<ext>, *.spec.<ext>, *_test.<ext>, *Test.<ext>,
- *     *Tests.<ext>, *_spec.rb, and tests/|test/|spec/|__tests__/ at root AND
- *     per-package).
- *   - {@link isMutableSrc} ← the local mutation-gate exclusion filter
- *     (bin/pipeline-mutation-gate:91-92): src/**\/*.ts MINUS
- *     `\.(test|spec|d)\.ts$`, `/types/`, `/data/`, `/index\.ts$`.
+ *   - {@link isTestPath}: a test suffix ({@link hasTestSuffix}) or a test-owned location.
+ *   - {@link isMutableSrc}: `<root>/**\/*.ts` MINUS `\.(test|spec|d)\.ts$`, `/types/`,
+ *     `/data/`, `/index\.ts$` (scaffold's "has mutable source" probe).
  *
- * Pure string functions — no I/O, deterministic. The mutation-scope COMPUTATION
- * ({@link mutationScope}) takes the already-diffed file list (the git probe owns
- * the `diff --diff-filter=AM origin/<base>...HEAD` shell-out) and applies the
- * glob + exclusion filter. CI's shard helper also takes `.tsx` and a repo exclude list.
+ * Pure string functions — no I/O, deterministic. The mutation gate's scope is CI's own
+ * (`mutation-scope.ts`).
  */
 
 /**
- * Classify a path as a test file. Ported from `is_test_path`
- * (bin/pipeline-lib.sh:940). Covers suffix patterns across ts/tsx/js/jsx/mjs/cjs/
- * py/rb/go/rs (`.test.`/`.spec.`), Go/Python/Ruby/Elixir `_test.`, Java/Kotlin/PHP
- * `*Test.`, Swift/C# `*Tests.`, RSpec `*_spec.rb`, and the directory patterns
- * tests/ test/ spec/ __tests__/ at the repo root and nested per-package.
+ * Does the file name carry a test suffix? `.test.`/`.spec.` across the JS family, py, rb,
+ * go, rs and sql (pgTAP), `.test-d.ts`, Go/Python/Ruby/Elixir `_test.`, Java/Kotlin/PHP
+ * `*Test.`, Swift/C# `*Tests.` and RSpec `*_spec.rb`.
+ */
+export function hasTestSuffix(file: string): boolean {
+    return (
+        /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|rb|go|rs|sql)$/.test(file) ||
+        file.endsWith('.test-d.ts') ||
+        /_test\.(go|py|rb|exs)$/.test(file) ||
+        /Test\.(java|kt|php)$/.test(file) ||
+        /Tests\.(swift|cs)$/.test(file) ||
+        file.endsWith('_spec.rb')
+    )
+}
+
+/**
+ * Classify a path as a test file: a test suffix, or a test-owned location — a root `spec/`,
+ * a `tests/`, `test/`, `__tests__/` or `__mocks__/` directory at any depth, or a
+ * `test-utils.*`, `vitest.setup.*` or `jest.setup.*` helper. A nested `spec/` (`src/spec/`)
+ * is ordinary source; its files need a test suffix.
  */
 export function isTestPath(file: string): boolean {
-    // Suffix-based: .test.<ext> / .spec.<ext>
-    if (/\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs)$/.test(file)) {
+    if (hasTestSuffix(file) || file.startsWith('spec/')) {
         return true
     }
-    // Suffix-based: _test.<ext> (Go, Python, Ruby, Elixir)
-    if (/_test\.(go|py|rb|exs)$/.test(file)) {
+    if (/(^|\/)(tests|test|__tests__|__mocks__)\//.test(file)) {
         return true
     }
-    // Suffix-based: *Test.<ext> (Java, Kotlin, PHP)
-    if (/Test\.(java|kt|php)$/.test(file)) {
-        return true
-    }
-    // Suffix-based: *Tests.<ext> (Swift, C#)
-    if (/Tests\.(swift|cs)$/.test(file)) {
-        return true
-    }
-    // Suffix-based: *_spec.rb (RSpec)
-    if (file.endsWith('_spec.rb')) {
-        return true
-    }
-    // Directory-based — root layout (no leading dir).
-    if (/^(tests|test|spec|__tests__)\//.test(file)) {
-        return true
-    }
-    // Directory-based — nested / per-package (monorepo) layout.
-    if (/\/(tests|test|spec|__tests__)\//.test(file)) {
-        return true
-    }
-    return false
+    return /(^|\/)(test-utils|vitest\.setup|jest\.setup)\.[^/]+$/.test(file)
 }
 
 /**
@@ -101,20 +88,6 @@ export function isMutableSrc(file: string, roots: readonly string[] = ['src']): 
         return false
     }
     return true
-}
-
-/**
- * Compute the blob-scoped mutation rollup scope (Δ O) from the AM-diffed file
- * list. Applies {@link isMutableSrc} to each path and returns the survivors,
- * de-duplicated and order-preserving (the git probe produced `changedFiles` via
- * `diff --diff-filter=AM origin/<base>...HEAD`). Narrower than CI's shard helper:
- * `.ts` only, no `.factory/mutation-exclude.json` (Decision 75 amendment, 2026-10-29).
- *
- * An EMPTY result means "no mutable changes" — the mutation strategy treats that
- * as a SKIP, never a pass-by-default.
- */
-export function mutationScope(changedFiles: readonly string[], roots: readonly string[] = ['src']): string[] {
-    return filterDedup(changedFiles, (f) => isMutableSrc(f, roots))
 }
 
 /**

@@ -14,9 +14,9 @@ function ctx(tools: GateTools, config: Config = defaultConfig()): StrategyContex
     return {runId: 'r', taskId: 't', worktree: '/wt', baseRef: 'staging', config, tools}
 }
 
-/** A git probe with origin/staging present + the given changed files. */
-function probe(changed: readonly string[]) {
-    return new FakeGitProbe({refs: {'origin/staging': 'sha-base'}, changedFiles: changed})
+/** A git probe with origin/staging present + the given mutation scope. */
+function probe(scope: readonly string[]) {
+    return new FakeGitProbe({refs: {'origin/staging': 'sha-base'}, mutationScope: scope})
 }
 
 describe('scorePasses (T8 strict float — the boundary oracle)', () => {
@@ -30,10 +30,19 @@ describe('scorePasses (T8 strict float — the boundary oracle)', () => {
 
 describe('mutationStrategy (Δ O)', () => {
     it('T3a/T3b: empty mutable scope → SKIP no-mutable-changes', async () => {
-        const tools = makeFakeTools({git: probe(['docs/x.md', 'src/foo.test.ts'])})
+        const tools = makeFakeTools({git: probe([])})
         const out = await mutationStrategy.run(ctx(tools))
         expect(out.kind).toBe('skip')
         expect((out as GateSkip).reason).toBe('no-mutable-changes')
+    })
+
+    it('asks the probe for the contract roots and mutates exactly its patterns', async () => {
+        const git = probe(['src/a.ts:3-9', 'src/b.tsx'])
+        const stryker = new FakeStryker(strykerResult({code: 0, score: 90}))
+        const out = await mutationStrategy.run(ctx(makeFakeTools({git, stryker})))
+        expect((out as GateRan).evidence.observed).toBe(true)
+        expect(git.lastMutationRoots).toEqual(['src'])
+        expect(stryker.calls.at(-1)).toEqual(['src/a.ts:3-9', 'src/b.tsx'])
     })
 
     it('no stryker binary in the worktree → SKIP no-mutation-binary (not applicable)', async () => {
@@ -41,6 +50,15 @@ describe('mutationStrategy (Δ O)', () => {
         const out = await mutationStrategy.run(ctx(tools))
         expect(out.kind).toBe('skip')
         expect((out as GateSkip).reason).toBe('no-mutation-binary')
+    })
+
+    it('a stryker binary hoisted to a parent node_modules counts as present', async () => {
+        const tools = makeFakeTools({
+            git: probe(['src/foo.ts']),
+            fs: new FakeFs(['../node_modules/.bin/stryker', '.stryker.config.json']),
+            stryker: new FakeStryker(strykerResult({code: 0, score: 90})),
+        })
+        expect((await mutationStrategy.run(ctx(tools))).kind).toBe('ran')
     })
 
     it('stryker binary present but NO config → SKIP no-mutation-config', async () => {

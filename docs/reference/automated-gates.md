@@ -27,7 +27,14 @@ with `origin/<base branch>`.
 | `feature-check` | as `slice-check`, plus Playwright when the run has `--e2e`      | full suite | merge-base with base branch |
 
 Each check must execute exactly one test command; executed-test counts are part
-of the evidence. The `tdd` gate id is not run as a gate strategy by the feature
+of the evidence. Counts are read from Vitest's last `Tests` summary (summed across
+packages when `pnpm -r` or turbo prefix each one) or Deno's final `ok | N passed`
+line. A recognised summary with zero executed tests fails the check, so it goes to
+repair; output with no recognised summary parks the run as an environment fault.
+A test path is a file with a test suffix, or any file under a root `spec/`
+directory, a `tests/`, `test/`, `__tests__/` or `__mocks__/` directory, or a
+`test-utils.*`, `vitest.setup.*` or `jest.setup.*` helper; under a nested `spec/`
+directory only suffixed files count. The `tdd` gate id is not run as a gate strategy by the feature
 engine; ordering is checked directly at `task-check` (see
 [The TDD check](#the-tdd-check)).
 
@@ -35,11 +42,11 @@ engine; ordering is checked directly at `task-check` (see
 
 The tests stage expects failing tests. It records one of three RED kinds:
 
-| RED kind                  | Condition                                                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `assertion`               | At least one test executed and an assertion failed.                                                                                                           |
-| `missing-declared-module` | Vitest failed to load a test because an import is missing, and the missing file is declared by the task and absent at the task base.                          |
-| `delegated-to-ci`         | Every changed test file is one vitest cannot run (pgTAP, Go, and similar). Their pass/fail is left to the PR's CI; the files are listed in the check details. |
+| RED kind                  | Condition                                                                                                                                                                                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `assertion`               | At least one test executed and an assertion failed.                                                                                                                                                                                                       |
+| `missing-declared-module` | Vitest failed to load a test because an import is missing, and the missing file is declared by the task and absent at the task base.                                                                                                                      |
+| `delegated-to-ci`         | No changed test file is one vitest can run, and at least one carries a test suffix (pgTAP, Go, and similar). Their pass/fail is left to the PR's CI; those files are listed in the check details. Fixtures, notes and `.d.ts` files alone never delegate. |
 
 Any RED kind also requires every commit since the task base to be a tagged
 test-only commit. Exempt tasks skip this requirement.
@@ -111,12 +118,13 @@ failure. So:
   subset; the evidence detail names the excluded count (e.g. `diff-scoped (1 test
 file(s)); 1 non-vitest file(s) not executed`). Non-runnable files are left to
   the target repo's own CI and the reviewer panel.
-- **Pure non-JS/non-runnable change** (the diff scoped one or more test files but
-  **none** are vitest-runnable, e.g. a pgTAP-only commit or a `tests/globals.d.ts`
-  change): "nothing ran" must never read as "passed", so the gate is **skipped**
-  (`no-vitest-runnable-tests-in-scope`), excluded from the conjunction exactly like
-  `coverage` when no summaries are present. The `tdd` gate owns test _existence_;
-  non-JS green-ness is delegated to the reviewer panel and the repo's own CI.
+- **Pure non-JS change** (none of the scoped test files is vitest-runnable and at
+  least one has a test suffix, e.g. a pgTAP-only commit): the gate is **skipped**
+  (`no-vitest-runnable-tests-in-scope`) and the RED is `delegated-to-ci`; non-JS
+  green-ness is left to the reviewer panel and the repo's own CI.
+- **Only fixtures, notes or declarations** (`tests/fixtures/user.json`,
+  `tests/globals.d.ts`): nothing is delegable, so vitest runs un-scoped and an
+  absent failing test means there is no RED.
 - **No test files in the diff:** the run is un-scoped (full suite).
 
 Diff scoping applies only at the tests stage. Every other stage runs the full
@@ -232,7 +240,7 @@ preflight refuses to start when protection does not satisfy it. See
 | `tdd`      | Tests precede implementation on the unsquashed task history (test-before-impl commit ordering).                                                                                                                                                | An impl commit lands with no preceding failing-test commit.                                                                                                                     |
 | `coverage` | Measures head (task worktree) and base (ephemeral detached worktree) with vitest's json-summary coverage reporter; no metric (`lines`, `branches`, `functions`, `statements`) regressed by more than `quality.coverageRegressionTolerancePct`. | Either measurement fails (command error, summary missing/invalid), the base ref is unresolvable, or no coverage command is derivable from a non-vitest test command. See below. |
 | `mutation` | Mutation score (derived in-engine from the stock json report's per-file mutants) meets `quality.mutationScoreTarget`. Scope = mutable `.ts` under the contracted `gates.mutation.roots` (default `["src"]`).                                   | Score below target, or no score is derivable from a present report (non-empty scope).                                                                                           |
-| `sast`     | `quality.securityCommand` (allowlisted runners only) exits 0. Skipped when unset.                                                                                                                                                              | Findings present (unless `quality.securityAllowFailures`).                                                                                                                      |
+| `sast`     | `quality.securityCommand` (allowlisted runners only) exits 0. Skipped when unset.                                                                                                                                                              | Findings present (exit 1 is non-blocking under `quality.securityAllowFailures`), or any other non-zero exit.                                                                    |
 | `type`     | The project type-check passes.                                                                                                                                                                                                                 | Type errors.                                                                                                                                                                    |
 | `lint`     | The linter passes with zero warnings.                                                                                                                                                                                                          | Lint errors.                                                                                                                                                                    |
 | `build`    | The project builds.                                                                                                                                                                                                                            | Build fails.                                                                                                                                                                    |
@@ -305,12 +313,14 @@ failing verdict fails the check.
 ## The mutation gate in detail
 
 The mutation gate runs `stryker run --mutate <diff-scope> --cleanTempDir always`
-(scope = added/modified mutable `.ts` under the contracted **mutation roots** minus tests/types/data/index,
-mirroring CI) and reads `reports/mutation/mutation.json`. The temp dir is removed even after a
+(scope = CI's own: line ranges of modified hunks and whole added files, `.ts` and `.tsx`
+under the contracted **mutation roots**, minus tests/types/data/index, the repo exclude list
+and quarantined files) and reads `reports/mutation/mutation.json`. The temp dir is removed even after a
 failed run so its instrumented copies never reach the next lint or coverage gate.
 
 - **Mutable-source roots are contract data** ([Decision 75](../explanation/decisions.md#decision-75--mutation-ci-redesign-develop-only-warm-base-incremental-hash-shards-roots)).
-  `mutationScope` filters the diff to `.ts` files under the roots named by optional
+  The scope helper (`src/verifier/deterministic/mutation-scope.ts`, also bundled as the
+  CI shard script) limits the diff to the roots named by optional
   `gates.mutation.roots` in `.factory/gates.json` (default `["src"]`; plain
   repo-relative dirs, no globs; mutation gate only — the schema rejects `roots` on any
   other gate). `mutationRoots(contract)` (`src/verifier/deterministic/gate-contract.ts`)
@@ -430,6 +440,7 @@ review range matches a database path (`isDbPath`,
 `schema.prisma`, or any `*.sql` file.
 
 Every panel role must return a `claims` array (empty when clean). A claim's quote
-must appear within two lines of the cited line in the review snapshot; an invalid
+must appear within two lines of the cited line in the review snapshot (runs of whitespace
+compare as one space; a blank quote never matches); an invalid
 citation rejects that reviewer's result. Claims then go to independent
 confirmation, and only confirmed claims become repair feedback.

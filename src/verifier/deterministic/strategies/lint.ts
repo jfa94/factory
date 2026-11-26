@@ -11,7 +11,7 @@
 import {contractCommand} from '../gate-contract.js'
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {skip} from '../strategy.js'
-import type {GateTools} from '../tools.js'
+import {hasLocalBin, type GateTools} from '../tools.js'
 import {procOutcome} from './proc-strategy.js'
 
 /** eslint config filenames (flat + legacy) that mark lint as opted-in. */
@@ -30,7 +30,7 @@ export const ESLINT_CONFIGS = [
     '.eslintrc',
 ] as const
 
-/** Worktree-relative path the eslint binary resolves to after `npm install`. */
+/** Worktree-relative path the eslint binary resolves to after install (a parent's also counts). */
 export const ESLINT_BIN = 'node_modules/.bin/eslint'
 
 export const lintStrategy: GateStrategy<GateTools> = {
@@ -43,8 +43,7 @@ export const lintStrategy: GateStrategy<GateTools> = {
         if (command !== undefined) {
             return procOutcome('lint', `contract:${command.join(' ')}`, await ctx.tools.command.run(command, opts))
         }
-        const hasBin = await ctx.tools.fs.exists(ESLINT_BIN, opts)
-        if (!hasBin) {
+        if (!(await hasLocalBin(ctx.tools.fs, 'eslint', opts))) {
             return skip('lint', 'no-eslint-binary')
         }
         const hasConfig = await ctx.tools.fs.existsAny(ESLINT_CONFIGS, opts)

@@ -200,8 +200,10 @@ export interface FakeGitProbeOptions {
     readonly refs?: Record<string, string>
     /** Tree sha for treeSha() memoization. */
     readonly treeSha?: string
-    /** Changed files vs base (for diff-scoped unit + mutation scope). */
+    /** Changed files vs base (for diff-scoped unit tests). */
     readonly changedFiles?: readonly string[]
+    /** Mutation patterns returned by mutationScope(). */
+    readonly mutationScope?: readonly string[]
     /** Commits in base..HEAD, OLDEST-FIRST (the order the TDD gate classifies). */
     readonly commits?: readonly CommitInfo[]
     /** Optional base-specific commit ranges; falls back to `commits` when absent. */
@@ -214,6 +216,9 @@ export class FakeGitProbe implements GitProbe {
     private readonly refs: Map<string, string>
     private readonly tree: string
     private readonly changed: readonly string[]
+    private readonly scope: readonly string[]
+    /** Roots passed to the last mutationScope() call. */
+    lastMutationRoots: readonly string[] | undefined
     private readonly commitList: readonly CommitInfo[]
     private readonly commitsByBase: ReadonlyMap<string, readonly CommitInfo[]>
     private readonly commitsThrow: string | undefined
@@ -222,6 +227,7 @@ export class FakeGitProbe implements GitProbe {
         this.refs = new Map(Object.entries(opts.refs ?? {}))
         this.tree = opts.treeSha ?? 'tree-0'
         this.changed = opts.changedFiles ?? []
+        this.scope = opts.mutationScope ?? []
         this.commitList = opts.commits ?? []
         this.commitsByBase = new Map(Object.entries(opts.commitsByBase ?? {}))
         this.commitsThrow = opts.commitsThrow
@@ -245,6 +251,11 @@ export class FakeGitProbe implements GitProbe {
 
     changedFiles(_base: string, _opts: ToolRunOpts): Promise<readonly string[]> {
         return Promise.resolve(this.changed)
+    }
+
+    mutationScope(_base: string, roots: readonly string[], _opts: ToolRunOpts): Promise<readonly string[]> {
+        this.lastMutationRoots = roots
+        return Promise.resolve(this.scope)
     }
 
     commits(base: string, _taskId: string, _opts: ToolRunOpts): Promise<readonly CommitInfo[]> {

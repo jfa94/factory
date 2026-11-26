@@ -7407,29 +7407,17 @@ function renderLedger(run, live = {}) {
 import { relative, resolve as resolve5, sep as sep4 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
+function hasTestSuffix(file) {
+  return /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|rb|go|rs|sql)$/.test(file) || file.endsWith(".test-d.ts") || /_test\.(go|py|rb|exs)$/.test(file) || /Test\.(java|kt|php)$/.test(file) || /Tests\.(swift|cs)$/.test(file) || file.endsWith("_spec.rb");
+}
 function isTestPath(file) {
-  if (/\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs)$/.test(file)) {
+  if (hasTestSuffix(file) || file.startsWith("spec/")) {
     return true;
   }
-  if (/_test\.(go|py|rb|exs)$/.test(file)) {
+  if (/(^|\/)(tests|test|__tests__|__mocks__)\//.test(file)) {
     return true;
   }
-  if (/Test\.(java|kt|php)$/.test(file)) {
-    return true;
-  }
-  if (/Tests\.(swift|cs)$/.test(file)) {
-    return true;
-  }
-  if (file.endsWith("_spec.rb")) {
-    return true;
-  }
-  if (/^(tests|test|spec|__tests__)\//.test(file)) {
-    return true;
-  }
-  if (/\/(tests|test|spec|__tests__)\//.test(file)) {
-    return true;
-  }
-  return false;
+  return /(^|\/)(test-utils|vitest\.setup|jest\.setup)\.[^/]+$/.test(file);
 }
 
 // src/hooks/shell-bypass.ts

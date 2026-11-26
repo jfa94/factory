@@ -50,14 +50,14 @@ These are the keys the schema actually reads. Run `factory configure` to see liv
 
 ### Quality gates (`quality.*`)
 
-| Key                              | Default | Meaning                                               |
-| -------------------------------- | ------- | ----------------------------------------------------- |
-| `mutationScoreTarget`            | 80      | Min mutation score (%)                                |
-| `coverageRegressionTolerancePct` | 0.5     | Max coverage drop (pp) before the gate fails          |
-| `securityCommand`                | —       | Local `sast` gate command (unset: skipped)            |
-| `securityAllowFailures`          | false   | Treat security findings as non-blocking               |
-| `securityRedactFindings`         | true    | Redact secrets from the persisted findings artifact   |
-| `gateEnv`                        | {}      | Env vars injected into every gate command (CI parity) |
+| Key                              | Default | Meaning                                                      |
+| -------------------------------- | ------- | ------------------------------------------------------------ |
+| `mutationScoreTarget`            | 80      | Min mutation score (%)                                       |
+| `coverageRegressionTolerancePct` | 0.5     | Max coverage drop (pp) before the gate fails                 |
+| `securityCommand`                | —       | Local `sast` gate command (unset: skipped)                   |
+| `securityAllowFailures`          | false   | Treat findings (exit 1) as non-blocking; a crash still fails |
+| `securityRedactFindings`         | true    | Redact secrets from the persisted findings artifact          |
+| `gateEnv`                        | {}      | Env vars injected into every gate command (CI parity)        |
 
 > **`quality.gateEnv`** mirrors your CI build step's env so the verifier floor measures the
 > code, not a missing-env build crash. The gates run `build`/`test`/`type`/`lint`/`security`

@@ -2,12 +2,11 @@
  * WS6 — mutation gate strategy (blob-scoped rollup, Δ O).
  *
  * Ported from bin/pipeline-mutation-gate + templates/.github/workflows/
- * quality-gate.yml. Scope is narrower than CI's shard helper (`.ts` only, no repo
- * exclude list; Decision 75 amendment, 2026-10-29):
- *   1. Compute scope from `diff --diff-filter=AM origin/<base>...HEAD` glob
- *      `src/**\/*.ts` MINUS the exclusions (test/spec/d.ts, types/, data/, index.ts).
- *      EMPTY scope ⇒ SKIP "no-mutable-changes" (exit 0 in bash; here a GateSkip so
- *      it is excluded from the conjunction, never a default pass).
+ * quality-gate.yml. Scope is CI's own (`mutation-scope.ts`: changed line ranges and
+ * added files under the mutation roots, minus exclusions, the repo exclude list and
+ * quarantined files):
+ *   1. EMPTY scope ⇒ SKIP "no-mutable-changes" (a GateSkip, excluded from the
+ *      conjunction, never a default pass).
  *   2. Require origin/<base> to exist (else fail-closed "base-missing").
  *   3. Run stryker --mutate <csv>. A DERIVABLE score is authoritative over the exit
  *      code: a present report with a non-null score is compared against the target
@@ -31,8 +30,7 @@
  */
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran, skip} from '../strategy.js'
-import {mutationScope} from '../scope.js'
-import {MUTATION_TIMEOUT_MS, timeoutNote, type GateTools} from '../tools.js'
+import {hasLocalBin, MUTATION_TIMEOUT_MS, timeoutNote, type GateTools} from '../tools.js'
 import {mutationRoots} from '../gate-contract.js'
 import {STRYKER_CONFIG_BASENAMES} from '../../../shared/gate-config-names.js'
 import {excerpt} from './proc-strategy.js'
@@ -51,7 +49,7 @@ export function scorePasses(score: number, target: number): boolean {
  */
 export const STRYKER_CONFIGS = STRYKER_CONFIG_BASENAMES
 
-/** Worktree-relative path the stryker binary resolves to after `npm install`. */
+/** Worktree-relative path the stryker binary resolves to after install (a parent's also counts). */
 export const STRYKER_BIN = 'node_modules/.bin/stryker'
 
 /** Names the mutants a repair must kill; capped so the feedback stays readable. */
@@ -71,7 +69,7 @@ export const mutationStrategy: GateStrategy<GateTools> = {
         const opts = {cwd: ctx.worktree}
 
         // Applicability first: no stryker tooling/config ⇒ NOT APPLICABLE (skip).
-        if (!(await ctx.tools.fs.exists(STRYKER_BIN, opts))) {
+        if (!(await hasLocalBin(ctx.tools.fs, 'stryker', opts))) {
             return skip('mutation', 'no-mutation-binary')
         }
         if (!(await ctx.tools.fs.existsAny(STRYKER_CONFIGS, opts))) {
@@ -86,8 +84,7 @@ export const mutationStrategy: GateStrategy<GateTools> = {
             return ran('mutation', false, `base-missing: ${base} not found`)
         }
 
-        const changed = await ctx.tools.git.changedFiles(base, opts)
-        const scope = mutationScope(changed, mutationRoots(ctx.contract))
+        const scope = await ctx.tools.git.mutationScope(base, mutationRoots(ctx.contract), opts)
         if (scope.length === 0) {
             return skip('mutation', 'no-mutable-changes')
         }

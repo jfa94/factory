@@ -3660,6 +3660,12 @@ sees a check in progress restarts the clock, so a long mutation job never parks 
 queued, cancelled or unreported check does not. Resuming a `ci` park re-checks delivery
 before anything else.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - local mutation scope is CI's scope).** The follow-up
+above is done. The scope helpers moved from the shard script to
+`src/verifier/deterministic/mutation-scope.ts`; the script re-exports them and the local gate
+calls the same `diffScope` in the feature worktree. Both now mutate the same `.ts` and `.tsx`
+line ranges and added files, and both honour the exclude file and quarantine comments.
+
 ---
 
 ## Decision 76 — Prevent invalid specifications, TDD histories, and verifier associations

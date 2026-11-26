@@ -59,7 +59,7 @@ burn the three repair passes a boundary has, and a run could park on findings
 that were never real. So a claim must clear two checks first:
 
 1. **Citation.** Its quote must appear within two lines of the cited line in the
-   reviewed tree. A fabricated or misplaced citation rejects that reviewer's
+   reviewed tree; runs of whitespace compare as one space, and a blank quote never matches. A fabricated or misplaced citation rejects that reviewer's
    result, which is re-issued with the reason.
 2. **Independent confirmation.** A separate `finding-verifier` judges each claim,
    two per attempt, on a fresh snapshot. Only confirmed claims become repair

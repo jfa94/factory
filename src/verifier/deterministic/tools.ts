@@ -11,11 +11,15 @@
  * clipped payload (exec.ts ExecResult.truncated contract).
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs on internal derived paths (run/spec/state/repo/data dirs), never external input; runtime write-danger is covered by the TCB write-deny hook */
+import {execFileSync} from 'node:child_process'
+import {readFileSync} from 'node:fs'
 import {access, mkdtemp, readFile, rm, symlink, unlink} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import {at, exec, pathExists, type ExecResult} from '../../shared/index.js'
+import {detectPackageManager} from '../../shared/package-manager.js'
 import {escapeStrykerGlob} from './scope.js'
+import {diffScope, loadExcluded, type Git, type ReadText} from './mutation-scope.js'
 
 /** Common per-call options shared by the CLI wrappers. */
 export interface ToolRunOpts {
@@ -53,10 +57,12 @@ export interface GitProbe {
     treeSha(opts: ToolRunOpts): Promise<string>
     /**
      * Changed files vs the base (`git diff --name-only --diff-filter=AM
-     * <base>...HEAD`). Used for diff-scoped unit + blob-scoped mutation. The
-     * triple-dot is the symmetric-difference form CI uses.
+     * <base>...HEAD`). Used for diff-scoped unit tests. The triple-dot is the
+     * symmetric-difference form CI uses.
      */
     changedFiles(base: string, opts: ToolRunOpts): Promise<readonly string[]>
+    /** Stryker `--mutate` patterns for `<base>...HEAD` under `roots`: CI's own scope. */
+    mutationScope(base: string, roots: readonly string[], opts: ToolRunOpts): Promise<readonly string[]>
     /**
      * Commits in `<base>..HEAD`, OLDEST-FIRST, each with its classification inputs.
      * The probe owns the per-commit diff-tree (first-parent for merges) + the
@@ -101,7 +107,7 @@ export interface TscTool {
     typecheck(opts: ToolRunOpts): Promise<ProcResult>
 }
 
-/** eslint (+ dependency-cruiser where present) lint gate. */
+/** eslint lint gate (dependency-cruiser runs in CI only). */
 export interface EslintTool {
     lint(opts: ToolRunOpts): Promise<ProcResult>
 }
@@ -301,7 +307,7 @@ export type GateTool = 'vitest' | 'tsc' | 'eslint' | 'stryker'
  * guard would REJECT every pnpm install (the exact package manager whose npx
  * decoy this code exists to dodge). (2) The gate layer already executes
  * worktree-controlled code on this same trust boundary (`DefaultBuildTool` runs
- * `npm run build`; vitest/stryker honour worktree configs), so following a
+ * the build script; vitest/stryker honour worktree configs), so following a
  * `.bin` symlink crosses no privilege boundary the gates did not already cross.
  */
 export async function resolveLocalBin(
@@ -321,6 +327,12 @@ export async function resolveLocalBin(
         } // reached the filesystem root
         dir = parent
     }
+}
+
+/** Does `tool` resolve the way {@link runTool} will run it? Probes through `fs` so fakes work. */
+export async function hasLocalBin(fs: FsProbe, tool: GateTool, opts: ToolRunOpts): Promise<boolean> {
+    const found = await resolveLocalBin(opts.cwd, tool, (abs) => fs.exists(path.relative(opts.cwd, abs), opts))
+    return found !== null
 }
 
 /** A tool→local-bin resolver, injectable so the Default* tools unit-test without fs. */
@@ -385,7 +397,7 @@ export class DefaultVitestTool implements VitestTool {
         // scoped run — every file the scoped tests don't exercise reports 0% — a false
         // negative unrelated to whether the tests pass. Coverage is the coverage
         // gate's job (before/after summaries), never this gate's.
-        const args = ['run', '--coverage.enabled=false', ...files]
+        const args = ['run', '--coverage.enabled=false', '--allowOnly=false', ...files]
         return toProc(await runTool(this.resolve, 'vitest', args, opts, this.env))
     }
 }
@@ -414,12 +426,13 @@ export class DefaultEslintTool implements EslintTool {
     }
 }
 
-/** Default BuildTool: `npm run build`. */
+/** Default BuildTool: `<package manager> run build`, the manager detected from the worktree's lockfile. */
 export class DefaultBuildTool implements BuildTool {
     constructor(private readonly env: Record<string, string> = {}) {}
 
     async build(opts: ToolRunOpts): Promise<ProcResult> {
-        return toProc(await exec('npm', ['run', 'build'], {cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS}))
+        const manager = detectPackageManager(opts.cwd)
+        return toProc(await exec(manager, ['run', 'build'], {cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS}))
     }
 }
 
@@ -797,6 +810,28 @@ export class DefaultGitProbe implements GitProbe {
         }
         assertNotTruncated(r, 'git diff --name-only')
         return splitLines(r.stdout)
+    }
+
+    mutationScope(base: string, roots: readonly string[], opts: ToolRunOpts): Promise<readonly string[]> {
+        const git: Git = (args) =>
+            execFileSync('git', [...args], {
+                cwd: opts.cwd,
+                encoding: 'utf8',
+                maxBuffer: 64 * 1024 * 1024,
+                stdio: ['ignore', 'pipe', 'pipe'],
+            })
+        // Paths come from git output under validated mutation roots.
+
+        const read: ReadText = (file) => readFileSync(path.resolve(opts.cwd, file), 'utf8')
+        return Promise.resolve(
+            diffScope(
+                base,
+                roots,
+                git,
+                read,
+                loadExcluded(read, () => undefined)
+            )
+        )
     }
 
     async commits(base: string, taskId: string, opts: ToolRunOpts): Promise<readonly CommitInfo[]> {

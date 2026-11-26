@@ -1,0 +1,21 @@
+Scope: 2 of 3 workspace projects
+Scope: all 3 workspace projects
+Already up to date
+
+Done in 229ms using pnpm v11.21.0
+pkgs/a test$ /Users/Javier/Projects/factory-plugin/node_modules/.bin/vitest run --globals
+pkgs/b test$ /Users/Javier/Projects/factory-plugin/node_modules/.bin/vitest run --globals
+pkgs/a test:  RUN  v3.2.6 /private/var/folders/n4/c9ccd65j60q52bqgm8y936qr0000gn/T/tmp.urGEKClCvW/pkgs/a
+pkgs/b test:  RUN  v3.2.6 /private/var/folders/n4/c9ccd65j60q52bqgm8y936qr0000gn/T/tmp.urGEKClCvW/pkgs/b
+pkgs/a test:  ✓ x.test.js (2 tests) 1ms
+pkgs/b test:  ✓ x.test.js (2 tests) 1ms
+pkgs/b test:  Test Files  1 passed (1)
+pkgs/b test:       Tests  2 passed (2)
+pkgs/b test:    Start at  13:18:24
+pkgs/b test:    Duration  394ms (transform 12ms, setup 0ms, collect 4ms, tests 1ms, environment 0ms, prepare 55ms)
+pkgs/a test:  Test Files  1 passed (1)
+pkgs/a test:       Tests  2 passed (2)
+pkgs/a test:    Start at  13:18:24
+pkgs/a test:    Duration  395ms (transform 10ms, setup 0ms, collect 4ms, tests 1ms, environment 0ms, prepare 58ms)
+pkgs/a test: Done
+pkgs/b test: Done

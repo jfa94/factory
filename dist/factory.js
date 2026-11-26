@@ -6697,9 +6697,9 @@ var configureCommand = {
 
 // src/cli/subcommands/scaffold.ts
 import { mkdir as mkdir8, readFile as readFile8, rm as rm3, unlink as unlink3, writeFile as writeFile4 } from "node:fs/promises";
-import { existsSync as existsSync7 } from "node:fs";
+import { existsSync as existsSync8 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname5, join as join8, relative } from "node:path";
+import { dirname as dirname5, join as join9, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/git/protection.ts
@@ -6804,6 +6804,13 @@ var STRYKER_CONFIG_BASENAMES = [
   ".stryker.config.mjs",
   ".stryker.config.cjs"
 ];
+
+// src/shared/package-manager.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { join as join3 } from "node:path";
+function detectPackageManager(root) {
+  return existsSync4(join3(root, "pnpm-lock.yaml")) ? "pnpm" : "npm";
+}
 
 // src/git/exec-tools.ts
 function makeRunner(command) {
@@ -7103,7 +7110,7 @@ function injectGateEnvIntoWorkflow(text, gateEnv) {
 
 // src/verifier/deterministic/gate-contract.ts
 import { readFile as readFile2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // src/shared/command-allowlist.ts
 var SAFE_TOKEN = /^[A-Za-z0-9._/=:+-]+$/;
@@ -7267,7 +7274,7 @@ var GateContractSchema = external_exports.object({
 async function loadGateContract(rootAbs) {
   let raw;
   try {
-    raw = await readFile2(join3(rootAbs, GATE_CONTRACT_REL), "utf8");
+    raw = await readFile2(join4(rootAbs, GATE_CONTRACT_REL), "utf8");
   } catch (err) {
     if (isEnoent(err)) {
       return { state: "absent" };
@@ -7615,7 +7622,7 @@ function resolveNodeRuntimeDeclarations(declarations) {
 
 // src/feature/store.ts
 import { access as access2, mkdir as mkdir4, readFile as readFile3, readdir, rename as rename2, rm, writeFile } from "node:fs/promises";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 
 // src/feature/schema.ts
 import { createHash } from "node:crypto";
@@ -8313,12 +8320,12 @@ var FeatureStore = class {
     this.dataDir = dataDir;
   }
   dir(id) {
-    return join4(this.dataDir, "runs-v2", IdSchema.parse(id));
+    return join5(this.dataDir, "runs-v2", IdSchema.parse(id));
   }
   async read(id) {
     let raw;
     try {
-      raw = JSON.parse(await readFile3(join4(this.dir(id), "state.json"), "utf8"));
+      raw = JSON.parse(await readFile3(join5(this.dir(id), "state.json"), "utf8"));
     } catch (error) {
       if (isEnoent(error)) {
         throw new Error(
@@ -8349,7 +8356,7 @@ var FeatureStore = class {
   async scan() {
     let names;
     try {
-      names = await readdir(join4(this.dataDir, "runs-v2"));
+      names = await readdir(join5(this.dataDir, "runs-v2"));
     } catch (error) {
       if (isEnoent(error)) {
         return { runs: [], skipped: [] };
@@ -8384,8 +8391,8 @@ var FeatureStore = class {
       throw new Error("spec snapshot digest mismatch");
     }
     const dir = this.dir(run4.run_id);
-    await atomicWriteFile(join4(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
-    await atomicWriteFile(join4(dir, "ledger.md"), renderLedger(checked));
+    await atomicWriteFile(join5(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
+    await atomicWriteFile(join5(dir, "ledger.md"), renderLedger(checked));
   }
   /** `run stop` while the repository lock is held leaves this marker; the next advance parks. */
   async requestStop(id) {
@@ -8401,14 +8408,14 @@ var FeatureStore = class {
     await rm(this.stopMarker(id), { force: true });
   }
   stopMarker(id) {
-    return join4(this.dir(id), "stop-requested");
+    return join5(this.dir(id), "stop-requested");
   }
   async withRepo(repo, fn) {
-    const dir = join4(this.dataDir, "locks-v2");
+    const dir = join5(this.dataDir, "locks-v2");
     return withFileLock(
       {
         dir,
-        lockfile: join4(dir, digest(repo)),
+        lockfile: join5(dir, digest(repo)),
         label: repo,
         dirPolicy: "create",
         tuning: DEFAULT_FILE_LOCK_TUNING
@@ -8419,13 +8426,13 @@ var FeatureStore = class {
   async recordResult(id, attemptId, result) {
     const checked = ResultSchema.parse(result);
     await atomicWriteFile(
-      join4(this.dir(id), "results", `${IdSchema.parse(attemptId)}.json`),
+      join5(this.dir(id), "results", `${IdSchema.parse(attemptId)}.json`),
       JSON.stringify(checked)
     );
   }
   /** The brief each role reads; it sits beside the result file but never counts as one. */
   briefPath(id, attempt, role) {
-    return join4(
+    return join5(
       this.dataDir,
       "staged-v2",
       IdSchema.parse(id),
@@ -8443,12 +8450,12 @@ var FeatureStore = class {
    * (engine state stays read-only to agents). The file's existence is the submission.
    */
   stagedPaths(id, attempt, roles = attempt.roles) {
-    const dir = join4(this.dataDir, "staged-v2", IdSchema.parse(id), IdSchema.parse(attempt.id));
-    return Object.fromEntries(roles.map((role) => [role, join4(dir, `${IdSchema.parse(role)}.json`)]));
+    const dir = join5(this.dataDir, "staged-v2", IdSchema.parse(id), IdSchema.parse(attempt.id));
+    return Object.fromEntries(roles.map((role) => [role, join5(dir, `${IdSchema.parse(role)}.json`)]));
   }
   async stage(id, attempt, roles) {
     const paths = this.stagedPaths(id, attempt, roles);
-    await mkdir4(join4(this.dataDir, "staged-v2", id, attempt.id), { recursive: true });
+    await mkdir4(join5(this.dataDir, "staged-v2", id, attempt.id), { recursive: true });
     return paths;
   }
   /** Move a rejected role's staged file aside as evidence; the role's path is free for its re-issue. */
@@ -8573,8 +8580,8 @@ function renderLedger(run4, live = {}) {
 
 // src/cli/subcommands/target-settings.ts
 import { mkdir as mkdir5, readFile as readFile4 } from "node:fs/promises";
-import { existsSync as existsSync4 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync5 } from "node:fs";
+import { join as join6 } from "node:path";
 var log7 = createLogger("cli:target-settings");
 var FACTORY_TARGET_BASE_ALLOWLIST = [
   "Bash(factory:*)",
@@ -8690,14 +8697,14 @@ function mergeLocalSettings(existing, dataDirRules, packageManager) {
 }
 async function readUserSettings(home) {
   try {
-    return await readExistingSettings(join5(home, ".claude", "settings.json"));
+    return await readExistingSettings(join6(home, ".claude", "settings.json"));
   } catch (error) {
     log7.warn(`~/.claude/settings.json is unreadable; no user statusline to chain: ${error.message}`);
     return {};
   }
 }
 async function readExistingSettings(path3) {
-  if (!existsSync4(path3)) {
+  if (!existsSync5(path3)) {
     return {};
   }
   const raw = await readFile4(path3, "utf8");
@@ -8711,11 +8718,11 @@ async function readExistingSettings(path3) {
   return {};
 }
 async function ensureTargetSettings(opts) {
-  const dir = join5(opts.targetRoot, ".claude");
-  const path3 = join5(dir, "settings.json");
-  const localPath = join5(dir, "settings.local.json");
-  const created = !existsSync4(path3);
-  const localCreated = !existsSync4(localPath);
+  const dir = join6(opts.targetRoot, ".claude");
+  const path3 = join6(dir, "settings.json");
+  const localPath = join6(dir, "settings.local.json");
+  const created = !existsSync5(path3);
+  const localCreated = !existsSync5(localPath);
   const [existing, existingLocal, user] = await Promise.all([
     readExistingSettings(path3),
     readExistingSettings(localPath),
@@ -8759,34 +8766,22 @@ async function ensureTargetSettings(opts) {
 }
 
 // src/cli/subcommands/scaffold-gates.ts
-import { existsSync as existsSync5, readdirSync, statSync } from "node:fs";
+import { existsSync as existsSync6, readdirSync, statSync } from "node:fs";
 import { mkdir as mkdir6, readFile as readFile6, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname as dirname3, join as join6 } from "node:path";
+import { dirname as dirname3, join as join7 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
+function hasTestSuffix(file) {
+  return /\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|rb|go|rs|sql)$/.test(file) || file.endsWith(".test-d.ts") || /_test\.(go|py|rb|exs)$/.test(file) || /Test\.(java|kt|php)$/.test(file) || /Tests\.(swift|cs)$/.test(file) || file.endsWith("_spec.rb");
+}
 function isTestPath(file) {
-  if (/\.(test|spec)\.(ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs)$/.test(file)) {
+  if (hasTestSuffix(file) || file.startsWith("spec/")) {
     return true;
   }
-  if (/_test\.(go|py|rb|exs)$/.test(file)) {
+  if (/(^|\/)(tests|test|__tests__|__mocks__)\//.test(file)) {
     return true;
   }
-  if (/Test\.(java|kt|php)$/.test(file)) {
-    return true;
-  }
-  if (/Tests\.(swift|cs)$/.test(file)) {
-    return true;
-  }
-  if (file.endsWith("_spec.rb")) {
-    return true;
-  }
-  if (/^(tests|test|spec|__tests__)\//.test(file)) {
-    return true;
-  }
-  if (/\/(tests|test|spec|__tests__)\//.test(file)) {
-    return true;
-  }
-  return false;
+  return /(^|\/)(test-utils|vitest\.setup|jest\.setup)\.[^/]+$/.test(file);
 }
 function isDocsPath(file) {
   if (file.startsWith("docs/")) {
@@ -8814,9 +8809,6 @@ function isMutableSrc(file, roots = ["src"]) {
     return false;
   }
   return true;
-}
-function mutationScope(changedFiles, roots = ["src"]) {
-  return filterDedup(changedFiles, (f) => isMutableSrc(f, roots));
 }
 function diffScopedTestFiles(changedFiles) {
   return filterDedup(changedFiles, isTestPath);
@@ -8850,9 +8842,159 @@ function skip(gate, reason) {
 }
 
 // src/verifier/deterministic/tools.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { access as access3, mkdtemp, readFile as readFile5, rm as rm2, symlink, unlink as unlink2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path2 from "node:path";
+
+// src/verifier/deterministic/mutation-scope.ts
+import { execFileSync } from "node:child_process";
+import { readFileSync as readFileSync3 } from "node:fs";
+var HUNK_PADDING = 2;
+var readUtf8 = (path3) => {
+  return readFileSync3(path3, "utf8");
+};
+var EXCLUDE_FILE = ".factory/mutation-exclude.json";
+var EXCLUDED = [
+  /\.(?:test|spec)\.tsx?$/,
+  /\.d\.ts$/,
+  /(?:^|\/)types\//,
+  /(?:^|\/)data\//,
+  /(?:^|\/)index\.ts$/,
+  /(?:^|\/)(?:types|[^/]+-types)\.ts$/,
+  /(?:^|\/)app\/(?:robots|sitemap)\.ts$/
+];
+function isMutablePath(path3, excluded = /* @__PURE__ */ new Set()) {
+  return /\.tsx?$/.test(path3) && !excluded.has(path3) && EXCLUDED.every((pattern) => !pattern.test(path3));
+}
+var noteStderr = (message) => {
+  process.stderr.write(`${message}
+`);
+};
+function loadExcluded(readText = readUtf8, note = noteStderr) {
+  let text;
+  try {
+    text = readText(EXCLUDE_FILE);
+  } catch (cause) {
+    if (cause.code === "ENOENT") {
+      note(`mutation scope: ${EXCLUDE_FILE} not found; applying no exclusions`);
+      return /* @__PURE__ */ new Set();
+    }
+    throw new Error(`mutation scope: cannot read ${EXCLUDE_FILE}`, { cause });
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    throw new Error(`mutation scope: ${EXCLUDE_FILE} is not valid JSON`, { cause });
+  }
+  if (!Array.isArray(parsed) || !parsed.every((entry) => typeof entry === "string")) {
+    throw new Error(`mutation scope: ${EXCLUDE_FILE} must be a JSON array of path strings`);
+  }
+  const bad = parsed.find(
+    (entry) => entry !== entry.trim() || entry.includes("\\") || !/\.tsx?$/.test(entry) || /[*?]/.test(entry) || entry.split("/").some((segment2) => segment2 === "" || segment2 === "." || segment2 === "..")
+  );
+  if (bad !== void 0) {
+    throw new Error(
+      `mutation scope: ${EXCLUDE_FILE} entry ${JSON.stringify(bad)} must be a repo-relative file path like src/a.ts`
+    );
+  }
+  return new Set(parsed);
+}
+function isQuarantined(path3, readText) {
+  try {
+    return readText(path3).startsWith("// Stryker disable all");
+  } catch (cause) {
+    throw new Error(`mutation scope: cannot read ${path3}`, { cause });
+  }
+}
+function parseDiffToRanges(diffText) {
+  const patterns = [];
+  let file = null;
+  let isNew = false;
+  let hunks = [];
+  const flush = () => {
+    if (file === null || !isMutablePath(file)) {
+      return;
+    }
+    if (isNew) {
+      patterns.push(file);
+      return;
+    }
+    hunks.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const [start, end] of hunks) {
+      const last = merged.at(-1);
+      if (last !== void 0 && start <= last[1] + 1) {
+        last[1] = Math.max(last[1], end);
+      } else {
+        merged.push([start, end]);
+      }
+    }
+    for (const [start, end] of merged) {
+      patterns.push(`${file}:${start}-${end}`);
+    }
+  };
+  for (const line of diffText.split("\n")) {
+    const headerMarker = " b/";
+    const headerIndex = line.startsWith("diff --git a/") ? line.lastIndexOf(headerMarker) : -1;
+    if (headerIndex !== -1) {
+      flush();
+      file = line.slice(headerIndex + headerMarker.length);
+      isNew = false;
+      hunks = [];
+      continue;
+    }
+    if (line.startsWith("new file mode")) {
+      isNew = true;
+      continue;
+    }
+    const newSide = line.startsWith("@@ ") ? line.split(" ")[2] : void 0;
+    if (newSide === void 0 || !newSide.startsWith("+") || file === null || isNew) {
+      continue;
+    }
+    const [startText, lengthText] = newSide.slice(1).split(",", 2);
+    const start = Number.parseInt(startText ?? "1", 10);
+    const length = lengthText === void 0 ? 1 : Number.parseInt(lengthText, 10);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length)) {
+      continue;
+    }
+    const end = length === 0 ? start + HUNK_PADDING : start + length - 1 + HUNK_PADDING;
+    hunks.push([Math.max(1, start - HUNK_PADDING), Math.max(1, end)]);
+  }
+  flush();
+  return patterns;
+}
+function filterMutablePatterns(patterns, readText = readUtf8, excluded = /* @__PURE__ */ new Set()) {
+  return patterns.filter((pattern) => {
+    const path3 = pattern.split(":", 1)[0] ?? "";
+    return isMutablePath(path3, excluded) && !isQuarantined(path3, readText);
+  });
+}
+function defaultGit(args) {
+  return execFileSync("git", [...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+function assertRoots(roots) {
+  if (roots.length === 0 || roots.some(
+    (root) => root === "" || root.startsWith("/") || root.split("/").some((part) => part === "" || part === "." || part === "..") || !/^[A-Za-z0-9._/-]+$/.test(root)
+  )) {
+    throw new Error("mutation roots must be non-empty relative directory paths");
+  }
+}
+function pathspecs(roots) {
+  assertRoots(roots);
+  return roots.flatMap((root) => [`:(glob)${root}/**/*.ts`, `:(glob)${root}/**/*.tsx`]);
+}
+function diffScope(baseRef, roots, git = defaultGit, readText, excluded) {
+  if (baseRef === "") {
+    throw new Error("diff mode requires a base ref");
+  }
+  const diff = git(["diff", "-U0", "--diff-filter=AMR", `${baseRef}...HEAD`, "--", ...pathspecs(roots)]);
+  return filterMutablePatterns(parseDiffToRanges(diff), readText, excluded);
+}
+
+// src/verifier/deterministic/tools.ts
 var GATE_TIMEOUT_MS = 60 * 6e4;
 var MUTATION_TIMEOUT_MS = 120 * 6e4;
 function timeoutNote(timeoutMs) {
@@ -8888,6 +9030,10 @@ async function resolveLocalBin(cwd, tool, exists = pathExists) {
     dir = parent;
   }
 }
+async function hasLocalBin(fs, tool, opts) {
+  const found = await resolveLocalBin(opts.cwd, tool, (abs) => fs.exists(path2.relative(opts.cwd, abs), opts));
+  return found !== null;
+}
 var defaultLocalBinResolver = (tool, opts) => resolveLocalBin(opts.cwd, tool);
 function missingBinResult(tool, cwd) {
   return {
@@ -8911,7 +9057,7 @@ var DefaultVitestTool = class {
     this.env = env;
   }
   async run(files, opts) {
-    const args = ["run", "--coverage.enabled=false", ...files];
+    const args = ["run", "--coverage.enabled=false", "--allowOnly=false", ...files];
     return toProc(await runTool(this.resolve, "vitest", args, opts, this.env));
   }
 };
@@ -8938,7 +9084,8 @@ var DefaultBuildTool = class {
     this.env = env;
   }
   async build(opts) {
-    return toProc(await exec("npm", ["run", "build"], { cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS }));
+    const manager = detectPackageManager(opts.cwd);
+    return toProc(await exec(manager, ["run", "build"], { cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS }));
   }
 };
 var DefaultArgvRunner = class {
@@ -9206,6 +9353,24 @@ var DefaultGitProbe = class {
     assertNotTruncated(r, "git diff --name-only");
     return splitLines(r.stdout);
   }
+  mutationScope(base, roots, opts) {
+    const git = (args) => execFileSync2("git", [...args], {
+      cwd: opts.cwd,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const read = (file) => readFileSync4(path2.resolve(opts.cwd, file), "utf8");
+    return Promise.resolve(
+      diffScope(
+        base,
+        roots,
+        git,
+        read,
+        loadExcluded(read, () => void 0)
+      )
+    );
+  }
   async commits(base, taskId, opts) {
     const log15 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
     if (log15.code !== 0) {
@@ -9321,7 +9486,6 @@ var ESLINT_CONFIGS = [
   ".eslintrc.json",
   ".eslintrc"
 ];
-var ESLINT_BIN = "node_modules/.bin/eslint";
 var lintStrategy = {
   id: "lint",
   async run(ctx) {
@@ -9330,8 +9494,7 @@ var lintStrategy = {
     if (command !== void 0) {
       return procOutcome("lint", `contract:${command.join(" ")}`, await ctx.tools.command.run(command, opts));
     }
-    const hasBin = await ctx.tools.fs.exists(ESLINT_BIN, opts);
-    if (!hasBin) {
+    if (!await hasLocalBin(ctx.tools.fs, "eslint", opts)) {
       return skip("lint", "no-eslint-binary");
     }
     const hasConfig = await ctx.tools.fs.existsAny(ESLINT_CONFIGS, opts);
@@ -9344,7 +9507,7 @@ var lintStrategy = {
 
 // src/cli/subcommands/scaffold-gates.ts
 function detectStack(targetRoot) {
-  const has = (f) => existsSync5(join6(targetRoot, f));
+  const has = (f) => existsSync6(join7(targetRoot, f));
   const hasPkg = has("package.json");
   const hasDeno = has("deno.json") || has("deno.jsonc");
   const hasNodeLock = has("pnpm-lock.yaml") || has("package-lock.json") || has("yarn.lock") || has("bun.lockb");
@@ -9360,7 +9523,7 @@ function detectStack(targetRoot) {
   return "custom";
 }
 async function readPackageJson(targetRoot) {
-  const raw = await readFile6(join6(targetRoot, "package.json"), "utf8");
+  const raw = await readFile6(join7(targetRoot, "package.json"), "utf8");
   try {
     return JSON.parse(raw);
   } catch (err) {
@@ -9374,9 +9537,9 @@ function stripJsoncComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 async function denoHasBuildTask(targetRoot) {
-  const jsonc = existsSync5(join6(targetRoot, "deno.jsonc"));
+  const jsonc = existsSync6(join7(targetRoot, "deno.jsonc"));
   const file = jsonc ? "deno.jsonc" : "deno.json";
-  const raw = await readFile6(join6(targetRoot, file), "utf8");
+  const raw = await readFile6(join7(targetRoot, file), "utf8");
   let parsed;
   try {
     parsed = JSON.parse(jsonc ? stripJsoncComments(raw) : raw);
@@ -9398,8 +9561,8 @@ var MUTATION_ROOT_CANDIDATES = [
   "hooks"
 ];
 function hasMutableTs(targetRoot, root) {
-  const abs = join6(targetRoot, root);
-  if (!existsSync5(abs) || !statSync(abs).isDirectory()) {
+  const abs = join7(targetRoot, root);
+  if (!existsSync6(abs) || !statSync(abs).isDirectory()) {
     return false;
   }
   const entries = readdirSync(abs, { recursive: true, encoding: "utf8" });
@@ -9418,7 +9581,7 @@ async function resolveNpm(opts) {
   if (!hasDep(pkg, "vitest")) {
     floor.push("test gate: no vitest dependency \u2014 install vitest");
   }
-  if (!existsSync5(join6(opts.targetRoot, "tsconfig.json"))) {
+  if (!existsSync6(join7(opts.targetRoot, "tsconfig.json"))) {
     floor.push("type gate: no tsconfig.json \u2014 add one");
   }
   if (pkg.scripts?.build === void 0) {
@@ -9428,7 +9591,7 @@ async function resolveNpm(opts) {
     throw new Error(`scaffold: gate contract below floor for stack 'npm':
   - ${floor.join("\n  - ")}`);
   }
-  const strykerResolvable = hasDep(pkg, "@stryker-mutator/core") || existsSync5(join6(opts.targetRoot, "node_modules", ".bin", "stryker"));
+  const strykerResolvable = hasDep(pkg, "@stryker-mutator/core") || existsSync6(join7(opts.targetRoot, "node_modules", ".bin", "stryker"));
   let mutation;
   if (opts.waiveMutation) {
     mutation = no("waived via --waive mutation");
@@ -9457,12 +9620,12 @@ async function resolveNpm(opts) {
     );
   }
   const eslintConfig = ESLINT_CONFIGS.some(
-    (c) => existsSync5(join6(opts.targetRoot, c)) || opts.projectedSeedFiles?.includes(c) === true
+    (c) => existsSync6(join7(opts.targetRoot, c)) || opts.projectedSeedFiles?.includes(c) === true
   );
   let lint;
   if (!eslintConfig) {
     lint = no("no eslint config");
-  } else if (hasDep(pkg, "eslint") || existsSync5(join6(opts.targetRoot, "node_modules", ".bin", "eslint"))) {
+  } else if (hasDep(pkg, "eslint") || existsSync6(join7(opts.targetRoot, "node_modules", ".bin", "eslint"))) {
     lint = yes;
   } else {
     lint = no("eslint config present but eslint not installed \u2014 install eslint and re-scaffold");
@@ -9537,7 +9700,7 @@ async function ensureGateContract(opts) {
     return { status: "present", stack: load.contract.stack, contract: load.contract };
   }
   const contract2 = await resolveGateContract(opts);
-  const dest = join6(opts.targetRoot, GATE_CONTRACT_REL);
+  const dest = join7(opts.targetRoot, GATE_CONTRACT_REL);
   await mkdir6(dirname3(dest), { recursive: true });
   await writeFile2(dest, JSON.stringify(contract2, null, 2) + "\n", "utf8");
   return { status: "created", stack: contract2.stack, contract: contract2 };
@@ -9546,16 +9709,16 @@ async function ensureGateContract(opts) {
 // src/cli/subcommands/scaffold-lock.ts
 import { createHash as createHash2 } from "node:crypto";
 import { mkdir as mkdir7, readFile as readFile7, writeFile as writeFile3 } from "node:fs/promises";
-import { existsSync as existsSync6 } from "node:fs";
-import { dirname as dirname4, join as join7 } from "node:path";
+import { existsSync as existsSync7 } from "node:fs";
+import { dirname as dirname4, join as join8 } from "node:path";
 var SCAFFOLD_LOCK_REL = ".factory/scaffold.lock";
 function sha256Hex(text) {
   return createHash2("sha256").update(text, "utf8").digest("hex");
 }
 async function loadScaffoldLock(targetRoot) {
-  const path3 = join7(targetRoot, SCAFFOLD_LOCK_REL);
+  const path3 = join8(targetRoot, SCAFFOLD_LOCK_REL);
   const empty = { version: 1, seeds: {}, managed: {} };
-  if (!existsSync6(path3)) {
+  if (!existsSync7(path3)) {
     return { lock: empty, existed: false, invalid: false };
   }
   try {
@@ -9597,7 +9760,7 @@ var UnsupportedLockVersionError = class extends Error {
   }
 };
 async function saveScaffoldLock(targetRoot, lock2) {
-  const path3 = join7(targetRoot, SCAFFOLD_LOCK_REL);
+  const path3 = join8(targetRoot, SCAFFOLD_LOCK_REL);
   const sorted = (map) => {
     const out = {};
     for (const [rel, hash] of Object.entries(map).sort(([a], [b]) => a.localeCompare(b))) {
@@ -9662,13 +9825,16 @@ var GITIGNORE_ENTRIES = [
   ".claude/settings.local.json",
   "# factory plugin state",
   ".claude-plugin-data/",
-  "*.worktree"
+  "*.worktree",
+  "# factory gate output",
+  "coverage/",
+  "reports/mutation/"
 ];
 function resolveTemplatesDir() {
   let dir = dirname5(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i++) {
-    const candidate = join8(dir, "templates");
-    if (existsSync7(join8(candidate, ".github", "workflows", "quality-gate.yml"))) {
+    const candidate = join9(dir, "templates");
+    if (existsSync8(join9(candidate, ".github", "workflows", "quality-gate.yml"))) {
       return candidate;
     }
     const parent = dirname5(dir);
@@ -9717,9 +9883,9 @@ var TEMPLATE_MANIFEST = [
 ];
 async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, transform) {
   const segs = entry.rel.split("/");
-  const src = join8(templatesDir, ...segs);
-  const dest = join8(targetRoot, ...segs);
-  if (!existsSync7(src)) {
+  const src = join9(templatesDir, ...segs);
+  const dest = join9(targetRoot, ...segs);
+  if (!existsSync8(src)) {
     log8.warn(`template missing, skipping: ${src}`);
     return;
   }
@@ -9727,7 +9893,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
     const text = await readFile8(src, "utf8");
     return transform ? transform(text) : text;
   };
-  if (!existsSync7(dest)) {
+  if (!existsSync8(dest)) {
     const rendered2 = await render();
     await mkdir8(dirname5(dest), { recursive: true });
     await writeFile4(dest, rendered2, "utf8");
@@ -9787,12 +9953,9 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
   await writeFile4(dest, rendered, "utf8");
   lists.updated.push(entry.rel);
 }
-function detectPackageManager(targetRoot) {
-  return existsSync7(join8(targetRoot, "pnpm-lock.yaml")) ? "pnpm" : "npm";
-}
 async function readWorkflowFacts(targetRoot) {
   const pnpm = detectPackageManager(targetRoot) === "pnpm";
-  const raw = await readFile8(join8(targetRoot, "package.json"), "utf8");
+  const raw = await readFile8(join9(targetRoot, "package.json"), "utf8");
   let pkg;
   try {
     pkg = JSON.parse(raw);
@@ -9800,11 +9963,11 @@ async function readWorkflowFacts(targetRoot) {
     throw new Error(`scaffold: package.json is not valid JSON: ${err.message}`);
   }
   const declarations = {};
-  if (existsSync7(join8(targetRoot, NODE_VERSION_FILE))) {
-    declarations.nodeVersion = await readFile8(join8(targetRoot, NODE_VERSION_FILE), "utf8");
+  if (existsSync8(join9(targetRoot, NODE_VERSION_FILE))) {
+    declarations.nodeVersion = await readFile8(join9(targetRoot, NODE_VERSION_FILE), "utf8");
   }
-  if (existsSync7(join8(targetRoot, NVMRC_FILE))) {
-    declarations.nvmrc = await readFile8(join8(targetRoot, NVMRC_FILE), "utf8");
+  if (existsSync8(join9(targetRoot, NVMRC_FILE))) {
+    declarations.nvmrc = await readFile8(join9(targetRoot, NVMRC_FILE), "utf8");
   }
   if (typeof pkg.engines === "object" && pkg.engines !== null && Object.hasOwn(pkg.engines, "node")) {
     declarations.enginesNode = pkg.engines.node;
@@ -9824,16 +9987,16 @@ async function readWorkflowFacts(targetRoot) {
   declarations.packageJsonRuntimeShadows = packageJsonRuntimeShadows;
   return {
     packageManager: pnpm ? "pnpm" : "npm",
-    hasLockfile: pnpm || existsSync7(join8(targetRoot, "package-lock.json")),
+    hasLockfile: pnpm || existsSync8(join9(targetRoot, "package-lock.json")),
     scripts: pkg.scripts ?? {},
     hasNextDep: pkg.dependencies?.next !== void 0 || pkg.devDependencies?.next !== void 0,
     nodeRuntime: resolveNodeRuntimeDeclarations(declarations)
   };
 }
 async function ensureIgnoreFile(root, filename, entries, lists) {
-  const path3 = join8(root, filename);
+  const path3 = join9(root, filename);
   const rel = relative(root, path3);
-  if (!existsSync7(path3)) {
+  if (!existsSync8(path3)) {
     await writeFile4(path3, entries.join("\n") + "\n", "utf8");
     lists.created.push(rel);
     return;
@@ -9904,10 +10067,10 @@ async function preflightManagedFiles(opts, lock2, contract2) {
       continue;
     }
     const segs = entry.rel.split("/");
-    const dest = join8(opts.targetRoot, ...segs);
-    const src = join8(opts.templatesDir, ...segs);
+    const dest = join9(opts.targetRoot, ...segs);
+    const src = join9(opts.templatesDir, ...segs);
     if (entry.rel === MUTATION_NIGHTLY_REL && !contract2.gates.mutation.contracted) {
-      if (!existsSync7(dest)) {
+      if (!existsSync8(dest)) {
         continue;
       }
       const destHash = sha256Hex(await readFile8(dest, "utf8"));
@@ -9918,7 +10081,7 @@ async function preflightManagedFiles(opts, lock2, contract2) {
       }
       continue;
     }
-    if (!existsSync7(dest) || !existsSync7(src)) {
+    if (!existsSync8(dest) || !existsSync8(src)) {
       continue;
     }
     const destText = await readFile8(dest, "utf8");
@@ -9952,7 +10115,7 @@ async function preflightManagedFiles(opts, lock2, contract2) {
   );
 }
 async function removeStaleNightly(targetRoot, expectedHash, lists, lock2) {
-  const dest = join8(targetRoot, ...MUTATION_NIGHTLY_REL.split("/"));
+  const dest = join9(targetRoot, ...MUTATION_NIGHTLY_REL.split("/"));
   const current = sha256Hex(await readFile8(dest, "utf8"));
   if (current !== expectedHash) {
     throw new Error(
@@ -9966,8 +10129,8 @@ async function removeStaleNightly(targetRoot, expectedHash, lists, lock2) {
 }
 async function runScaffold(opts) {
   const lists = { created: [], present: [], updated: [], removed: [] };
-  const isNodePackage = existsSync7(join8(opts.targetRoot, "package.json"));
-  const pkg = isNodePackage ? JSON.parse(await readFile8(join8(opts.targetRoot, "package.json"), "utf8")) : void 0;
+  const isNodePackage = existsSync8(join9(opts.targetRoot, "package.json"));
+  const pkg = isNodePackage ? JSON.parse(await readFile8(join9(opts.targetRoot, "package.json"), "utf8")) : void 0;
   const hasPlaywright = pkg?.dependencies?.["@playwright/test"] !== void 0 || pkg?.devDependencies?.["@playwright/test"] !== void 0;
   const lockLoad = await loadScaffoldLock(opts.targetRoot);
   const lock2 = {
@@ -9976,7 +10139,7 @@ async function runScaffold(opts) {
     dirty: lockLoad.invalid
   };
   const projectedSeedFiles = TEMPLATE_MANIFEST.filter(
-    (e) => e.policy === "seed" && (e.nodeOnly !== true || isNodePackage) && existsSync7(join8(opts.templatesDir, ...e.rel.split("/"))) && !existsSync7(join8(opts.targetRoot, ...e.rel.split("/")))
+    (e) => e.policy === "seed" && (e.nodeOnly !== true || isNodePackage) && existsSync8(join9(opts.templatesDir, ...e.rel.split("/"))) && !existsSync8(join9(opts.targetRoot, ...e.rel.split("/")))
   ).map((e) => e.rel);
   const preflightContract = await preflightGateContract({
     targetRoot: opts.targetRoot,
@@ -10043,7 +10206,7 @@ async function runScaffold(opts) {
     lists.present.push(GATE_CONTRACT_REL);
   }
   if (isNodePackage) {
-    const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync7(join8(opts.targetRoot, b)));
+    const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync8(join9(opts.targetRoot, b)));
     const others = present.filter((b) => b !== STRYKER_SEED_REL);
     if (others.length > 0) {
       log8.warn(
@@ -10066,8 +10229,8 @@ async function runScaffold(opts) {
   }
   if (gates.contract.stack === "npm") {
     const facts = await readWorkflowFacts(opts.targetRoot);
-    const legacyShardTest = join8(opts.targetRoot, ...LEGACY_SHARD_TEST_REL.split("/"));
-    if (existsSync7(legacyShardTest)) {
+    const legacyShardTest = join9(opts.targetRoot, ...LEGACY_SHARD_TEST_REL.split("/"));
+    if (existsSync8(legacyShardTest)) {
       await rm3(legacyShardTest);
       lists.updated.push(LEGACY_SHARD_TEST_REL);
     }
@@ -10207,8 +10370,8 @@ var scaffoldCommand = {
 };
 
 // src/cli/subcommands/spec.ts
-import { execFileSync } from "node:child_process";
-import { join as join13 } from "node:path";
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { join as join14 } from "node:path";
 
 // src/spec/snapshot.ts
 async function repositorySnapshot(root, baseBranch) {
@@ -10234,7 +10397,7 @@ async function repositorySnapshot(root, baseBranch) {
 }
 
 // src/spec/paths.ts
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 var SPECS_DIR = "specs";
 var SPEC_BUILD_DIR = "spec-build";
 function repoKey(repo) {
@@ -10248,28 +10411,28 @@ function repoKey(repo) {
   return key;
 }
 function specsRoot(dataDir) {
-  return join9(dataDir, SPECS_DIR);
+  return join10(dataDir, SPECS_DIR);
 }
 function specDir(dataDir, repo, specId) {
   validateId(specId, "spec-id");
-  return join9(specsRoot(dataDir), repoKey(repo), specId);
+  return join10(specsRoot(dataDir), repoKey(repo), specId);
 }
 function defaultSpecBuildRoot(repoRoot) {
-  return join9(repoRoot, ".claude", "worktrees");
+  return join10(repoRoot, ".claude", "worktrees");
 }
 function specBuildRoot(root) {
-  return join9(root, SPEC_BUILD_DIR);
+  return join10(root, SPEC_BUILD_DIR);
 }
 function specBuildDir(root, repo, issueNumber) {
   if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
     throw new Error(`specBuildDir: issue number must be a positive integer, got ${issueNumber}`);
   }
-  return join9(specBuildRoot(root), repoKey(repo), String(issueNumber));
+  return join10(specBuildRoot(root), repoKey(repo), String(issueNumber));
 }
 
 // src/quota/usage-source.ts
-import { existsSync as existsSync8, readFileSync as readFileSync3 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync9, readFileSync as readFileSync5 } from "node:fs";
+import { join as join11 } from "node:path";
 var log9 = createLogger("quota:usage");
 var STALE_CEILING_SECONDS = 3600;
 var STALE_WARN_SECONDS = 120;
@@ -10346,7 +10509,7 @@ function readingFromCache(raw, nowEpoch2) {
   };
 }
 function usageCachePath(dataDir) {
-  return join10(dataDir, "usage-cache.json");
+  return join11(dataDir, "usage-cache.json");
 }
 var StatuslineUsageSignal = class {
   opts;
@@ -10365,13 +10528,13 @@ var StatuslineUsageSignal = class {
       return unavailable("usage-cache-missing");
     }
     const file = usageCachePath(dataDir);
-    if (!existsSync8(file)) {
+    if (!existsSync9(file)) {
       log9.warn(`usage-cache.json not found at ${file}; emitting unavailable sentinel`);
       return unavailable("usage-cache-missing");
     }
     let raw;
     try {
-      raw = parseJson(readFileSync3(file, "utf8"), file);
+      raw = parseJson(readFileSync5(file, "utf8"), file);
     } catch (err) {
       log9.warn(
         `usage-cache.json is malformed at ${file}: ${err.message}; emitting unavailable sentinel`
@@ -10467,7 +10630,7 @@ function evaluate(reading, config, nowEpoch2) {
 
 // src/spec/store.ts
 import { readFile as readFile9, readdir as readdir2, rm as rm4 } from "node:fs/promises";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 var log10 = createLogger("spec:store");
 var SPEC_MD_FILE = "spec.md";
 var TASKS_FILE = "tasks.json";
@@ -10509,7 +10672,7 @@ var SpecStore = class {
     if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
       throw new Error(`resolveByIssue: issue number must be a positive integer, got ${issueNumber}`);
     }
-    const repoRoot = join11(specsRoot(this.dataDir), repoKey(repo));
+    const repoRoot = join12(specsRoot(this.dataDir), repoKey(repo));
     let entries;
     try {
       entries = await readdir2(repoRoot);
@@ -10543,7 +10706,7 @@ var SpecStore = class {
     if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
       throw new Error(`deleteByIssue: issue number must be a positive integer, got ${issueNumber}`);
     }
-    const repoRoot = join11(specsRoot(this.dataDir), repoKey(repo));
+    const repoRoot = join12(specsRoot(this.dataDir), repoKey(repo));
     let entries;
     try {
       entries = await readdir2(repoRoot);
@@ -10566,8 +10729,8 @@ var SpecStore = class {
   /** Read + validate the request for a known `(repo, spec_id)`. */
   async read(repo, specId) {
     const dir = specDir(this.dataDir, repo, specId);
-    const tasksRaw = await readFile9(join11(dir, TASKS_FILE), "utf8");
-    const tasks = parseSpecTasks(parseJson(tasksRaw, join11(dir, TASKS_FILE)));
+    const tasksRaw = await readFile9(join12(dir, TASKS_FILE), "utf8");
+    const tasks = parseSpecTasks(parseJson(tasksRaw, join12(dir, TASKS_FILE)));
     const meta = await this.readMeta(dir);
     return parseSpecManifest({
       spec_id: specId,
@@ -10590,11 +10753,11 @@ var SpecStore = class {
     const parsed = parseSpecManifest(request);
     const dir = specDir(this.dataDir, parsed.repo, parsed.spec_id);
     const tasksJson = stringifyJson(parsed.tasks);
-    await atomicWriteFile(join11(dir, SPEC_MD_FILE), specMd2);
-    await atomicWriteFile(join11(dir, TASKS_FILE), tasksJson);
-    await atomicWriteFile(join11(dir, PRD_FILE), stringifyJson(prd2));
+    await atomicWriteFile(join12(dir, SPEC_MD_FILE), specMd2);
+    await atomicWriteFile(join12(dir, TASKS_FILE), tasksJson);
+    await atomicWriteFile(join12(dir, PRD_FILE), stringifyJson(prd2));
     await atomicWriteFile(
-      join11(dir, META_FILE),
+      join12(dir, META_FILE),
       stringifyJson({
         issue_number: parsed.issue_number,
         slug: parsed.slug,
@@ -10614,8 +10777,8 @@ var SpecStore = class {
     };
   }
   async readMeta(dir) {
-    const raw = await readFile9(join11(dir, META_FILE), "utf8");
-    const parsed = parseJson(raw, join11(dir, META_FILE));
+    const raw = await readFile9(join12(dir, META_FILE), "utf8");
+    const parsed = parseJson(raw, join12(dir, META_FILE));
     const meta = parsed !== null && typeof parsed === "object" ? parsed : {};
     const issueNumber = typeof meta.issue_number === "number" ? meta.issue_number : 0;
     const generatedAt = typeof meta.generated_at === "string" ? meta.generated_at : "";
@@ -10711,7 +10874,7 @@ var RealGhClient = class {
 };
 
 // src/spec/build.ts
-import { dirname as dirname6, join as join12 } from "node:path";
+import { dirname as dirname6, join as join13 } from "node:path";
 import { readFile as readFile10, rm as rm5 } from "node:fs/promises";
 
 // src/spec/review.ts
@@ -10776,7 +10939,7 @@ async function withRepositoryContext(spawn2, deps, repo, issue, prd2) {
     return spawn2;
   }
   const snapshot = await readJsonFile(
-    join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
+    join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
   );
   return {
     ...spawn2,
@@ -10794,7 +10957,7 @@ var BRIEF_TASK = {
 };
 async function dispatch(spawn2, repo, task, resultPath) {
   const { context, ...pin } = spawn2;
-  const briefPath = join12(dirname6(resultPath), `${spawn2.role}.brief.md`);
+  const briefPath = join13(dirname6(resultPath), `${spawn2.role}.brief.md`);
   const shape = spawn2.role === "spec-reviewer" ? "ReviewVerdict" : "GenerateResult";
   await rm5(resultPath, { force: true });
   await atomicWriteFile(
@@ -10829,10 +10992,10 @@ async function dispatch(spawn2, repo, task, resultPath) {
 function scratchPaths(scratchRoot, repo, issue) {
   const dir = specBuildDir(scratchRoot, repo, issue);
   return {
-    prdPath: join12(dir, PRD_FILE2),
-    generatedPath: join12(dir, GENERATED_FILE),
-    verdictPath: join12(dir, VERDICT_FILE),
-    attemptsPath: join12(dir, ATTEMPTS_FILE)
+    prdPath: join13(dir, PRD_FILE2),
+    generatedPath: join13(dir, GENERATED_FILE),
+    verdictPath: join13(dir, VERDICT_FILE),
+    attemptsPath: join13(dir, ATTEMPTS_FILE)
   };
 }
 async function readAttempts(attemptsPath) {
@@ -10887,7 +11050,7 @@ async function resolveSpec(deps, repo, issue, { ignoreQuota = false } = {}) {
   await atomicWriteFile(prdPath, stringifyJson(prd2));
   if (deps.snapshot) {
     await atomicWriteFile(
-      join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json"),
+      join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json"),
       stringifyJson(await deps.snapshot())
     );
   }
@@ -10988,7 +11151,7 @@ ${raw}`,
   if (deps.snapshot) {
     try {
       const snapshot = await readJsonFile(
-        join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
+        join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
       );
       validateFeatureSpec({
         version: 2,
@@ -11026,7 +11189,7 @@ ${raw}`,
     };
   }
   await atomicWriteFile(
-    join12(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json"),
+    join13(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json"),
     stringifyJson(digest(generated))
   );
   return {
@@ -11070,7 +11233,7 @@ async function storeSpec(deps, repo, issue) {
   const verdict = parseReviewVerdict(await readAgentJsonFile(verdictPath));
   if (deps.snapshot) {
     const expected = await readJsonFile(
-      join12(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json")
+      join13(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json")
     );
     if (expected !== digest(generated)) {
       throw new Error("spec changed after review was requested; gate and review again");
@@ -11109,7 +11272,7 @@ async function storeSpec(deps, repo, issue) {
   const pointer = await deps.store.write(request, generated.specMd, prd2);
   if (deps.snapshot && deps.featureDataDir !== void 0) {
     const snapshot = await readJsonFile(
-      join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
+      join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
     );
     const feature = validateFeatureSpec({
       version: 2,
@@ -11120,7 +11283,7 @@ async function storeSpec(deps, repo, issue) {
       tasks: generated.tasks
     });
     await atomicWriteFile(
-      join12(specDir(deps.featureDataDir, repo, request.spec_id), "feature.json"),
+      join13(specDir(deps.featureDataDir, repo, request.spec_id), "feature.json"),
       stringifyJson(feature)
     );
   }
@@ -11169,12 +11332,12 @@ function parseIssue(raw) {
   return n;
 }
 function gitToplevel(cwd) {
-  return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
+  return execFileSync3("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
 }
 function wireDeps() {
   const dataDir = resolveDataDir({});
   const config = loadConfig({ dataDir });
-  const featureDataDir = join13(dataDir, "v2");
+  const featureDataDir = join14(dataDir, "v2");
   return {
     store: new SpecStore({ dataDir: featureDataDir }),
     featureDataDir,
@@ -11242,12 +11405,12 @@ var specCommand = {
 
 // src/feature/cli.ts
 import { readFile as readFile11, realpath as realpath2 } from "node:fs/promises";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // src/feature/engine.ts
 import { randomUUID } from "node:crypto";
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 
 // src/feature/ports.ts
 var ResultRejected = class extends Error {
@@ -11371,7 +11534,7 @@ var json = (value) => fence(JSON.stringify(value, null, 2), "json");
 function contract(role, run4, resultPath) {
   const intro = `Use the Write tool to write your JSON result, exactly one JSON object and nothing else, to \`${resultPath}\`, replacing any file there. Then reply with only \`wrote ${resultPath}\`. ${STATUS}`;
   if (REVIEWER_ROLES.includes(role)) {
-    return `${intro} Claims are blocking defects only; return \`"claims": []\` when there are none. Each \`quote\` is at least 10 characters copied exactly from \`file\` within two lines of \`line\`; \`claim\` is at most 300 characters. When a finding is one instance of a pattern, file every instance in the reviewed range in the same round; within at most 10 claims prefer full pattern coverage over weaker unrelated findings.
+    return `${intro} Claims are blocking defects only; return \`"claims": []\` when there are none. Each \`quote\` is at least 10 characters copied exactly from \`file\` within two lines of \`line\` (whitespace differences are ignored); \`claim\` is at most 300 characters. When a finding is one instance of a pattern, file every instance in the reviewed range in the same round; within at most 10 claims prefer full pattern coverage over weaker unrelated findings.
 
 ${json({ status: "done", claims: [{ severity: "important | critical", file: "src/path.ts", line: 1, quote: "exact source text", claim: "what is wrong and its consequence" }] })}`;
   }
@@ -11569,7 +11732,7 @@ var FeatureEngine = class {
         repo: input.repo,
         root: input.root,
         branch: `factory/${spec.prd.issue_number}-${id}`,
-        worktree: join14(input.root, ".claude", "worktrees", `feature-${id}`),
+        worktree: join15(input.root, ".claude", "worktrees", `feature-${id}`),
         base_branch: input.baseBranch,
         remote: input.remote,
         ship_mode: input.shipMode ?? "live",
@@ -11996,7 +12159,7 @@ var FeatureEngine = class {
     if (attempt === void 0 || PRODUCERS.includes(attempt.stage)) {
       return false;
     }
-    const prefix = join14(run4.root, ".claude", "worktrees", `review-${run4.run_id}-`);
+    const prefix = join15(run4.root, ".claude", "worktrees", `review-${run4.run_id}-`);
     try {
       if (!attempt.worktree.startsWith(prefix) || attempt.worktree.includes("..")) {
         throw new Error(`refusing to remove ${attempt.worktree}: outside ${prefix}*`);
@@ -12605,11 +12768,14 @@ function mkVerdict(passed, gate, from) {
 }
 
 // src/feature/runtime.ts
-import { join as join15 } from "node:path";
+import { join as join16 } from "node:path";
 
 // src/verifier/deterministic/strategies/test.ts
 function isVitestRunnable(file) {
   return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(file) && !file.endsWith(".d.ts");
+}
+function isDelegableTest(file) {
+  return !isVitestRunnable(file) && hasTestSuffix(file);
 }
 var testStrategy = {
   id: "test",
@@ -12625,7 +12791,7 @@ var testStrategy = {
     const base = /^[a-f0-9]{40,64}$/.test(ctx.baseRef) ? ctx.baseRef : `origin/${ctx.baseRef}`;
     const scoped = ctx.full === true ? [] : diffScopedTestFiles(await ctx.tools.git.changedFiles(base, { cwd: ctx.worktree }));
     const runnable = scoped.filter(isVitestRunnable);
-    if (scoped.length > 0 && runnable.length === 0) {
+    if (runnable.length === 0 && scoped.some(isDelegableTest)) {
       return skip("test", "no-vitest-runnable-tests-in-scope");
     }
     const result = await ctx.tools.vitest.run(runnable, { cwd: ctx.worktree });
@@ -12862,7 +13028,6 @@ function scorePasses(score, target) {
   return score >= target;
 }
 var STRYKER_CONFIGS = STRYKER_CONFIG_BASENAMES;
-var STRYKER_BIN = "node_modules/.bin/stryker";
 function undetected(survivors) {
   if (survivors.length === 0) {
     return "";
@@ -12875,7 +13040,7 @@ var mutationStrategy = {
   async run(ctx) {
     const target = ctx.config.quality.mutationScoreTarget;
     const opts = { cwd: ctx.worktree };
-    if (!await ctx.tools.fs.exists(STRYKER_BIN, opts)) {
+    if (!await hasLocalBin(ctx.tools.fs, "stryker", opts)) {
       return skip("mutation", "no-mutation-binary");
     }
     if (!await ctx.tools.fs.existsAny(STRYKER_CONFIGS, opts)) {
@@ -12885,8 +13050,7 @@ var mutationStrategy = {
     if (!await ctx.tools.git.refExists(base, opts)) {
       return ran("mutation", false, `base-missing: ${base} not found`);
     }
-    const changed = await ctx.tools.git.changedFiles(base, opts);
-    const scope = mutationScope(changed, mutationRoots(ctx.contract));
+    const scope = await ctx.tools.git.mutationScope(base, mutationRoots(ctx.contract), opts);
     if (scope.length === 0) {
       return skip("mutation", "no-mutable-changes");
     }
@@ -12974,7 +13138,7 @@ ${result.stderr}`.trim();
     if (clean) {
       return ran("sast", true, `security ${detail}`);
     }
-    if (ctx.config.quality.securityAllowFailures) {
+    if (ctx.config.quality.securityAllowFailures && result.code === 1) {
       return ran("sast", true, `security findings present but non-blocking (allowFailures) ${detail}`);
     }
     return ran("sast", false, `security findings present ${detail}`);
@@ -13100,6 +13264,9 @@ function loadFailures(output) {
   }));
   return rows.length > 0 && rows.length === Number(failed) ? rows : void 0;
 }
+var counted = (summary) => [...summary.matchAll(/(\d+)\s+(?:passed|failed)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
+var VITEST_SUMMARY = /^(.*?)\bTests[ \t]+(\d.*)$/gm;
+var DENO_SUMMARY = /^(?:ok|FAILED) \| (\d+) passed \| (\d+) failed\b/gm;
 function testEvidence(proc) {
   if (proc.truncated) {
     throw new Error("test evidence was truncated");
@@ -13107,10 +13274,12 @@ function testEvidence(proc) {
   const output = stripVTControlCharacters(`${proc.stdout}
 ${proc.stderr}`);
   let executed = 0;
+  let recognized = false;
   try {
     const value = JSON.parse(proc.stdout);
     if (typeof value === "object" && value !== null && "numPassedTests" in value && "numFailedTests" in value && typeof value.numPassedTests === "number" && typeof value.numFailedTests === "number") {
       executed = value.numPassedTests + value.numFailedTests;
+      recognized = true;
     }
   } catch {
   }
@@ -13118,18 +13287,34 @@ ${proc.stderr}`);
   const failed = /^(?:#|ℹ) fail (\d+)\s*$/m.exec(output);
   if (passed && failed) {
     executed = Number(passed[1]) + Number(failed[1]);
+    recognized = true;
   }
-  const summary = /^\s*Tests\s+(.+)$/m.exec(output)?.[1];
-  if (summary !== void 0) {
-    executed = [...summary.matchAll(/(\d+)\s+(?:passed|failed)/g)].reduce((sum, match) => sum + Number(match[1]), 0);
+  const vitest = /* @__PURE__ */ new Map();
+  for (const match of output.matchAll(VITEST_SUMMARY)) {
+    const prefix = (match[1] ?? "").trim();
+    if (prefix === "" || prefix.endsWith(":")) {
+      vitest.set(prefix, match[2] ?? "");
+    }
+  }
+  if (vitest.size > 0) {
+    executed = [...vitest.values()].reduce((sum, summary) => sum + counted(summary), 0);
+    recognized = true;
+  }
+  const deno = [...output.matchAll(DENO_SUMMARY)].at(-1);
+  if (deno) {
+    executed = Number(deno[1]) + Number(deno[2]);
+    recognized = true;
   }
   if (!Number.isInteger(executed) || executed <= 0) {
     if (proc.code !== 0) {
       const failures = loadFailures(output);
       return { executed: 0, assertionFailure: false, ...failures ? { loadFailures: failures } : {} };
     }
+    if (recognized) {
+      return { executed: 0, assertionFailure: false };
+    }
     throw new Error(
-      "test command provided no recognized executed-test evidence; configure a TAP, Node, Jest JSON or Vitest reporter"
+      "test command provided no recognized executed-test evidence; configure a TAP, Node, Jest JSON, Vitest or Deno reporter"
     );
   }
   return {
@@ -13335,7 +13520,7 @@ var LocalFeatureRuntime = class {
   }
   async prepare(root, worktree, branch, base) {
     try {
-      await access4(join15(worktree, ".git"));
+      await access4(join16(worktree, ".git"));
     } catch (error) {
       if (!isEnoent(error)) {
         throw error;
@@ -13480,11 +13665,15 @@ var LocalFeatureRuntime = class {
         (item) => JSON.stringify(item)
       )
     };
+    if (!delegated && tests.executed === 0) {
+      report.passed = false;
+      report.details.push("No test executed: the test command ran zero tests.");
+    }
     if (stage === "tests") {
       if (delegated) {
         const files = diffScopedTestFiles(await tools.git.changedFiles(run4.task_base_sha, { cwd: run4.worktree }));
         report.red = "delegated-to-ci";
-        report.details.push(`Delegated to CI: ${files.filter((file) => !isVitestRunnable(file)).join(", ")}`);
+        report.details.push(`Delegated to CI: ${files.filter(isDelegableTest).join(", ")}`);
       } else if (!report.passed && tests.executed > 0 && tests.assertionFailure) {
         report.red = "assertion";
       } else if (tests.loadFailures !== void 0 && await missingDeclaredModules(
@@ -13545,7 +13734,7 @@ var LocalFeatureRuntime = class {
     return report;
   }
   async snapshot(run4, id, head) {
-    const target = join15(run4.root, ".claude", "worktrees", `review-${run4.run_id}-${id}`);
+    const target = join16(run4.root, ".claude", "worktrees", `review-${run4.run_id}-${id}`);
     await this.checked("git", ["worktree", "add", "--detach", target, head], run4.root);
     try {
       await this.provision(target);
@@ -13565,8 +13754,15 @@ var LocalFeatureRuntime = class {
     if (!safeRepoPath(claim.file) || !await this.checked("git", ["ls-tree", "--name-only", "HEAD", "--", claim.file], worktree)) {
       return false;
     }
+    const squash = (text) => text.replace(/\s+/g, " ").trim();
+    const quote = squash(claim.quote);
+    if (quote === "") {
+      return false;
+    }
     const source = await this.checked("git", ["show", `HEAD:${claim.file}`], worktree);
-    return source.split("\n").slice(Math.max(0, claim.line - 3), claim.line + 2).join("\n").includes(claim.quote);
+    return squash(
+      source.split("\n").slice(Math.max(0, claim.line - 3), claim.line + 2).join("\n")
+    ).includes(quote);
   }
   async databaseChanged(run4, base) {
     return (await this.checked("git", ["diff", "--name-only", `${base}...HEAD`], run4.worktree)).split("\n").some(isDbPath);
@@ -13968,13 +14164,13 @@ function featureCommand(name) {
         if (!Number.isSafeInteger(issue) || issue <= 0) {
           throw new UsageError("--issue must be a positive integer");
         }
-        const specData = join16(dataDir, "v2");
+        const specData = join17(dataDir, "v2");
         const manifest = await new SpecStore({ dataDir: specData }).resolveByIssue(repo, issue);
         if (!manifest) {
           throw new Error("generate and review a fresh v2 spec first");
         }
         const spec = validateFeatureSpec(
-          JSON.parse(await readFile11(join16(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
+          JSON.parse(await readFile11(join17(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
         );
         const currentPrd = await new RealGhClient().fetchPrd(issue, { repo });
         const snapshot = await repositorySnapshot(root, baseBranch);
@@ -14091,7 +14287,7 @@ async function busy(fn) {
 
 // src/cli/subcommands/statusline.ts
 import { readdir as readdir3, rm as rm6, stat } from "node:fs/promises";
-import { join as join17 } from "node:path";
+import { join as join18 } from "node:path";
 
 // src/shared/stdin.ts
 async function readStdin(stream = process.stdin) {
@@ -14172,7 +14368,7 @@ async function removeStaleTemps(dataDir, now) {
       if (!STALE_TEMP.test(name)) {
         continue;
       }
-      const file = join17(dataDir, name);
+      const file = join18(dataDir, name);
       if (now * 1e3 - (await stat(file)).mtimeMs > 6e4) {
         await rm6(file, { force: true });
       }

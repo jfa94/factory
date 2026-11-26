@@ -312,7 +312,7 @@ describe('Default command tools: local-bin resolution + test-gate coverage', () 
         })
         const [cmd, args] = lastCall()
         expect(cmd).toBe('/wt/node_modules/.bin/vitest')
-        expect(args).toEqual(['run', '--coverage.enabled=false', 'a.test.ts'])
+        expect(args).toEqual(['run', '--coverage.enabled=false', '--allowOnly=false', 'a.test.ts'])
     })
 
     it('DefaultVitestTool also FAILS CLOSED when no local vitest bin exists (never npx)', async () => {
@@ -457,6 +457,19 @@ describe('gate env injection (CI parity — quality.gateEnv)', () => {
         expect(cmd).toBe('npm')
         expect(args).toEqual(['run', 'build'])
         expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV, timeoutMs: GATE_TIMEOUT_MS})
+    })
+
+    it('DefaultBuildTool runs the build with pnpm in a pnpm worktree', async () => {
+        const wt = await mkdtemp(join(tmpdir(), 'factory-build-'))
+        try {
+            await writeFile(join(wt, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n')
+            execMock.mockResolvedValue(res(''))
+            await new DefaultBuildTool(GATE_ENV).build({cwd: wt})
+            expect(at(execMock.mock.calls, 0)[0]).toBe('pnpm')
+            expect(at(execMock.mock.calls, 0)[1]).toEqual(['run', 'build'])
+        } finally {
+            await rm(wt, {recursive: true, force: true})
+        }
     })
 
     it('DefaultArgvRunner spawns the security command with the injected env', async () => {
