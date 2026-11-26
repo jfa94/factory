@@ -64,9 +64,10 @@ This is idempotent. It:
   scaffold also refuses `volta.node`, `volta.extends`, or `devEngines.runtime`
   fields that setup-node would prefer over `engines.node`. This render is **npm-stack
   only** — a `deno`/`custom` repo skips the CI net with a loud log and relies on the
-  local gates. The contract's `env` is **injected** into the rendered build step.
-  An empty `env` leaves the build step's marker untouched, and a re-scaffold is
-  byte-identical (drift is measured against the rendered file).
+  local gates. The contract's `env` is **injected** as a job-level `env:` block on the
+  Quality and mutation jobs, so it reaches every step, install included. An empty `env`
+  renders no block, and a re-scaffold is byte-identical (drift is measured against the
+  rendered file). The audit step is rendered only once git tracks the lockfile.
 
     **Repos whose test suite needs an environment booted in CI** (a local database, an
     emulator) declare it in the contract, not by hand-editing the managed workflow

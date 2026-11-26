@@ -5,8 +5,8 @@
  * / `# factory:gates` / `# factory:mutation-setup` markers become per-stack steps,
  * and the `# factory:mutation-begin/end` region collapses to a vacuous-green
  * "Mutation Testing" aggregator when mutation is waived (the required-check
- * context stays universal across factory repos). The `# factory:gate-env` marker
- * is EMITTED (not consumed) here — `injectGateEnvIntoWorkflow` fills it downstream.
+ * context stays universal across factory repos). The job-level `# factory:gate-env`
+ * markers are left for `injectGateEnvIntoWorkflow`.
  *
  * npm-stack only (covers both npm and pnpm package managers). deno/custom throw
  * loud — scaffold skips the CI net for them with a per-stack reason.
@@ -60,7 +60,7 @@ export interface RenderQualityGateOpts {
     readonly contract: GateContract
     /** Lockfile-detected package manager (pnpm-lock.yaml → pnpm, else npm). */
     readonly packageManager: 'pnpm' | 'npm'
-    /** Whether a lockfile exists (npm without one → `npm install`, no cache). */
+    /** Whether git tracks the lockfile (npm without one → `npm install`, no cache; no audit step). */
     readonly hasLockfile: boolean
     /** The target package.json `scripts` map — read ONLY for the optional deps:validate step, never for gate commands. */
     readonly scripts: Readonly<Record<string, string>>
@@ -187,7 +187,7 @@ function contractSetupSteps(steps: readonly SetupStep[], cond?: string): readonl
     return lines
 }
 
-/** The gate steps for the quality job: typegen?, type, lint, test, build(+gate-env), deps:validate?, audit. */
+/** The gate steps for the quality job: typegen?, type, lint, test, build, deps:validate?, audit?. */
 function gatesBlock(opts: RenderQualityGateOpts): readonly string[] {
     const pm = opts.packageManager
     const lines: string[] = []
@@ -212,17 +212,11 @@ function gatesBlock(opts: RenderQualityGateOpts): readonly string[] {
         }
         lines.push(...gateStep(id, opts, builtin))
     }
-    lines.push(
-        "  # Build-time env for CI parity with the factory's local merge gate. Managed by",
-        '  # the factory: `factory scaffold` replaces the marker below with a real `env:`',
-        '  # block rendered from `env` in .factory/gates.json. Placeholders only — real',
-        '  # secrets stay in ${{ secrets.* }}. An empty env leaves the marker.',
-        '  # factory:gate-env'
-    )
     if (opts.scripts['deps:validate'] !== undefined) {
         lines.push(`- run: ${pm === 'pnpm' ? 'pnpm deps:validate' : 'npm run deps:validate'}`)
     }
-    const audit = opts.contract.auditCommand
+    // Without a committed lockfile an audit would grade whatever CI happened to resolve.
+    const audit = opts.hasLockfile ? opts.contract.auditCommand : null
     if (audit === undefined) {
         lines.push(
             `- name: ${pm} audit (production dependencies, high severity)`,
@@ -274,7 +268,8 @@ function mutationSetupBlock(opts: RenderQualityGateOpts): readonly string[] {
 
 /** The vacuous-green aggregator that replaces the mutation region when the gate is waived. */
 function waivedMutationBlock(reason: string): readonly string[] {
-    const quoted = reason.replace(/'/g, "''")
+    // Shell-quote the reason, then YAML-quote the whole command: a bare `: ` breaks the mapping.
+    const command = `echo 'Mutation testing waived (gate contract): ${reason.replace(/'/g, "'\\''")}'`
     return [
         `# Mutation testing is waived in this repo's gate contract: ${reason}.`,
         '# The aggregator job is kept so the required status check "Mutation Testing"',
@@ -283,9 +278,9 @@ function waivedMutationBlock(reason: string): readonly string[] {
         'mutation-testing:',
         '  name: Mutation Testing',
         '  runs-on: ubuntu-latest',
-        '  needs: quality',
+        '  timeout-minutes: 5',
         '  steps:',
-        `    - run: echo 'Mutation testing waived (gate contract): ${quoted}'`,
+        `    - run: ${JSON.stringify(command)}`,
     ]
 }
 
@@ -301,6 +296,9 @@ function rootsArgs(roots: readonly string[]): string {
 }
 
 function applyMutationRoots(lines: string[], contract: GateContract): string[] {
+    if (!lines.some((line) => line.includes(MUTATION_ROOTS_PLACEHOLDER))) {
+        throw new Error(`renderQualityGate: template is missing the '${MUTATION_ROOTS_PLACEHOLDER}' placeholder`)
+    }
     const args = rootsArgs(mutationRoots(contract))
     return lines.map((line) => line.replace(MUTATION_ROOTS_PLACEHOLDER, args))
 }

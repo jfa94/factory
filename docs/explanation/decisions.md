@@ -784,7 +784,7 @@ could not be resumed.
 
 **Scope:** The milestone percentages (80 / 60 / 40 / 20, the 10% floor, 14.29%/day) are tuning parameters, not load-bearing. The load-bearing choices are: proactive-pacing-over-backoff, quota-pauses-never-fails, the 5h-pause / 7d-stop split, and the session/workflow mode caveat.
 
-## **Amendment (2026-11-26, v2.0.0-rc.16 - an unreadable quota parks with the remedy).** Only the 7-day window is required. Claude Code omits the 5-hour window when it is idle, so an absent, stale or already-reset 5-hour window reads as fresh (0% used); a present, fresh, malformed one is still unavailable. The usage cache keeps a `captured_at` per window and `factory statusline` merges each tick into it, so a tick without one window keeps the last reading of it. An unavailable reading is no longer an endless 60-second wait: it is a transient failure naming the remedy (re-run `factory scaffold` and keep a session open, or `resume --ignore-quota`), so the engine backs off 60, 120, 240, 480 seconds and parks `environment` on the fifth. `resume --ignore-quota` turns pacing off for an existing run, audited. Why: a missing statusline or an idle 5-hour window stalled runs silently and forever. Cost: a stale 5-hour reading read as fresh can overspend that window by up to one hour's usage before the next tick corrects it.
+**Amendment (2026-11-26, v2.0.0-rc.16 - an unreadable quota parks with the remedy).** Only the 7-day window is required. Claude Code omits the 5-hour window when it is idle, so an absent, stale or already-reset 5-hour window reads as fresh (0% used); a present, fresh, malformed one is still unavailable. The usage cache keeps a `captured_at` per window and `factory statusline` merges each tick into it, so a tick without one window keeps the last reading of it. An unavailable reading is no longer an endless 60-second wait: it is a transient failure naming the remedy (re-run `factory scaffold` and keep a session open, or `resume --ignore-quota`), so the engine backs off 60, 120, 240, 480 seconds and parks `environment` on the fifth. `resume --ignore-quota` turns pacing off for an existing run, audited. Why: a missing statusline or an idle 5-hour window stalled runs silently and forever. Cost: a stale 5-hour reading read as fresh can overspend that window by up to one hour's usage before the next tick corrects it.
 
 ## Decision 25: Risk Determination and the Producer Escalation Ladder
 
@@ -2245,6 +2245,18 @@ that need different values. They still parse only so scaffold can seed them once
 into a contract that lacks the matching key (reported as an update; an invalid value
 refuses with nothing written). `loadConfig` warns while one is set, and
 `configure --set` refuses them.
+
+**Amendment (2026-11-26, v2.0.0-rc.16 - job-level gate env, read-only token, audit needs a tracked lockfile).**
+The contract's `env` is rendered as a job-level `env:` block on the `quality` and
+`mutation` jobs of `quality-gate.yml` and on the `mutation` job of the nightly, so it
+reaches every step of those jobs, install included; every marker is replaced, and an
+empty map renders no block. Both workflows declare `permissions: contents: read`. A
+lockfile counts only when git tracks it: without one the workflow runs `npm install`
+with no audit step, whatever `auditCommand` says, and scaffold logs it. The waived
+`Mutation Testing` job is YAML-quoted (a reason holding `: ` produced invalid YAML) and
+bounded to 5 minutes. Why: a step-level env reached only the build, an untracked
+lockfile let the audit grade whatever CI resolved, and the default token was broader
+than any job needs. Cost: placeholder env is now visible to install scripts.
 
 ---
 
@@ -3720,6 +3732,13 @@ above is done. The scope helpers moved from the shard script to
 `src/verifier/deterministic/mutation-scope.ts`; the script re-exports them and the local gate
 calls the same `diffScope` in the feature worktree. Both now mutate the same `.ts` and `.tsx`
 line ranges and added files, and both honour the exclude file and quarantine comments.
+
+**Amendment (2026-11-26, v2.0.0-rc.16 - mutation runs beside Quality).** `mutation-scope` no
+longer waits for the Quality job, and the `Mutation Testing` aggregator fails unless both the
+scope and the shard jobs succeeded; a skipped scope no longer reports green. Why: the green
+skip was safe only on a branch that also required Quality, and a red Quality hid the
+mutation verdict until a second push. Cost: mutation scope (and shards with mutable hunks)
+now run on PRs whose Quality job fails.
 
 ---
 

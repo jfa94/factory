@@ -7194,18 +7194,13 @@ async function resolveBaseBranch(root, configured, remote = "origin") {
 var SENTINEL = "# factory:gate-env";
 function injectGateEnvIntoWorkflow(text, gateEnv) {
   const keys = Object.keys(gateEnv).sort();
-  if (keys.length === 0) {
-    return text;
-  }
-  const lines = text.split("\n");
-  const idx = lines.findIndex((l) => l.trim() === SENTINEL);
-  if (idx === -1) {
-    return text;
-  }
-  const indent = nonNull(/^[ \t]*/.exec(at(lines, idx)))[0];
-  const block = [`${indent}env:`, ...keys.map((k) => `${indent}  ${k}: ${JSON.stringify(nonNull(gateEnv[k]))}`)];
-  lines.splice(idx, 1, ...block);
-  return lines.join("\n");
+  return text.split("\n").flatMap((line) => {
+    if (line.trim() !== SENTINEL) {
+      return [line];
+    }
+    const indent = nonNull(/^[ \t]*/.exec(line))[0];
+    return keys.length === 0 ? [] : [`${indent}env:`, ...keys.map((k) => `${indent}  ${k}: ${JSON.stringify(nonNull(gateEnv[k]))}`)];
+  }).join("\n");
 }
 
 // src/verifier/deterministic/gate-contract.ts
@@ -7599,17 +7594,10 @@ function gatesBlock(opts) {
     }
     lines.push(...gateStep(id, opts, builtin));
   }
-  lines.push(
-    "  # Build-time env for CI parity with the factory's local merge gate. Managed by",
-    "  # the factory: `factory scaffold` replaces the marker below with a real `env:`",
-    "  # block rendered from `env` in .factory/gates.json. Placeholders only \u2014 real",
-    "  # secrets stay in ${{ secrets.* }}. An empty env leaves the marker.",
-    "  # factory:gate-env"
-  );
   if (opts.scripts["deps:validate"] !== void 0) {
     lines.push(`- run: ${pm === "pnpm" ? "pnpm deps:validate" : "npm run deps:validate"}`);
   }
-  const audit = opts.contract.auditCommand;
+  const audit = opts.hasLockfile ? opts.contract.auditCommand : null;
   if (audit === void 0) {
     lines.push(
       `- name: ${pm} audit (production dependencies, high severity)`,
@@ -7655,7 +7643,7 @@ function mutationSetupBlock(opts) {
   ];
 }
 function waivedMutationBlock(reason) {
-  const quoted = reason.replace(/'/g, "''");
+  const command = `echo 'Mutation testing waived (gate contract): ${reason.replace(/'/g, "'\\''")}'`;
   return [
     `# Mutation testing is waived in this repo's gate contract: ${reason}.`,
     '# The aggregator job is kept so the required status check "Mutation Testing"',
@@ -7664,9 +7652,9 @@ function waivedMutationBlock(reason) {
     "mutation-testing:",
     "  name: Mutation Testing",
     "  runs-on: ubuntu-latest",
-    "  needs: quality",
+    "  timeout-minutes: 5",
     "  steps:",
-    `    - run: echo 'Mutation testing waived (gate contract): ${quoted}'`
+    `    - run: ${JSON.stringify(command)}`
   ];
 }
 var MUTATION_ROOTS_PLACEHOLDER = "__MUTATION_ROOTS__";
@@ -7674,6 +7662,9 @@ function rootsArgs(roots) {
   return roots.map((r) => `'${r}'`).join(" ");
 }
 function applyMutationRoots(lines, contract2) {
+  if (!lines.some((line) => line.includes(MUTATION_ROOTS_PLACEHOLDER))) {
+    throw new Error(`renderQualityGate: template is missing the '${MUTATION_ROOTS_PLACEHOLDER}' placeholder`);
+  }
   const args = rootsArgs(mutationRoots(contract2));
   return lines.map((line) => line.replace(MUTATION_ROOTS_PLACEHOLDER, args));
 }
@@ -10155,6 +10146,13 @@ async function applyTemplate(entry, ctx, transform) {
   await ctx.writer.write(dest, rendered);
   ctx.lists.updated.push(entry.rel);
 }
+async function gitTracks(targetRoot, rel) {
+  const res = await exec("git", ["ls-files", "--", rel], { cwd: targetRoot });
+  if (res.code !== 0) {
+    throw new Error(`scaffold: git ls-files ${rel} failed: ${res.stderr.trim()}`);
+  }
+  return res.stdout.trim() !== "";
+}
 async function readWorkflowFacts(targetRoot) {
   const pnpm = detectPackageManager(targetRoot) === "pnpm";
   const raw = await readFile9(join9(targetRoot, "package.json"), "utf8");
@@ -10189,7 +10187,7 @@ async function readWorkflowFacts(targetRoot) {
   declarations.packageJsonRuntimeShadows = packageJsonRuntimeShadows;
   return {
     packageManager: pnpm ? "pnpm" : "npm",
-    hasLockfile: pnpm || existsSync9(join9(targetRoot, "package-lock.json")),
+    hasLockfile: await gitTracks(targetRoot, pnpm ? "pnpm-lock.yaml" : "package-lock.json"),
     scripts: pkg.scripts ?? {},
     hasNextDep: pkg.dependencies?.next !== void 0 || pkg.devDependencies?.next !== void 0,
     nodeRuntime: resolveNodeRuntimeDeclarations(declarations)
@@ -10261,7 +10259,10 @@ function managedTransform(rel, contract2, facts, baseBranch) {
     );
   }
   if (rel === MUTATION_NIGHTLY_REL) {
-    return (text) => nonNull(renderMutationNightly(text, { contract: contract2, ...facts, baseBranch }));
+    return (text) => injectGateEnvIntoWorkflow(
+      nonNull(renderMutationNightly(text, { contract: contract2, ...facts, baseBranch })),
+      contract2.env ?? {}
+    );
   }
   return void 0;
 }

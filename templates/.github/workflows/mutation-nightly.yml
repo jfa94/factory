@@ -7,6 +7,9 @@ concurrency:
   group: mutation-full
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 # MANAGED by the factory from .factory/gates.json. This explicitly dispatched,
 # off-critical-path workflow tracks the full mutable surface on the base branch.
 # Each stable-hash shard restores its newest completed incremental snapshot,
@@ -38,6 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     needs: mutation-scope
+    # factory:gate-env
     strategy:
       fail-fast: false
       matrix:

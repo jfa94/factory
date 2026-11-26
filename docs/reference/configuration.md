@@ -115,8 +115,10 @@ contract:
 Keys must be valid POSIX env names and values strings.
 
 **Rendering.** `injectGateEnvIntoWorkflow` (`src/ci/inject-gate-env.ts`) replaces
-the `# factory:gate-env` marker with an `env:` block built from the map. Re-run
-`factory scaffold` after editing it. An empty map leaves the marker untouched.
+every `# factory:gate-env` marker with a job-level `env:` block built from the map: on
+the `quality` and `mutation` jobs of `quality-gate.yml` and the `mutation` job of
+`mutation-nightly.yml`. The values reach every step of those jobs, install included.
+Re-run `factory scaffold` after editing it. An empty map renders no block.
 
 **Local gates.** The feature runtime merges the map over `process.env` for every
 local gate command, so local and CI builds see the same placeholders.

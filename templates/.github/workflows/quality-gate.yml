@@ -8,16 +8,22 @@ concurrency:
   group: quality-${{ github.head_ref }}-${{ github.base_ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 # The factory renders this MANAGED workflow per-repo from the committed gate
 # contract (.factory/gates.json): scaffold replaces the '# factory:*' markers
 # below with the target's package-manager setup and gate steps, so CI runs the
 # same checks the factory's local GateRunner enforces. Drift is measured against
 # the RENDERED output — edit via the plugin template, never in the target repo.
+# Each gate-env marker becomes a job-level env block from the contract's `env`:
+# CI placeholders that reach every step of the job, install included. Never secrets.
 jobs:
   quality:
     name: Quality
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # factory:gate-env
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       # factory:setup
@@ -52,7 +58,7 @@ jobs:
   # factory:mutation-begin
   # PR mutation verdict (hunk-scoped 2026-08-07):
   #   Runs on every PR the trigger above accepts (the base branch plus
-  #     contract's branches), after the Quality job succeeds.
+  #     contract's branches), in parallel with the Quality job.
   #   The managed helper diffs with zero context. Added files mutate in full;
   #     modified/deletion-seam hunks are padded two lines and merged, so the
   #     threshold grades code the PR changed instead of every touched file.
@@ -64,7 +70,6 @@ jobs:
     name: Mutation Scope
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: quality
     outputs:
       shards: ${{ steps.scope.outputs.shards }}
       any: ${{ steps.scope.outputs.any }}
@@ -88,6 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     needs: mutation-scope
+    # factory:gate-env
     strategy:
       fail-fast: false
       matrix:
@@ -147,12 +153,6 @@ jobs:
         run: |
           echo "mutation-scope: $SCOPE_RESULT"
           echo "mutation:       $MUTATION_RESULT"
-          # Scope skipped = an upstream job (Quality) did not succeed; that job
-          # already reports the failure, so the aggregator stays green.
-          if [[ "$SCOPE_RESULT" == "skipped" ]]; then
-            echo "Mutation testing skipped (upstream Quality job did not succeed)."
-            exit 0
-          fi
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "::error::mutation-scope did not succeed"
             exit 1

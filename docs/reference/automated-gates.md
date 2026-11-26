@@ -174,7 +174,10 @@ pins that split explicitly so local-green can never silently diverge from CI-gre
 The built-in lint command is `eslint . --max-warnings 0` in both the local gate and
 CI, so a warning fails it; a contract `command` override replaces it in both. The
 Quality job also runs a blocking audit of production dependencies at high severity
-(`pnpm audit --prod --audit-level=high` or `npm audit --omit=dev --audit-level=high`).
+(`pnpm audit --prod --audit-level=high` or `npm audit --omit=dev --audit-level=high`, or the
+contract's `auditCommand`; `null` renders no step). The audit step is rendered only when git
+tracks the lockfile; without one the job runs `npm install` and has no audit until the
+lockfile is committed.
 
 A cross-check test asserts `[...CI_RENDERED_GATES, ...LOCAL_ONLY_GATES]` equals the
 canonical `GATE_IDS`. A **9th** gate id therefore fails the partition test until it is
@@ -386,10 +389,11 @@ base branch plus the contract's `branches`
 (`branches: [<base branch>, <extra>...]`, duplicates collapsed). Its mutation jobs carry no base-ref
 condition, so mutation runs on every such PR, including the factory's feature PR.
 The `Mutation Testing` aggregator job reports the matrix outcome under that single
-check name. A failed, cancelled or timed-out shard fails it. A skipped scope (the
-Quality job did not succeed) reports green, because Quality's own check carries the
-failure; that is only safe on a branch that also requires Quality. Every
-quality-gate job carries a `timeout-minutes` bound.
+check name. The mutation jobs run in parallel with the Quality job, not after it, so
+mutation scope runs even on a PR whose Quality job fails. The aggregator passes only when
+the scope job and the shard matrix both succeeded; a failed, cancelled, skipped or
+timed-out job fails it. Every quality-gate job carries a `timeout-minutes` bound, and
+both workflows run with a read-only token (`permissions: contents: read`).
 
 The PR verdict is **hunk-scoped and cold**. The managed helper reads zero-context
 diff hunks, mutates added files in full, pads modified and deletion-seam ranges by two

@@ -48,9 +48,10 @@ factory scaffold        # --repo is auto-derived from origin; pass --repo <owner
 This is idempotent. It:
 
 - **renders the contract's `env`** (`.factory/gates.json`) **into the managed
-  `quality-gate.yml`** build step (the `# factory:gate-env` marker becomes a real `env:` block),
-  so the committed CI and the factory's local merge gate build with identical env — one
-  contract, one source of truth. An empty `env` leaves the marker untouched;
+  `quality-gate.yml`** as a job-level `env:` block on the Quality and mutation jobs (and the
+  nightly's mutation job), so the committed CI and the factory's local merge gate see
+  identical env, install included. Placeholders only, never secrets. An empty `env` renders
+  no block;
 - **seeds the contract once from retired config**: when the install-wide `quality.gateEnv`,
   `quality.setupCommand`, `quality.securityCommand`, `quality.mutationScoreTarget` or
   `git.qualityGateExtraBranches` is still set and the contract lacks the matching key, the

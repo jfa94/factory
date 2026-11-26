@@ -34,6 +34,7 @@ import {emitJson, emitHelp, emitLine} from '../io.js'
 import {createLogger, nonNull} from '../../shared/index.js'
 import {STRYKER_CONFIG_BASENAMES} from '../../shared/gate-config-names.js'
 import {detectPackageManager} from '../../shared/package-manager.js'
+import {exec} from '../../shared/exec.js'
 import {
     DefaultGitClient,
     DefaultGhClient,
@@ -398,6 +399,15 @@ interface WorkflowFacts {
     readonly nodeRuntime: NodeRuntime
 }
 
+/** Whether git tracks `rel` in `targetRoot`; CI sees only tracked files. */
+async function gitTracks(targetRoot: string, rel: string): Promise<boolean> {
+    const res = await exec('git', ['ls-files', '--', rel], {cwd: targetRoot})
+    if (res.code !== 0) {
+        throw new Error(`scaffold: git ls-files ${rel} failed: ${res.stderr.trim()}`)
+    }
+    return res.stdout.trim() !== ''
+}
+
 /** Lockfile-detect the package manager + read the scripts/next facts from package.json. */
 async function readWorkflowFacts(targetRoot: string): Promise<WorkflowFacts> {
     const pnpm = detectPackageManager(targetRoot) === 'pnpm'
@@ -446,7 +456,7 @@ async function readWorkflowFacts(targetRoot: string): Promise<WorkflowFacts> {
 
     return {
         packageManager: pnpm ? 'pnpm' : 'npm',
-        hasLockfile: pnpm || existsSync(join(targetRoot, 'package-lock.json')),
+        hasLockfile: await gitTracks(targetRoot, pnpm ? 'pnpm-lock.yaml' : 'package-lock.json'),
         scripts: pkg.scripts ?? {},
         hasNextDep: pkg.dependencies?.next !== undefined || pkg.devDependencies?.next !== undefined,
         nodeRuntime: resolveNodeRuntimeDeclarations(declarations satisfies NodeRuntimeDeclarations),
@@ -552,7 +562,11 @@ function managedTransform(
             )
     }
     if (rel === MUTATION_NIGHTLY_REL) {
-        return (text) => nonNull(renderMutationNightly(text, {contract, ...facts, baseBranch}))
+        return (text) =>
+            injectGateEnvIntoWorkflow(
+                nonNull(renderMutationNightly(text, {contract, ...facts, baseBranch})),
+                contract.env ?? {}
+            )
     }
     return undefined
 }

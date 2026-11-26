@@ -89,6 +89,7 @@ async function declareTsEslint(dir: string): Promise<void> {
 }
 
 async function seedNpmFixture(dir: string): Promise<void> {
+    await execFileAsync('git', ['init', '-q'], {cwd: dir})
     await writeFile(
         join(dir, 'package.json'),
         JSON.stringify({
@@ -695,14 +696,14 @@ describe('runScaffold', () => {
         const written = await readFile(join(root, '.github', 'workflows', 'quality-gate.yml'), 'utf8')
         // The marker became a real env: block carrying the configured value (quoted).
         expect(written).not.toContain('# factory:gate-env')
-        expect(written).toContain('          NEXT_PUBLIC_SUPABASE_URL: "http://localhost:54321"')
+        expect(written).toContain('    env:\n      NEXT_PUBLIC_SUPABASE_URL: "http://localhost:54321"')
     })
 
-    it('leaves the gate-env marker in place when no gateEnv is configured', async () => {
+    it('removes the gate-env markers and renders no env block when no gateEnv is configured', async () => {
         await runScaffold(baseArgs())
         const written = await readFile(join(root, '.github', 'workflows', 'quality-gate.yml'), 'utf8')
-        // No injection happened — the marker survives for a future scaffold to fill.
-        expect(written).toContain('# factory:gate-env')
+        expect(written).not.toContain('# factory:gate-env')
+        expect(written).not.toMatch(/^ {4}env:/m)
     })
 
     it('re-scaffold re-renders a byte-identical file (idempotent round-trip, no spurious update)', async () => {
@@ -771,6 +772,20 @@ describe('runScaffold', () => {
 
             const stable = await runScaffold(baseArgs())
             expect(stable.files_updated).not.toContain('.github/workflows/quality-gate.yml')
+        })
+
+        it('renders the audit step only when git tracks the lockfile', async () => {
+            await writeFile(join(root, 'package-lock.json'), '{"lockfileVersion": 3}\n', 'utf8')
+            await runScaffold(baseArgs())
+            const untracked = await readFile(wfPath(), 'utf8')
+            expect(untracked).not.toContain('npm audit')
+            expect(untracked).toContain('- run: npm install --no-audit --no-fund')
+
+            await execFileAsync('git', ['add', 'package-lock.json'], {cwd: root})
+            await runScaffold(baseArgs())
+            const tracked = await readFile(wfPath(), 'utf8')
+            expect(tracked).toContain('run: npm audit --omit=dev --audit-level=high')
+            expect(tracked).toContain('- run: npm ci')
         })
 
         it('rejects missing, malformed, and conflicting runtime declarations', async () => {

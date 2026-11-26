@@ -252,12 +252,15 @@ describe('renderQualityGate — npm stack', () => {
         expect(out).not.toContain('# factory:mutation-begin')
         expect(out).not.toContain('# factory:mutation-end')
         expect(out).not.toContain('# factory:mutation-setup')
-        // A skipped scope only means Quality did not succeed; the trigger already filters targets.
-        expect(out).toContain('Mutation testing skipped (upstream Quality job did not succeed).')
+        expect(out).not.toContain('Mutation testing skipped')
+        // Mutation scope runs in parallel with Quality, not after it.
+        const doc = parseDocument(out)
+        expect(doc.getIn(['jobs', 'mutation-scope', 'needs'])).toBeUndefined()
     })
 
     it.each([
-        ['skipped', 'skipped', 0],
+        ['skipped', 'skipped', 1],
+        ['success', 'skipped', 1],
         ['success', 'success', 0],
         ['success', 'cancelled', 1],
         ['success', 'failure', 1],
@@ -371,16 +374,18 @@ describe('renderQualityGate — structure invariants', () => {
         expect(out).toContain('branches: ["develop"]')
     })
 
-    it('leaves no factory markers behind except gate-env (downstream injection point)', () => {
+    it('leaves no factory markers behind except the two job-level gate-env markers', () => {
         const out = renderQualityGate(template, NPM_OPTS)
         const markers = out.match(/# factory:[a-z-]+/g) ?? []
-        expect(markers).toEqual(['# factory:gate-env'])
+        expect(markers).toEqual(['# factory:gate-env', '# factory:gate-env'])
     })
 
     it('composes with injectGateEnvIntoWorkflow (the scaffold pipeline)', () => {
         const out = injectGateEnvIntoWorkflow(renderQualityGate(template, NPM_OPTS), {API_URL: 'http://x'})
-        expect(out).toContain('API_URL: "http://x"')
         expect(out).not.toContain('# factory:gate-env')
+        const doc = parseDocument(out)
+        expect(doc.getIn(['jobs', 'quality', 'env', 'API_URL'])).toBe('http://x')
+        expect(doc.getIn(['jobs', 'mutation', 'env', 'API_URL'])).toBe('http://x')
     })
 
     it.each([
@@ -531,5 +536,64 @@ describe('mutation roots substitution (A4) + renderMutationNightly (A2)', () => 
         expect(out).toContain('CAP_MIN: 330')
         expect(out).toContain('if [ "$i" -gt 0 ]')
         expect(out).toContain('if: always() && steps.slice.outputs.slice')
+    })
+})
+
+describe('workflow hardening (permissions, waived timeout, roots guard, lockfile audit, gate env)', () => {
+    let nightly: string
+    beforeAll(async () => {
+        nightly = await readFile(join(resolveTemplatesDir(), '.github', 'workflows', 'mutation-nightly.yml'), 'utf8')
+    })
+    const waived = {...NPM_OPTS, contract: npmContract({mutation: {contracted: false, reason: 'waived'}})}
+
+    it.each([
+        ['pnpm', PNPM_OPTS],
+        ['npm with lockfile', NPM_OPTS],
+        ['npm without lockfile', {...NPM_OPTS, hasLockfile: false}],
+        ['mutation waived', waived],
+    ] as const)('renders parseable YAML with read-only permissions for %s', (_label, opts) => {
+        const doc = parseDocument(renderQualityGate(template, opts))
+        expect(doc.errors.map((e) => e.message)).toEqual([])
+        expect(doc.getIn(['permissions', 'contents'])).toBe('read')
+    })
+
+    it('nightly renders parseable YAML with read-only permissions and job-level gate env', () => {
+        const out = injectGateEnvIntoWorkflow(renderMutationNightly(nightly, PNPM_OPTS) ?? '', {API_URL: 'x'})
+        const doc = parseDocument(out)
+        expect(doc.errors.map((e) => e.message)).toEqual([])
+        expect(doc.getIn(['permissions', 'contents'])).toBe('read')
+        expect(doc.getIn(['jobs', 'mutation', 'env', 'API_URL'])).toBe('x')
+    })
+
+    it('the waived Mutation Testing job is bounded and does not wait on Quality', () => {
+        const doc = parseDocument(renderQualityGate(template, waived))
+        expect(doc.getIn(['jobs', 'mutation-testing', 'timeout-minutes'])).toBe(5)
+        expect(doc.getIn(['jobs', 'mutation-testing', 'needs'])).toBeUndefined()
+    })
+
+    it("the waived step echoes a reason holding ': ' and a quote verbatim", () => {
+        const reason = "owner's call: no mutants"
+        const doc = parseDocument(
+            renderQualityGate(template, {...NPM_OPTS, contract: npmContract({mutation: {contracted: false, reason}})})
+        )
+        expect(doc.errors.map((e) => e.message)).toEqual([])
+        const script = doc.getIn(['jobs', 'mutation-testing', 'steps', 0, 'run'])
+        const res = spawnSync('bash', ['-c', String(script)], {encoding: 'utf8'})
+        expect(res.stdout).toBe(`Mutation testing waived (gate contract): ${reason}\n`)
+    })
+
+    it('throws when the template lacks the mutation roots placeholder', () => {
+        const broken = template.replaceAll('__MUTATION_ROOTS__', 'src')
+        expect(() => renderQualityGate(broken, NPM_OPTS)).toThrow(/__MUTATION_ROOTS__/)
+    })
+
+    it('renders no audit step without a tracked lockfile, whatever the contract says', () => {
+        const out = renderQualityGate(template, {
+            ...NPM_OPTS,
+            hasLockfile: false,
+            contract: {...npmContract(), auditCommand: 'npm audit --omit=dev'},
+        })
+        expect(out).not.toContain('npm audit')
+        expect(out).not.toContain('name: Audit')
     })
 })
