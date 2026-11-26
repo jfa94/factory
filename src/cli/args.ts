@@ -11,8 +11,9 @@
  *                          available via {@link ParsedArgs.all})
  *   - `--`                 ends option parsing; the rest are positionals
  *
- * A flag NOT declared boolean consumes the next token as its value; a declared
- * boolean never does. `--help`/`-h` is always recognised as a boolean.
+ * A flag NOT declared boolean consumes the next token as its value unless that
+ * token starts with `--`; a declared boolean never does, and its `=` form takes
+ * only `true` or `false` (`false` leaves it unset). `--help`/`-h` is always boolean.
  */
 import {UsageError} from '../shared/usage-error.js'
 import {at} from '../shared/index.js'
@@ -66,7 +67,18 @@ export function parseArgs(argv: readonly string[], opts: ParseOptions = {}): Par
         const dashless = tok.replace(/^-+/, '')
         const eq = dashless.indexOf('=')
         if (eq >= 0) {
-            push(dashless.slice(0, eq), dashless.slice(eq + 1))
+            const name = dashless.slice(0, eq)
+            const value = dashless.slice(eq + 1)
+            if (booleans.has(name)) {
+                if (value !== 'true' && value !== 'false') {
+                    throw new UsageError(`--${name} takes no value other than true or false`)
+                }
+                if (value === 'true') {
+                    push(name, true)
+                }
+            } else {
+                push(name, value)
+            }
             i += 1
             continue
         }
@@ -75,9 +87,10 @@ export function parseArgs(argv: readonly string[], opts: ParseOptions = {}): Par
             i += 1
             continue
         }
-        // Value flag: consume the next token (if any and not another flag).
+        // Value flag: consume the next token unless it is another `--` flag;
+        // single-dash tokens (`-1`, `-text`) are values.
         const next = argv[i + 1]
-        if (next === undefined || (next.startsWith('-') && next !== '-')) {
+        if (next === undefined || next.startsWith('--')) {
             // No value available — treat as a present-but-empty flag rather than
             // silently swallowing the following flag.
             push(dashless, true)

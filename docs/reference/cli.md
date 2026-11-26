@@ -31,6 +31,9 @@ It defaults to the `origin` remote; a mismatch with the remote fails.
 `run create` and `debug create` accept `--run-id <id>`; otherwise a UUID is used.
 
 Unknown flags and unknown subcommands fail with a usage error.
+A value flag takes the next argument unless it starts with `--`, so `--answer -1`
+passes `-1`. A boolean flag accepts `--flag=true` or `--flag=false`; any other value
+is a usage error.
 
 ## Base branch resolution
 

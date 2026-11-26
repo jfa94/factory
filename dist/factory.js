@@ -2153,7 +2153,18 @@ function parseArgs(argv, opts = {}) {
     const dashless = tok.replace(/^-+/, "");
     const eq = dashless.indexOf("=");
     if (eq >= 0) {
-      push(dashless.slice(0, eq), dashless.slice(eq + 1));
+      const name = dashless.slice(0, eq);
+      const value = dashless.slice(eq + 1);
+      if (booleans.has(name)) {
+        if (value !== "true" && value !== "false") {
+          throw new UsageError(`--${name} takes no value other than true or false`);
+        }
+        if (value === "true") {
+          push(name, true);
+        }
+      } else {
+        push(name, value);
+      }
       i += 1;
       continue;
     }
@@ -2163,7 +2174,7 @@ function parseArgs(argv, opts = {}) {
       continue;
     }
     const next = argv[i + 1];
-    if (next === void 0 || next.startsWith("-") && next !== "-") {
+    if (next === void 0 || next.startsWith("--")) {
       push(dashless, true);
       i += 1;
     } else {
