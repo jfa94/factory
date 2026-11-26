@@ -24,10 +24,15 @@ The package manager is **pnpm**, pinned by `package.json#packageManager`
 | -------------- | ------------------------------------------- | --------------------------------------------------------------------------------- |
 | Type-check     | `pnpm run typecheck`                        | `tsc --noEmit`. **Use this, not `npx tsc`** — `npx tsc` is shadowed in this repo. |
 | Circular check | `pnpm run check:circular`                   | `madge --circular --extensions ts src/`. Fails on any import cycle (see below).   |
-| Lint           | `pnpm run lint`                             | `eslint .`                                                                        |
+| Lint           | `pnpm run lint`                             | `eslint . --max-warnings 0`.                                                      |
+| Lint fix       | `pnpm run lint:fix`                         | `eslint . --fix`.                                                                 |
 | Test           | `pnpm run test`                             | `vitest run` (one shot).                                                          |
 | Test (watch)   | `pnpm run test:watch`                       | `vitest`.                                                                         |
-| Build          | `pnpm run build`                            | `node scripts/build.mjs` → both bundles.                                          |
+| Build          | `pnpm run build`                            | `node scripts/build.mjs` → both bundles and the mutation-scope helper.            |
+| Verify         | `pnpm run verify`                           | Type-check, circular check, lint, test and build, in that order.                  |
+| Version check  | `pnpm run version:check`                    | Fails when a plugin manifest disagrees with `package.json`.                       |
+| Version sync   | `pnpm run version:sync`                     | Copies the `package.json` version into the two plugin manifests.                  |
+| Audit          | `pnpm run audit`                            | Production dependency audit at `high` severity.                                   |
 | Format         | `pnpm run format` / `pnpm run format:check` | `prettier`.                                                                       |
 
 ## The no-circular-dependency gate
@@ -69,8 +74,10 @@ entrypoint check) so the test can import them without executing the tool.
 
 - `dist/factory.js` — from `src/bin/factory.ts` (the CLI).
 - `dist/factory-hook.js` — from `src/bin/factory-hook.ts` (the hook dispatcher).
+- `templates/.github/scripts/shard-mutation-scope.mjs` — from `src/bin/shard-mutation-scope.ts`
+  (the CI mutation-scope helper scaffolded into target repos).
 
-Both are full inlines (no `external`), so they run at a user's site with no
+The two `dist/` bundles are full inlines (no `external`), so they run at a user's site with no
 `node_modules` — `zod` and `proper-lockfile` are bundled in. A
 `#!/usr/bin/env node` banner plus `chmod 0755` makes them directly executable;
 they are kept un-minified so the checked-in artifact stays diff-reviewable.

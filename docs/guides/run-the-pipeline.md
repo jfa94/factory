@@ -43,7 +43,7 @@ executed Playwright suite before final acceptance. Ship and quota policy persist
 
 Inspect progress with `factory state --run <id> --ledger`. To stop, use
 `factory run stop --run <id>`; stopping preserves the branch and all work. Follow
-[the recovery guide](rescue-a-stalled-run.md) to continue.
+[the recovery guide](resume-a-feature.md) to continue.
 
 See [the CLI reference](../reference/cli.md) and
 [the runner protocol](../../skills/pipeline-runner/SKILL.md) for exact arguments

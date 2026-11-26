@@ -155,7 +155,7 @@ The feature runtime also merges the map, read from the run's base commit, over
 The local `GateRunner` and the scaffolded GitHub CI job (`quality-gate.yml`,
 [Decision 53](../explanation/decisions.md#decision-53--stack-adaptive-quality-gate-ci-rendered-from-the-gate-contract))
 enforce **overlapping but not identical** gate sets. `src/ci/render-quality-gate.ts`
-pins that split explicitly so local-green can never silently diverge from CI-green:
+pins the split of gate ids explicitly, and some CI steps have no local gate at all:
 
 - `CI_RENDERED_GATES` = `type`, `lint`, `test`, `build`, `mutation` — rendered as CI
   steps (mutation via its own begin/end region, the other four as plain `- run:`
@@ -170,6 +170,11 @@ pins that split explicitly so local-green can never silently diverge from CI-gre
       is possible — a classification choice, not a hard constraint). The CI
       `Security Scan` job (Semgrep + TruffleHog) is fixed template content and does
       not read the contract's `sast` entry.
+- **CI-only steps**: the Quality job's dependency audit, the `Security Scan` job, and any
+  step a repository runs in its own workflows (dependency validation such as
+  `deps:validate`, type generation, format or migration checks). No local gate runs them,
+  so a feature can pass every local gate and still fail one of them. Delivery sees that
+  only as a failed required check, whose log link reaches the implementer for repair.
 
 The built-in lint command is `eslint . --max-warnings 0` in both the local gate and
 CI, so a warning fails it; a contract `command` override replaces it in both. The
@@ -180,34 +185,32 @@ tracks the lockfile; without one the job runs `npm install` and has no audit unt
 lockfile is committed.
 
 A cross-check test asserts `[...CI_RENDERED_GATES, ...LOCAL_ONLY_GATES]` equals the
-canonical `GATE_IDS`. A **9th** gate id therefore fails the partition test until it is
+canonical `GATE_IDS`. A new gate id therefore fails the partition test until it is
 classified into one bucket or the other — the whole point is that adding a gate can't
 skip the local-vs-CI decision. No new CI steps were added by this pinning; `sast` and
 `coverage` stay local.
 
-### Template anchors are load-bearing (render throws when one is missing)
+### Template markers are load-bearing (render throws when one is missing)
 
-`renderQualityGate` customizes the shipped template by substituting into specific
-**anchor** lines rather than by generating YAML wholesale. Two substitutions are
-guarded, because a silently-missed one renders a workflow that looks valid and gates
-the wrong thing:
+`renderQualityGate` customizes the shipped template by substituting at named markers
+rather than by generating YAML wholesale. A silently missed substitution would render a
+workflow that looks valid and gates the wrong thing, so each of these throws when its
+marker is absent:
 
-| Anchor                                                 | Substitution                                                                        | On zero matches                                     |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | --------------------------------------------------- |
-| the single-quoted `grep -Ev '…'` mutable-source filter | the single-sourced `MUTABLE_SOURCE_EXCLUDE` predicate                               | **throws** — the mutation scope would be unfiltered |
-| the default roots pathspec `'src/**/*.ts'`             | the contract's `gates.mutation.roots` (skipped when the contract keeps the default) | **throws** — mutation would run on the wrong roots  |
+| Marker                                                | Substitution                                                                  |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `# factory:setup`                                     | package-manager setup and install, then the contract's `setup_steps`          |
+| `# factory:gates`                                     | one step per CI-rendered gate                                                 |
+| `# factory:mutation-begin` / `# factory:mutation-end` | kept when mutation is contracted; replaced by the waived job when it is not   |
+| `# factory:mutation-setup`                            | the shard's package-manager setup and install                                 |
+| `__MUTATION_ROOTS__`                                  | the contract's `gates.mutation.roots`, shell-quoted (contracted mutation only) |
 
-**The guard counts what it substitutes.** The mutable-source guard once detected
-candidate lines with a broad substring test (`includes('grep -Ev')`) while substituting
-with a narrower pattern that also required the single-quoted argument. A template edit
-that merely re-quoted the line (double quotes instead of single) would have satisfied the
-detector, passed the guard, and then silently no-op'd the replacement — shipping an
-unfiltered mutation scope with no error. Detection and substitution now use the **same**
-regex, so "the anchor is present" and "the substitution happened" cannot diverge.
+`# factory:gate-env` markers become job-level `env:` blocks, or are removed when the
+contract has no `env`; they do not throw. The mutable-source filter is not a template
+anchor: the managed helper (`shard-mutation-scope.mjs`) applies it.
 
-If you edit `templates/.github/workflows/quality-gate.yml`, keep both anchors intact
-**in their exact quoted form**; a rename or a re-quote that drops one fails the render
-loudly at scaffold time instead of shipping a mis-scoped mutation run.
+If you edit `templates/.github/workflows/quality-gate.yml`, keep every marker intact;
+a missing one fails the render loudly at scaffold time.
 
 ### Extra CI setup steps (`setup_steps`)
 
@@ -218,8 +221,8 @@ appends each step **after** the package install in **both** the Quality job and 
 mutation-shard job (in the shard, each carries the same `if: steps.slice.outputs.slice
 != ''` guard as the package setup, so a custom boot is skipped when the shard has no
 mutants). Each step is strict: **exactly one** of `uses` or `run`, an optional `name`,
-and `with` **only** alongside `uses`. Hand edits to the managed `quality-gate.yml` are
-reverted as drift — declare the step in the contract instead. See
+and `with` **only** alongside `uses`. A hand-edited managed `quality-gate.yml` makes the next scaffold
+refuse with `files_conflict` — declare the step in the contract instead. See
 [Scaffold a repo § setup_steps](../guides/scaffold-a-repo.md) for the how-to.
 
 ### Per-repo required checks (`requiredChecks`)
@@ -392,7 +395,7 @@ The `Mutation Testing` aggregator job reports the matrix outcome under that sing
 check name. The mutation jobs run in parallel with the Quality job, not after it, so
 mutation scope runs even on a PR whose Quality job fails. The aggregator passes only when
 the scope job and the shard matrix both succeeded; a failed, cancelled, skipped or
-timed-out job fails it. Every quality-gate job carries a `timeout-minutes` bound, and
+timed-out job fails it. Every quality-gate job carries a `timeout-minutes` bound (the waived mutation job: 5), and
 both workflows run with a read-only token (`permissions: contents: read`).
 
 The PR verdict is **hunk-scoped and cold**. The managed helper reads zero-context

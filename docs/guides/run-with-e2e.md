@@ -62,4 +62,4 @@ The `e2e-author` parks the run instead of committing specs when it reports
   the feature has no user-facing surface; rerun without --e2e". Start a new run
   without `--e2e`.
 
-See [resume a feature](./rescue-a-stalled-run.md) for recovery details.
+See [resume a feature](./resume-a-feature.md) for recovery details.

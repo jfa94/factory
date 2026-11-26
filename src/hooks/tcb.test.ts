@@ -111,7 +111,7 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
     it('SecA: matches <dataDir>/config.json (operator config — protects setupCommand shell vector)', () => {
         // An implementer that can write config.json could inject a quality.setupCommand
         // that runs arbitrary shell at provision time. This closes the Edit/Write vector;
-        // the Bash-redirect residual is tracked in the executor-confinement epic.
+        // For run-owning sessions feature-guards applies this rule to Bash write targets too.
         const p = join(dataDir, 'config.json')
         writeFileSync(p, '{}')
         expect(isTcbProtected(p, ctx())?.rule.category).toBe('data-config')

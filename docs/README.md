@@ -59,7 +59,7 @@ preserved at the git tag `archive/v1-engine`.
 - [Configure the factory](guides/configure-the-factory.md)
 - [Run a feature](guides/run-the-pipeline.md)
 - [Run with end-to-end tests](guides/run-with-e2e.md)
-- [Resume a feature](guides/rescue-a-stalled-run.md)
+- [Resume a feature](guides/resume-a-feature.md)
 - [Build and verify the plugin](guides/build-and-verify.md)
 
 ### Reference
@@ -91,6 +91,5 @@ preserved at the git tag `archive/v1-engine`.
 
 ### Proposals
 
-Design proposals and plans live in [proposals/](proposals/) and
-[superpowers/plans/](superpowers/plans/). They record intent at the time of
+Design proposals live in [proposals/](proposals/). They record intent at the time of
 writing, not current behaviour.

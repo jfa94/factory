@@ -17,12 +17,14 @@ This document explains key architectural choices and their rationale.
 > bash-era terms — e.g. Decision 1's "41 pipeline-\* bin scripts / 13 hooks" — now
 > map onto the **Model A** TypeScript surface: the deterministic engine is the
 > single `factory` CLI (`src/` → `dist/factory.js`) plus the `factory-hook`
-> dispatcher (`dist/factory-hook.js`, 8 guards in `hooks/hooks.json`); agents are
+> dispatcher (`dist/factory-hook.js`, five guards in `hooks/hooks.json`); agents are
 > the markdown surface (`commands/`, `agents/`, `skills/`). The _principle_ each
 > decision records is unchanged; only the implementation substrate moved. For the
 > current architecture see [model-a.md](./model-a.md) and
-> [../architecture/overview.md](../architecture/overview.md). No decision below has
-> been edited or removed.
+> [../architecture/overview.md](../architecture/overview.md). Decisions are amended
+> in place, never deleted. On 2026-11-26 the bodies of twelve v1-only decisions
+> (14, 16, 33, 36, 38, 41, 48, 54, 57, 60, 66, 71) moved verbatim to
+> [the v1 archive](decisions-v1-archive.md); their headings stay here.
 
 ## Decision 1: Deterministic-First Architecture
 
@@ -205,7 +207,7 @@ The fallback path is identical to a codex CLI failure: the bogus verdict file is
 **7-day behavior:**
 
 - Over threshold: end gracefully, mark partial
-- Override: `/factory:run resume --allow-7d-over` bypasses the local circuit-breaker decision (see [Rate Limiting: Override](./rate-limiting.md#override))
+- Override: `/factory:run resume --allow-7d-over` bypasses the local circuit-breaker decision
 
 **Why source from statusline?**
 
@@ -254,7 +256,7 @@ By default Claude Code's `worktree.baseRef` is `"fresh"` — every `Agent({isola
 
 **Update (2026-06-13):** Same root cause, downstream of this decision — the review panel and holdout-validator inspect a task with `git -C <taskWorktree> diff origin/staging`, **not** `diff staging`. The task worktree forks from the remote-tracking ref `origin/staging` (`createTaskWorktree`, `src/git/worktree.ts`) and never maintains a local `staging` branch, so a bare `diff staging` is stale-or-absent: it degraded silently in session mode and hard-errors in workflow mode. `origin/staging` is the fork point and the deterministic inspect base. See [verifier.md](./verifier.md#how-the-panel-and-holdout-inspect-a-task).
 
-**Update (2026-06-19) — per-run base ref, not a bare `origin/staging`.** Following Decision 33's per-run branch, the inspect base is no longer the single shared `origin/staging` but the run's own `origin/staging-<run-id>`. The orchestrator computes it once from the run's PINNED branch (`base_ref = origin/${resolveStagingBranch(runId, run.staging_branch)}`, `src/orchestrator/orchestrator.ts`) and plumbs it through the spawn `NextAction` (`base_ref` field, [cli.md](../reference/cli.md#next-action)) to every reviewer and the holdout validator; the runner (`skills/pipeline-runner/SKILL.md`) and all seven `agents/*.md` + `skills/review-protocol/SKILL.md` now diff against `<baseRef>`/`${env.base_ref}`, never a hardcoded `origin/staging`. `buildHoldoutPrompt(record, worktree, baseRef)` (`src/verifier/holdout/validate.ts`) requires the base ref and throws if a worktree is supplied without one. A bare `origin/staging` namespace-collides after a repo branch rename and resolves to the wrong/no commit — diffing reviewers against the wrong base.
+**Update (2026-06-19) — per-run base ref, not a bare `origin/staging`.** Following [Decision 33](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch)'s per-run branch, the inspect base is no longer the single shared `origin/staging` but the run's own `origin/staging-<run-id>`. The orchestrator computes it once from the run's PINNED branch (`base_ref = origin/${resolveStagingBranch(runId, run.staging_branch)}`, `src/orchestrator/orchestrator.ts`) and plumbs it through the spawn `NextAction` (`base_ref` field, [cli.md](../reference/cli.md#next-action)) to every reviewer and the holdout validator; the runner (`skills/pipeline-runner/SKILL.md`) and all seven `agents/*.md` + `skills/review-protocol/SKILL.md` now diff against `<baseRef>`/`${env.base_ref}`, never a hardcoded `origin/staging`. `buildHoldoutPrompt(record, worktree, baseRef)` (`src/verifier/holdout/validate.ts`) requires the base ref and throws if a worktree is supplied without one. A bare `origin/staging` namespace-collides after a repo branch rename and resolves to the wrong/no commit — diffing reviewers against the wrong base.
 
 **Update (2026-06-19) — worktree dependency provisioning at preflight.** `createTaskWorktree` only forks the git tree — it installs no dependencies, but the `test`/`type`/`build` gates run with `cwd=<worktree>` and have no skip-guard, so an empty `node_modules` made them fail closed (the root cause of a stalled run's gate-half never clearing). The preflight handler (`src/orchestrator/handlers.ts`) now runs `provisionWorktree` (`src/git/provision.ts`) immediately after the worktree is created, before the command-gates: it runs the configured `quality.setupCommand` if set, else a lockfile-detected install (`pnpm`/`yarn` frozen install · `npm ci`), else a no-op (Go/Ruby/Deno repos rely on their own runner / `.quality.redTestCommand`). It FAILS LOUD on a non-zero exit, so a broken environment halts as a clear preflight error rather than an opaque downstream gate failure. Because preflight persists its cursor before running, a provisioning (or base-tip-assert) failure leaves the worktree on disk; `createTaskWorktree` is therefore REPLAY-SAFE — on resume it reuses an already-registered worktree (`git worktree list --porcelain` probe → D12 `checkout -B` re-point) instead of a bare `worktree add` that would fatal on the existing path and wedge the run. See [configuration.md](../reference/configuration.md#quality) (`quality.setupCommand`).
 
@@ -296,15 +298,7 @@ Three pieces of the old merge disappear with it, all of them consequences rather
 
 ## Decision 14: CI Integration and Conflict Handling
 
-**Choice:** `pipeline-wait-pr` polls both PR merge status AND CI checks. On CI failure, attempt up to 2 automated fixes. On merge conflicts, attempt one rebase.
-
-**CI failure retry limit (2):**
-
-CI failures from pipeline output should be rare (automated gates run first). Two attempts handle transient issues. Beyond that, human judgment is needed.
-
-**Rebase-once strategy:**
-
-One rebase resolves most simple conflicts. If it still fails, the conflict is likely semantic and requires human review.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-14-ci-integration-and-conflict-handling).
 
 ---
 
@@ -539,24 +533,7 @@ declares `typescript-eslint`; an existing JS-only seed stays, because seeds are 
 
 ## Decision 16: Asymmetric Auto-Merge Strategy
 
-**Choice:** Task PRs (→ staging) auto-merge with `--squash`. The final run-rollup PR (staging → develop) auto-merges with `--merge` (true merge commit).
-
-**Why:**
-
-- Squashing the rollup PR severs staging↔develop ancestry. Next run's `staging-init` cannot FF-reconcile, replays already-shipped work, or aborts on conflict.
-- A merge commit on develop keeps staging tip as an ancestor of develop tip. `staging-init` fast-forwards in one step.
-- Per-task squash on staging is still desired: collapses the test-writer + implementer commit pair into one logical commit on the integration branch.
-
-**Workflow gate:** `templates/.github/workflows/quality-gate.yml` checks `github.base_ref` to pick the strategy. Repo settings must permit merge commits on `develop`.
-
-**`--delete-branch` on develop-target merges:**
-
-The workflow uses `gh pr merge --merge --auto --delete-branch` for staging-to-develop rollup PRs. This deletes the `staging` branch after the PR merges. This is safe because:
-
-- `bin/pipeline-branch staging-init` checks whether `origin/staging` exists (line 41) and recreates it from `origin/develop` (or the configured base branch) when missing (lines 85-106).
-- The concern in this section is about merge _strategy_ preserving history within develop, not about the `staging` ref persisting between runs.
-
-**Migration:** Already-scaffolded repos retain the old single-squash workflow. To pick up both this fix and the Node 24 action-runtime upgrade: delete `.github/workflows/quality-gate.yml` and re-run `pipeline-scaffold`, or patch the file manually to match the new template (asymmetric auto-merge + `checkout@v6`, `setup-node@v6`, `pnpm/action-setup@v6`, `cache@v5`).
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-16-asymmetric-auto-merge-strategy).
 
 ---
 
@@ -572,11 +549,11 @@ The workflow uses `gh pr merge --merge --auto --delete-branch` for staging-to-de
 
 **Where the boundary actually lives:**
 
-- `hooks/secret-commit-guard.sh` — blocks `git commit`/`push` when staged content matches the secret regex.
-- `hooks/pretooluse-pipeline-guards.sh` — blocks scribe Bash writes outside `/docs/**`, blocks `gh pr create` without an attributable `task_id`, and similar pipeline-shape guards.
-- `hooks/_security-common.sh` — shared deny library; `_is_nested_shell_or_hook_bypass` blocks nested-shell and hook-bypass attempts.
-- `hooks/write-protection.sh` — blocks `Edit`/`Write` on `main`/`master` and protected files.
-- The `permissions.deny` block in the same `templates/settings.autonomous.json` — dense list covering destructive shell patterns (`rm -rf /`, `git push --force*`, `--no-verify`), language `-e`/`-c` interpreters (`python -c`, `node -e`, `eval`), AWS destructive APIs (`iam delete-*`, `s3 rb`, `rds delete-*`), and writes to `~/.ssh`, `~/.aws`, `~/.claude/**`, etc.
+- The compiled guards in `dist/factory-hook.js`, registered in `hooks/hooks.json` and described in
+  [the hooks reference](../reference/hooks.md): `branch-protection`, `secret-guard`,
+  `feature-guards`, `feature-stop` and `session-start`. The shell hooks this list once named are gone.
+- The `permissions.deny` block in `templates/settings.autonomous.json` was removed with
+  autonomous mode (Decision 13 amendment).
 
 **Why the nested-shell / hook-bypass guard is autonomous-only (by design, not an oversight):**
 
@@ -595,7 +572,7 @@ that gates every other autonomous-only rail (Decision 13/29).
 
 Every narrowing has been tried and produces the same failure mode: the pipeline halts on a command the allow-list did not anticipate, and there is no operator to approve it. The cost of one missed allow rule is a stalled run; the cost of one missed deny rule is bounded by the hook layer.
 
-**`additionalDirectories` (working-directory boundary):** The autonomous merged-settings (E2) declares a `permissions.additionalDirectories` entry plus `Read|Write|Edit(<data-dir>/**)` allow rules covering the data dir. The allow-list grants the _tool_, but Claude Code's working-directory boundary is an independent check: a built-in file tool (Read/Write/Edit) touching a path outside the launch directory still prompts the user to "add" the directory. The plugin writes to out-of-tree paths under the data dir (`runs/`, `specs/`); declaring the single data-dir parent grants recursive access so those writes never trip the boundary — fatal in autonomous mode, where no human is present to approve the prompt. E1 (the scaffolded target repo) declares the equivalent entry too, but — corrected below — in a separate GITIGNORED file, never in the committed `.claude/settings.json`.
+**`additionalDirectories` (working-directory boundary):** The autonomous merged-settings (E2) declares a `permissions.additionalDirectories` entry plus `Read|Edit(<data-dir>/**)` allow rules covering the data dir. The allow-list grants the _tool_, but Claude Code's working-directory boundary is an independent check: a built-in file tool (Read/Write/Edit) touching a path outside the launch directory still prompts the user to "add" the directory. The plugin writes to out-of-tree paths under the data dir (`runs/`, `specs/`); declaring the single data-dir parent grants recursive access so those writes never trip the boundary — fatal in autonomous mode, where no human is present to approve the prompt. E1 (the scaffolded target repo) declares the equivalent entry too, but — corrected below — in a separate GITIGNORED file, never in the committed `.claude/settings.json`.
 
 **Why these rules are BAKED, never `${CLAUDE_PLUGIN_DATA}` (2026-06-20 fix):** Both emitters resolve the canonical data dir at emit time and write a _concrete path_ into the rule — they do **not** ship the literal `${CLAUDE_PLUGIN_DATA}` placeholder and trust Claude Code to expand it. Two independent reasons:
 
@@ -606,7 +583,7 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 
 **`.claude/settings.json` / `.claude/settings.local.json` split, and `additionalDirectories` baked ABSOLUTE (2026-07-14 fix, corrects the 2026-07-06 fix below):** `~/` expansion in `additionalDirectories` is not documented and verified live to NOT work — a scaffolded repo with the tilde entry still prompted on a test-writer `Write` into `<data-dir>/worktrees/<run>/<task>` (run-20260630-095544). The 2026-07-06 fix baked `additionalDirectories` absolute but left it in the COMMITTED `.claude/settings.json` — which leaks `$HOME`/username into git and is wrong on any other machine or CI. `factory scaffold` now splits the emit in two: `.claude/settings.json` (committed) carries the allow-list + tilde-form data-dir globs + `worktree.baseRef` and **never** carries `additionalDirectories`; the new, GITIGNORED `.claude/settings.local.json` carries the absolute `additionalDirectories` entry, written by `mergeLocalSettings` (`src/cli/subcommands/target-settings.ts`) with genuine prune-then-add semantics — it strips any factory-managed stale entry (a literal `${CLAUDE_PLUGIN_DATA}` placeholder, a tilde form, or a previously-baked absolute path that moved) and re-adds the current one, while leaving the user's own unrelated entries untouched. Because `factory scaffold` re-runs idempotently on every `/factory:run` preflight (Phase 0, `skills/pipeline-runner/SKILL.md`), a stale entry self-heals on the next run with no separate migration step. E2 was never affected (its placeholder substitutes to the absolute path, and it was never git-committed).
 
-**Scope:** This design applies only to autonomous mode (sessions launched with `templates/settings.autonomous.json`, identified by `FACTORY_AUTONOMOUS_MODE=1`). Since autonomy is now mandatory for a run (Decision 29), every _pipeline_ session is an autonomous one; an interactive session can still use the user's normal (tighter) settings for non-pipeline work, but `factory run create`/`resume` will refuse to start there.
+**Scope:** This design applied only to autonomous mode (sessions launched with `templates/settings.autonomous.json`, identified by `FACTORY_AUTONOMOUS_MODE=1`). Nothing in v2 launched that mode, and `factory run create`/`resume` never refused a non-autonomous session; v2 runs used the scaffolded allow-list in `.claude/settings.local.json`. rc.16 removes autonomous mode (amendment below).
 
 **Amendment (2026-08-17, v1.47.0).** The coarse `Bash(*)` allow now travels inside the inline `--settings` JSON instead of `merged-settings.json` (Decision 13 amendment); scope and rationale unchanged. The 2026-08-17 spike confirmed the hook-enforced defense-in-depth fires identically under the inline form.
 
@@ -649,7 +626,7 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 
 > **Aligned with Decision 20.** Autonomy and quality are both fundamental; they differ in _kind_, not importance — autonomy is binary-assurable (a hard _condition_), quality has no objective yes/no (the _maximand_). The no-escalation stance below is the operational consequence of the autonomy condition.
 
-**Choice:** Within the domain boundary (PRD → `develop`), the pipeline targets _full_ autonomy. There is no designed human-escalation valve. The `NEEDS_DISCUSSION` review verdict that currently halts a Run for human input, and the human handoff after CI-fix retries are exhausted (Decision 14), are interim crutches — not endorsed end-states. The intent is that the system resolves every within-domain situation itself, including off-path auto-merge failures.
+**Choice:** Within the domain boundary (PRD → `develop`), the pipeline targets _full_ autonomy. There is no designed human-escalation valve. The `NEEDS_DISCUSSION` review verdict that currently halts a Run for human input, and the human handoff after CI-fix retries are exhausted ([Decision 14](decisions-v1-archive.md#decision-14-ci-integration-and-conflict-handling)), are interim crutches — not endorsed end-states. The intent is that the system resolves every within-domain situation itself, including off-path auto-merge failures.
 
 **Why:**
 
@@ -659,8 +636,8 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 
 **Scope / boundary clarification:**
 
-- The domain ends at the auto-merged rollup into **`develop`**: task PRs auto-merge onto `staging`, then the `staging → develop` rollup auto-merges (Decision 16) — both without human approval. Human control begins only at promotion from `develop` to **`main`**, which is **downstream and out of scope** — deliberate human ownership of the release boundary, not a contradiction of within-domain autonomy. The factory never touches `main`.
-- What _is_ in scope, and therefore a crutch to retire over time: `NEEDS_DISCUSSION` → human (`bin/pipeline-run-task` postreview), and CI-retry-exhaustion → human (Decision 14).
+- The domain ends at the auto-merged rollup into **`develop`**: task PRs auto-merge onto `staging`, then the `staging → develop` rollup auto-merges ([Decision 16](decisions-v1-archive.md#decision-16-asymmetric-auto-merge-strategy)) — both without human approval. Human control begins only at promotion from `develop` to **`main`**, which is **downstream and out of scope** — deliberate human ownership of the release boundary, not a contradiction of within-domain autonomy. The factory never touches `main`.
+- What _is_ in scope, and therefore a crutch to retire over time: `NEEDS_DISCUSSION` → human (`bin/pipeline-run-task` postreview), and CI-retry-exhaustion → human ([Decision 14](decisions-v1-archive.md#decision-14-ci-integration-and-conflict-handling)).
 
 **Trade-off:**
 
@@ -793,7 +770,7 @@ could not be resumed.
 **Choice:** A task's risk/importance — the input to the producer-model dial (Decision 21) — is a **spec-time judgment made by the spec generator** (Opus/Max), recorded as part of the task's acceptance criteria. It sets the **starting rung** of a failure-driven **escalation ladder**, and is never re-assessed mid-run.
 
 - **Judgment, not heuristic.** Risk is assigned by the apex already reasoning over the whole PRD at max effort. Deterministic signals (auth/crypto/payment paths, blast radius, task type) and any human/PRD flags are _inputs_ to that judgment, not separate mechanisms.
-- **One unified dial — difficulty and stakes folded together.** The producer dial is a single judgment of _how much model strength the task warrants_, blending **difficulty** (likelihood the producer gets it wrong) and **stakes** (cost if it does) — risk as P(error) × impact. This **supersedes** the earlier two-axis model (`proposals/design-intent-and-redesign.md` §7), which split a count-based _complexity_ dial (→ producer model) from a path-based _risk_ dial (→ review depth): the review-depth axis is gone (the merge gate is now risk-invariant, Decision 26), and "risk tier" now denotes this single producer dial.
+- **One unified dial — difficulty and stakes folded together.** The producer dial is a single judgment of _how much model strength the task warrants_, blending **difficulty** (likelihood the producer gets it wrong) and **stakes** (cost if it does) — risk as P(error) × impact. This **supersedes** the earlier two-axis model of the June 2026 design-intent proposal, which split a count-based _complexity_ dial (→ producer model) from a path-based _risk_ dial (→ review depth): the review-depth axis is gone (the merge gate is now risk-invariant, Decision 26), and "risk tier" now denotes this single producer dial.
 - **Static tier = starting rung.** The risk tier fixes where on the producer-model ladder the task's first attempt begins (low-risk low; high-risk high).
 - **Escalation is the only dynamic.** Each nuke-and-retry (Decision 22) bumps the rung along a combined **model→effort** dial (`src/producer/model-dial.ts`): it climbs the model to its **ceiling first** (a sub-ceiling task jumps straight to Opus on the first escalation rung), **then** climbs the effort/reasoning level (`xhigh`→`max`), injecting prior-failure context from rung 2 on. **A fail is the top rung exhausted.** A high-risk task starts at the ceiling, so it begins climbing effort immediately and reaches the top in fewer retries.
 - **Cap = 4 extra attempts (5 total), shared.** The ladder is capped at `ESCALATION_CAP = 4` (`src/producer/escalation.ts`), enforced by `escalateOrFail` (`src/orchestrator/transitions.ts`). One `escalation_rung` counter is SHARED across producer failures and reviewer send-backs. Raised from 2 so a hard task gets the full model→effort climb before a `capability-budget` fail (see `jfa94/outsidey#231`); the cost is more spend per hard task (low-risk tasks now jump to Opus after two clean-slate fails) — the deliberate quality-over-cost tradeoff.
@@ -824,7 +801,7 @@ could not be resumed.
 
 **Trade-off:** Every task pays full verification cost, trivial ones included. Accepted: the verifier is never the cost-flex point (cost flexes on the producer, Decision 21, and via pacing, Decision 24).
 
-**Supersedes:** the "two orthogonal axes" model in `proposals/design-intent-and-redesign.md` §7–§8, where **risk sized the review panel** (routine / feature / security → 2 / 4 / 6 rounds + extra dimensions) and a separate **complexity** dial drove the producer. Review depth no longer varies with risk; risk drives only the producer (Decision 25, unified dial); and spec review is unconditionally max (Decision 21), not "scaled to the maximum risk tier across tasks."
+**Supersedes:** the "two orthogonal axes" model of the June 2026 design-intent proposal, where **risk sized the review panel** (routine / feature / security → 2 / 4 / 6 rounds + extra dimensions) and a separate **complexity** dial drove the producer. Review depth no longer varies with risk; risk drives only the producer (Decision 25, unified dial); and spec review is unconditionally max (Decision 21), not "scaled to the maximum risk tier across tasks."
 
 **Relationship:** Pairs with Decision 25 (ceiling moves / merge gate fixed), realises Decision 20 (verifier = merge gate + trust anchor), depends on Decision 21 (fixed verifier model/effort), and is the structure whose output Decision 27 governs.
 
@@ -842,7 +819,7 @@ could not be resumed.
 
 - **Why this matters more here than in industry tools.** Every shipped AI reviewer inserts a verification pass (Anthropic Code Review's "verification step checks candidates against actual code behavior"; the `claude-code-security-review` `findings_filter`; Cloudflare; Datadog) — but each has a _human_ reading the output, for whom a false positive is ignorable noise. This loop has **no human filter**: the producer acts on every finding, so a false positive becomes a **harmful fix to working code**. Precision is non-negotiable, not a nicety. (The "recall beats precision" stance only holds when something downstream filters; nothing does here.)
 - **The verifier must be independent.** LLM self-review carries a leniency bias and shares blind spots with the finder ("fail in correlated ways"). Verification runs in a fresh context, cross-vendor where available — never the finder re-checking itself (extends Decision 9 independence to finding-verification).
-- **Evidence bar, not confidence vibes.** A finding must carry ground-truth evidence — a `file:line` citation / repro that substring-matches real code — not an inference from naming. (This is the deterministic citation-verify filter already planned in `design-intent-and-redesign.md` §8 / Delta K; determinism-first applied to reviewer output.)
+- **Evidence bar, not confidence vibes.** A finding must carry ground-truth evidence — a `file:line` citation / repro that substring-matches real code — not an inference from naming. (This is the deterministic citation-verify filter the June 2026 design-intent proposal already planned; determinism-first applied to reviewer output.)
 - **Adversarial framing, single bounded pass.** The verifier is asked _"does this finding hold against the code?"_, never _"is this a false alarm?"_ — confirmation-bias framing swings detection 16–93%. And it runs **once** per finding: "more rounds, more noise" — an iterative debate measurably degrades versus a single pass.
 - **"Account for every blocker" = fix-or-justify, bounded.** A confirmed blocker returns the task to the producer (the merge gate is conjunctive — _unanimous_ approval to ship). The producer may **rebut** a verified finding once, with evidence, adjudicated by the independent verifier (not the original reviewer) — a single shot, not a multi-round contest.
 
@@ -850,7 +827,7 @@ could not be resumed.
 
 **Trade-off:** A verification pass per finding costs tokens and latency, and a wrong verifier could suppress a _real_ finding — mitigated, not eliminated, by independence + adversarial framing + the evidence bar. The residual is accepted as strictly smaller than the false-positive-fix risk it removes.
 
-**Relationship:** Extends Decision 1 (derive-don't-store — the false-negative side), Decision 9 (independent review), and Decision 26 (the judgment layer whose output this governs); realises the trust property in `proposals/quality-architecture.md` §3.
+**Relationship:** Extends Decision 1 (derive-don't-store — the false-negative side), Decision 9 (independent review), and Decision 26 (the judgment layer whose output this governs); realises the trust property of the quality-first design spine (Decisions 20-27).
 
 ---
 
@@ -973,29 +950,7 @@ The verbose `--mode <session|workflow>` / `--ship-mode <no-merge|live>` pairs ar
 
 ## Decision 33: Per-Run Staging Branch (Replaces the Single Shared Staging Branch)
 
-**Status:** Implemented (2026-06-18). Supersedes the single-shared-`staging` model assumed by Decisions 12 and 32. `runStagingBranch(runId)` (`src/git/run-staging.ts`) is the single branch-name source; `run create` cuts + protects `staging-<run-id>` from `develop`; ship/handlers/serializer/rollup/finalize target it; scaffold now protects `develop` instead of a shared `staging`; finalize forward-reconciles `develop` into the run branch before rollup.
-
-**Choice:** Each run integrates its tasks on its own private branch `staging-<run-id>`, cut from the current tip of develop at `run create`, instead of all runs sharing one long-lived `staging` branch. Task PRs target the run's own `staging-<run-id>`; that work is invisible to develop and to every other run until the run completes.
-
-**Why:**
-
-- **Confinement makes recovery non-destructive.** An unfinished run's work lives only on its private branch, so superseding, resuming, or rescuing it never touches develop and never reaches for a force-push (forbidden by construction — `GitClient` exposes no force method, `src/git/git-client.ts`).
-- **It removes the cross-PRD contamination hazard** of the shared branch: two concurrent runs no longer pile onto one integration line, so cleaning up one never disturbs another.
-- **"Start from scratch" becomes literally true and safe:** a fresh run gets a clean branch from current develop; the abandoned attempt is just a branch nobody continues.
-
-**Mechanics:**
-
-- Cut `staging-<run-id>` from current `origin/develop` at `run create`, so staging starts up-to-date with develop.
-- Before the completion rollup merges to develop, reconcile forward if develop advanced in the meantime — integrate develop into the run branch (forward-only; never rebase-publish or force-push). The exact sequence (fast-forward vs merge-develop-in to satisfy a "branches up to date" requirement) is an implementation detail, but it is always forward-only and bounded to once per run, at completion.
-- `superseded` deletes its `staging-<run-id>` immediately (auto-closing its open task PRs). `failed` KEEPS its branch so rescue can reopen and resume the work already banked on it. Branches orphaned by a fresh start (rather than supersede) are cleaned up manually.
-
-**Amendment (2026-06-19) — flat `-` delimiter, not `/`.** The per-run branch is `staging-<run-id>`, not `staging/<run-id>`. Git stores refs as files (`refs/heads/…`), so a slashed `staging/<run-id>` requires `staging` to be a _directory_ — which collides with a target repo's long-lived `refs/heads/staging` release branch (the common `develop → staging → main` flow). That collision is config-unfixable (the prefix is hardcoded) and blocks every `run create` in such a repo. A flat `staging-<run-id>` shares no path segment with `refs/heads/staging`, so the two coexist regardless of the target repo's branch layout. `runStagingBranch(runId)` (`src/git/run-staging.ts`) builds the name construct-only — nothing parses it — so no callers changed. Runs created before this change live on the old slashed name; they are ephemeral, so supersede/restart rather than migrate.
-
-**Amendment (2026-06-19) — pin the branch name in `RunState`, don't recompute it.** The branch name is now **pinned once at `run create`** into `RunState.staging_branch` (`src/core/state/schema.ts`) and read everywhere through a new pure resolver `resolveStagingBranch(runId, pinned?)` (`src/git/run-staging.ts`): it returns the pinned name when present, else falls back to `runStagingBranch(runId)`. `run create` computes the name once and threads it through `state.create({…, staging_branch})`; every read site — preflight base, the verify gate `baseRef`, ship's PR base + `MergeSerializer` staging (`src/orchestrator/handlers.ts`, `src/orchestrator/ship.ts`), the spawn envelope's `base_ref` (`src/orchestrator/orchestrator.ts`), the holdout validator baseRef (`src/orchestrator/record.ts`), and the finalize rollup + branch GC (`src/orchestrator/finalize.ts`) — resolves through it. _Why:_ recomputing the name on every read silently desyncs the gate base ref / worktree fork point from the branch already pushed to origin if the naming scheme changes mid-run (as the flat-delimiter amendment above just did) or the repo branch layout shifts. A pinned identity is the run's git provenance — an immutable fact about what was created, not a recomputed verdict — so storing it does **not** violate derive-don't-store, which governs only re-derivable quality verdicts (gate pass/fail, the merge gate). The resolver keeps a pure `(string, string?) => string` signature with no `RunState` import, so the git layer stays independent of `core/state`. Legacy runs created before the field fall back to the recomputed name, so nothing breaks.
-
-**Trade-off:** Per-run branches diverge from develop over their lifetime, so a run that completes after another has merged to develop must reconcile forward before its rollup — integration work the single forward-only shared branch did not need. Accepted: the reconciliation is forward-only and bounded, and it buys the confinement that makes the whole recovery model safe.
-
-**Relationship:** Keystone for Decisions 34 and 35; replaces the shared-`staging` assumption in Decision 12's worktree-base invariant and Decision 32's per-task merge-into-staging; preserves the no-force-push global rule.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch).
 
 ---
 
@@ -1008,18 +963,18 @@ The verbose `--mode <session|workflow>` / `--ship-mode <no-merge|live>` pairs ar
 **Why:**
 
 - **It realigns the implementation with the domain.** The glossary already defines a Run as succeeding "only when the whole PRD has been delivered, never partially" (`docs/glossary.md`); the code had drifted into partial rollups. This is the code catching up to the decided domain, not a new invention.
-- **All-or-nothing is what makes the recovery model coherent.** Since an unfinished run's work is confined to its private branch (Decision 33) and never reaches develop, continuing/repairing/replacing it is always safe. Allowing partial develop landings would reintroduce exactly the develop-collision hazard Decision 33 removes.
+- **All-or-nothing is what makes the recovery model coherent.** Since an unfinished run's work is confined to its private branch ([Decision 33](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch)) and never reaches develop, continuing/repairing/replacing it is always safe. Allowing partial develop landings would reintroduce exactly the develop-collision hazard [Decision 33](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch) removes.
 - **"Resuming an unfinished run" is the only form of partial progress** — and it is recoverable, not a terminal half-delivery.
 
 **Consequences for the status enum:**
 
 - `partial` is REMOVED. A run is `completed`, or it is unfinished/resumable.
 - A wedged run the circuit breaker gives up on goes terminal `failed` — develop clean, PRD left open. `failed` broadens from "could not start" to "delivered no work to develop" (couldn't-start OR gave-up after banking work on its private branch).
-- On `completed`, finalize CLOSES and COMMENTS the originating PRD issue — net-new behavior added via `issueClose`/`issueComment` (`src/git/gh-client.ts`). Closing the PRD is what guarantees `run` never re-touches a delivered PRD (Decision 35). On `failed`, finalize instead posts ONE comment on the open PRD listing the failed tasks (Decision 36 — superseding the original per-task `issueCreate`/`issueList` surface, both since removed).
+- On `completed`, finalize CLOSES and COMMENTS the originating PRD issue — net-new behavior added via `issueClose`/`issueComment` (`src/git/gh-client.ts`). Closing the PRD is what guarantees `run` never re-touches a delivered PRD (Decision 35). On `failed`, finalize instead posts ONE comment on the open PRD listing the failed tasks ([Decision 36](decisions-v1-archive.md#decision-36-a-failed-run-comments-the-prd-issue-per-task-failure-issues-are-retired) — superseding the original per-task `issueCreate`/`issueList` surface, both since removed).
 
 **Trade-off:** Loses "bank the N good tasks, hand off the failures" incremental value delivery — a run that cannot finish delivers nothing to develop, even if most tasks passed. Accepted deliberately: the banked work is not lost (it survives on the run's private branch for rescue/resume), and atomic per-PRD delivery is worth more than partial landings that complicate develop and recovery.
 
-**Relationship:** Rides on Decision 33's per-run branch (where partial work safely waits); revises the `finalize` rollup; orthogonal to Decision 22 (notify-on-ship, untouched); enables Decision 35's "`run` never sees terminal runs" simplification.
+**Relationship:** Rides on [Decision 33](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch)'s per-run branch (where partial work safely waits); revises the `finalize` rollup; orthogonal to Decision 22 (notify-on-ship, untouched); enables Decision 35's "`run` never sees terminal runs" simplification.
 
 ---
 
@@ -1029,7 +984,7 @@ The verbose `--mode <session|workflow>` / `--ship-mode <no-merge|live>` pairs ar
 
 **Choice:** Three distinct run-lifecycle commands, plus the unchanged standalone `debug`:
 
-- **`run`** — always a fresh start. It looks for a NON-terminal run on the spec; finding one, it PROMPTS (continue via `resume`, or supersede). Proceeding supersedes: the prior run goes `superseded` (its private branch deleted, Decision 33), a fresh run begins. With no active run it starts silently. It never sees terminal runs (a delivered PRD is closed, Decision 34).
+- **`run`** — always a fresh start. It looks for a NON-terminal run on the spec; finding one, it PROMPTS (continue via `resume`, or supersede). Proceeding supersedes: the prior run goes `superseded` (its private branch deleted, [Decision 33](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch)), a fresh run begins. With no active run it starts silently. It never sees terminal runs (a delivered PRD is closed, Decision 34).
     - **Supersede regenerates the spec, not just the run (2026-06-26).** A supersede is an escape from a _bad attempt_, and the spec is often what was bad — so `--supersede` deletes the durable spec dir (`SpecStore.deleteByIssue`) as well as the run's branch. `commands/run.md` forwards `--supersede` into Phase 1's `factory spec resolve`, which deletes before its reuse check so Phase 1 always falls through to `generate` and rebuilds the spec from the PRD. Without this the superseding run silently reused the same broken spec it was trying to escape. Deletion is mandatory (regen-without-delete risks two dirs for one issue, a `resolveByIssue` store-integrity error). The run-level CLI (`run create --supersede`) does NOT touch the spec — spec regen is the runner's Phase 1 — and pairing `--supersede` with `--spec-id` leaves the spec untouched (Phase 1 is skipped).
 - **`resume`** — continue an unfinished run if possible. It classifies via the read-only rescue scan: no active run → report the terminal status; quota-paused → re-check the window; running with runnable work → continue; running but deadlocked → STOP and redirect to rescue. It never mutates state and never auto-escalates.
 - **`rescue`** — repair, then auto-resume. It reconciles run-state and git/GitHub drift, then continues driving. Forward-only/non-destructive repair is autonomous; any destructive step (delete a branch, close a PR, discard work) is surfaced for consent; force-push never. Git/GitHub reconciliation is performed by a CODING AGENT that detects, troubleshoots, and addresses the issue — not an enumerated catalog of fix-ups in the deterministic engine. The engine detects "stuck/drifted" and hands off; the open-ended repair is agent work, per Model A.
@@ -1074,19 +1029,7 @@ human asserts the queued merge landed; a default `apply` leaves a pending rollup
 
 ## Decision 36: A Failed Run Comments the PRD Issue; Per-Task Failure Issues Are Retired
 
-**Status:** Implemented (2026-06-22). Removes the per-failed-task GitHub-issue surface (`fileFailureIssues` + the gh-client `issueCreate`/`issueList` methods and their types) from `finalize`. On a `failed` run, finalize now posts ONE comment on the originating PRD issue listing every failed task; the PRD stays open.
-
-**Choice:** GitHub issues represent **PRDs**, not run-internal task outcomes. A `failed` run's fails are surfaced as a single comment on the PRD issue (`commentFailuresOnPrd`, `src/orchestrator/finalize.ts`, step 5) carrying fails-only content — for each failed task: id, title, `failure_class`, `failure_reason`, and its full (all-unmet) acceptance criteria. The renderer (`renderFailureComment`, `src/scoring/partial-report.ts`) leads the body with a hidden marker `<!-- factory:run-failed:<run-id> -->`; finalize scans existing PRD comments (new `GhClient.listIssueComments`) for that marker and skips if present, so a resumed finalize (a crash before the terminal flip) never double-posts.
-
-**Why:**
-
-- **Issues = PRDs.** A previous run filed several `[factory] … failed` issues, polluting the issue namespace with run-internal state. Per-task status is **already** authoritative locally — `RunState.tasks[id].status` (`done`/`failed` + `failure_class` + `failure_reason`) plus the durable `report.md`. The fix replaces a redundant, namespace-polluting GitHub surface, not local tracking (which was never missing).
-- **Symmetric with the success path.** A `completed` run already comments + closes the PRD (Decision 34); a `failed` run now comments + leaves it open. One PRD-comment surface for both outcomes, keyed off the same `report.issue_number`.
-- **One comment, not N issues.** A run that fails K tasks produces ONE consolidated comment, not K issues a human must triage and close. A later successful re-run simply adds its own comment and closes the PRD — no stale open issues to reap.
-
-**Trade-off:** Loses the per-task issue as an independently-assignable/closable work item. Accepted: the PRD is the unit of work in this model, the local run state is the authoritative per-task ledger, and the fails-only comment gives a human everything needed to decide rescue/resume/abandon without a parallel issue namespace to maintain. CLI consequence: the `finalized` envelope emits `failure_comment_posted: boolean` in place of `issues_filed: number`.
-
-**Relationship:** Refines Decision 34's failure path (which left the PRD open but said nothing about how fails were surfaced) and Decision 22's "loud, classified fail" (the comment IS the loud handback). Reuses the same `FailureLine[]` the partial report already derives.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-36-a-failed-run-comments-the-prd-issue-per-task-failure-issues-are-retired).
 
 ---
 
@@ -1118,60 +1061,7 @@ stage; standalone documentation belongs to a user-level agent, not this plugin.
 
 ## Decision 38 — Defective-RED-Test Recovery: the Implementer Reports It, the Test-Writer Regenerates It
 
-A workflow run dead-ended on a DB-migration task that had **no executable RED test**:
-the test-writer, unable to assert behavior against a SQL migration with no RED-time
-runner, fell back to a **source-presence pin** — `toContain("<impl literal>")` over
-the migration file — which locked the _first_ implementation guess in as "the
-contract." When reviewers later found that guess wrong, the immutable test (the
-implementer may never edit a test, Iron Law) made it unfixable. The implementer's
-only exit was `BLOCKED — escalate`, which classifies as a **terminal `spec-defect`**
-(Decision 25, Rule 1) — and stateless [rescue](../guides/rescue-a-stalled-run.md)
-regenerated the same pin. There was no path for a wrong _test_ (as opposed to a wrong
-_spec_) to self-heal.
-
-**Choice:** add a recoverable producer outcome, `test-defective`, that resumes the
-task **at the `tests` phase** so the **test-writer** regenerates the RED test — the
-implementer never touches it.
-
-- **Signal.** The implementer raises `STATUS: BLOCKED — escalate: test requires
-revision <reason>`. `parseProducerStatus` (`src/producer/agents.ts`) promotes a
-  `BLOCKED — escalate` line to the `test-defective` outcome **only** when it carries
-  the _contiguous_ uppercased substring `TEST REQUIRES REVISION`; otherwise the line
-  stays `blocked-escalate` (terminal spec-defect). Contiguity is deliberate — a
-  genuine spec contradiction that merely mentions "the criterion the test verifies"
-  must stay terminal.
-- **Classification.** `test-defective` classifies as `{action:"retry"}` →
-  `capability` (`src/producer/classify.ts`), **not** the terminal `spec-defect` that
-  `blocked-escalate` maps to. `classify.ts` stays phase-agnostic.
-- **Routing.** `applyProducerOutcome` (`src/orchestrator/transitions.ts`) accepts the
-  outcome only from the `exec` phase (only the implementer may raise it), persists the
-  defect reason on the transient task field `test_revision_feedback`, then
-  `escalateOrFail(..., "tests")` — resuming at `tests`, not the implementer's own
-  `exec` phase. A `test-defective` from a non-exec role (the parser is role-blind) is
-  reclassified as a producer **error** and escalated/capped rather than thrown, so it
-  never escapes `next-action`'s catch.
-- **Feedback.** The `tests` handler (`src/orchestrator/handlers.ts`) injects a
-  specific revision note into the regenerating test-writer's `priorFailures` whenever
-  `test_revision_feedback` is set — **gated on the field, not the rung dial**, so it
-  reaches the test-writer even at rung 1 (where the generic prior-failure note is
-  still off). The field is cleared once the test-writer returns `done`, and
-  `resetTaskRow` clears it on rescue.
-- **Bounding.** The recovery shares the single `escalation_rung` budget (Decision 25,
-  Rule 3); a persistent re-pin climbs to `ESCALATION_CAP` then fails
-  `capability-budget` — a clean dead-end, never an infinite test↔impl loop.
-
-**Prevention (markdown surface).** `agents/test-writer.md` now forbids source-presence
-pins outright (Iron Law 6) and steers a non-executable artifact (e.g. a SQL migration
-with no RED-time runner) to a behavior probe or a `STATUS: NEEDS_CONTEXT` defer —
-`tdd_exempt` / `.quality.redTestCommand` remain the sanctioned escapes for exotic or
-deferred runners, never a text pin. `agents/implementer.md` promotes `test requires
-revision` into its sanctioned Final-status menu as the recoverable signal, distinct
-from the terminal `BLOCKED — escalate`.
-
-**Trade-off:** one more outcome on the closed producer union and one more transient
-task field — the cost of converting a class of dead-ends (wrong test, not wrong spec)
-into a self-healing path instead of a loud fail. See
-[producer-ladder.md](./producer-ladder.md#the-test-defective-recovery-path).
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-38--defective-red-test-recovery-the-implementer-reports-it-the-test-writer-regenerates-it).
 
 ---
 
@@ -1267,8 +1157,8 @@ rather than a bypass an implementer could reach (it cannot set config either).
 
 **Deferred, not built:** `debug`'s e2e integration (critical suite on every debug run,
 `--full-e2e` for full coverage, folding results into the report → spec → re-review
-loop until no crucial/important findings). `/factory:debug` is non-functional today
-(retired `pipeline-*` bash bins) — the core (`runE2e()`, the author, the manifest
+loop until no crucial/important findings). `/factory:debug` runs on the v2 engine
+(`factory debug create`) with no e2e phase — the core (`runE2e()`, the author, the manifest
 contract) is deliberately consumer-agnostic so debug becomes a second consumer later
 without touching this phase.
 
@@ -1423,56 +1313,7 @@ CI — its gate is the factory run itself.
 
 ## Decision 41 — Runtime Circuit-Breaker: Idle Never Counts, and a Runtime Trip Suspends
 
-> **Superseded (2026-07-03, [Decision 42](#decision-42--one-runner-workflow-mode-deleted-runquota-presence-is-the-suspend-discriminant)).** The runtime arm and the whole idle-crediting apparatus (`paused_minutes`, `idleGapCredit`, `ACTIVE_GAP_CAP_MINUTES`, `maxRuntimeMinutes`, scope `"runtime-budget"`) were deleted with workflow mode; the circuit breaker is **failures-only**. Kept for history.
-
-**Date:** 2026-07-03
-
-**Context:** The workflow-mode runtime circuit breaker (`src/orchestrator/circuit-breaker.ts`)
-trips on effective runtime `(wall − paused) >= maxRuntimeMinutes` (default 480). Its
-`paused` term relied on `paused_minutes` being banked at scattered sites — resume and
-rescue-reopen — which only fire when someone drives the loop. A workflow run that a human
-simply walked away from for three days accrued **zero** paused credit: the pause was
-counted as runtime, tripped the breaker (`max runtime reached (4211min >= 480min)`), and
-the trip's HARD-abort behavior cascade-failed 28 otherwise-healthy tasks. Two defects
-compounded: idle time was mis-credited, and even a correct runtime trip was treated as a
-pathology rather than a recoverable budget stop.
-
-**Decision:**
-
-- **`StateManager.update()` is the SOLE writer of `paused_minutes`** (`src/core/state/manager.ts`).
-  Every state write banks `max(0, gap_since_last_write − ACTIVE_GAP_CAP_MINUTES)` as idle,
-  where the cap is 60 minutes (exported `ACTIVE_GAP_CAP_MINUTES` + pure `idleGapCredit()`).
-  A legitimate workflow step (spawn write → agent stage → results write) stays under the
-  cap; a human pause writes nothing for hours-to-days, so its whole gap-minus-cap is banked
-  the moment the next write lands. **Counted runtime is therefore Σ min(gap, 60)** —
-  activity time, not wall-clock. The two old scattered crediting sites (rescue-reopen in
-  `src/rescue/apply.ts`, resume in `src/cli/subcommands/run.ts`) were **deleted** — one
-  writer, no double-count.
-- **Read-side pending-gap term.** `nextTask` evaluates the breaker _before_ any post-pause
-  write lands, so the breaker gate (`src/orchestrator/circuit-breaker-gate.ts`) adds the
-  same `idleGapCredit(run.updated_at, now)` for the still-pending gap since the last write.
-  The persisted credit plus this read-side term give an exact idle deduction at evaluation
-  time.
-- **Arm-tagged verdicts with different severities.** `CircuitBreakerResult`'s tripped
-  variant now carries `arm: "runtime" | "failures" | "fail-closed"`. `nextTask`
-  (`src/orchestrator/next.ts`) maps severity:
-    - **`runtime`** → the run is **suspended** (not failed) and returns a `kind:"pause"`
-      envelope with the new scope `"runtime-budget"`; the reason tells the operator to raise
-      `maxRuntimeMinutes` in `config.json` and resume. Resuming without raising the cap simply
-      re-suspends here. This preserves the 28 healthy tasks the old cascade-fail destroyed.
-    - **`failures` / `fail-closed`** → unchanged HARD abort: every remaining non-terminal task
-      is failed `capability-budget` (loud, classified) and the run falls through to
-      all-terminal → finalize → `failed`, reusing the Decision-34 wedge-fail path.
-- **Resume clears unconditionally in workflow mode.** A `runtime-budget` suspend is
-  non-quota by construction — workflow mode never quota-pauses (Decision 24) — so
-  `planResume` (`src/quota/resume.ts`) force-clears the checkpoint without consulting the
-  usage pacer, exactly like `--ignore-quota`.
-
-**Consequences:** A parked workflow run no longer self-destructs: idle is excluded from the
-runtime ceiling by construction (single-writer + read-side term), and a genuine runtime
-exhaustion is a resumable budget stop the operator clears by raising the cap, not a
-28-task cascade failure. Following derive-don't-store, no breaker counter is persisted —
-`paused_minutes` is the only new durable field and it is written in exactly one place.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-41--runtime-circuit-breaker-idle-never-counts-and-a-runtime-trip-suspends).
 
 ---
 
@@ -1500,7 +1341,7 @@ session loop becomes a parallel event loop; workflow mode dies entirely.
   `ACTIVE_GAP_CAP_MINUTES`, `maxRuntimeMinutes`, `maxStaleCycles`, scope
   `"runtime-budget"`) is deleted with it. A trip (`cumulativeFailures >=
 maxConsecutiveFailures`, capability-budget failures only, fail-closed on malformed
-  input) is a HARD abort, as before Decision 41.
+  input) is a HARD abort, as before [Decision 41](decisions-v1-archive.md#decision-41--runtime-circuit-breaker-idle-never-counts-and-a-runtime-trip-suspends).
 - **`run.quota` presence ⇔ the stop was quota-caused.** Every quota stop now writes a
   checkpoint — including the fail-closed unavailable halt, which writes
   `{binding_window: "unavailable"}` (the enum gains that value; `resets_at_epoch` is
@@ -1515,7 +1356,7 @@ maxConsecutiveFailures`, capability-budget failures only, fail-closed on malform
 **Consequences:** One runner protocol, no LLM in the control channel, no exec-agent tax,
 and quota pacing applies to every run (the Decision-24 workflow exemption is moot).
 Decisions 24 (workflow half), 28, and 41 are superseded in their workflow-specific parts.
-Supersedes the runtime arm entirely; Decision 41's idle-crediting rationale is preserved
+Supersedes the runtime arm entirely; [Decision 41](decisions-v1-archive.md#decision-41--runtime-circuit-breaker-idle-never-counts-and-a-runtime-trip-suspends)'s idle-crediting rationale is preserved
 here for history but the mechanism no longer exists.
 
 **Addendum (2026-07-03) — the runner event-loop protocol (S3).** The "parallel event
@@ -1865,59 +1706,7 @@ run against it.
 
 ## Decision 48 — `factory recover` + Bounded Auto-Rescue (Self-Heal)
 
-**Date:** 2026-07-04
-
-**Context:** Redesign session S10. Repairing a stalled run demanded the operator
-know WHICH of three verbs applied (`resume` for parks, `rescue` for stuck/failed
-tasks, neither for dead-ends) — triage knowledge the engine already has. And a
-transient failure (a flaky environment) that failed a run stayed failed until a
-human typed the rescue incantation, even when the engine knew the reset was safe.
-
-**Decision:**
-
-- **`factory recover` — ONE self-routing repair verb.** Pure ROUTING over the
-  existing seams (`scanRun`, `assessWork`, `applyRescue`, `applyResume`) — zero
-  new pipeline logic. Routes in order: no run → `{kind:"nothing"}`;
-  completed/superseded → nothing (+ `--recheck-rollup` hint when a rollup is
-  armed); paused/suspended + clean scan → resume, the envelope naming the
-  DERIVED awaiting cause (`quota|e2e|traceability|docs|spec-approval` via pure
-  `deriveAwaiting` — never a stored reason field); resettable work → rescue
-  apply + clear any surviving park, with `reconcile:true` when the git probe
-  flags drift (recorded branch gone / staging base unresolvable — the COMMAND
-  doc then spawns rescue-reconciler; the CLI never spawns agents); dead-ends/e2e
-  only → `{kind:"page"}` with exact `rescue apply` hint commands. Every envelope
-  is EXIT.OK — a page is a routed outcome, not a CLI failure. `--dry-run` emits
-  scan + route, writing nothing; `factory rescue scan` is now an alias of it.
-  `resume`/`rescue` stay registered as the flag-rich escape hatches.
-- **`--auto` — ONE bounded self-heal cycle per run.** Fired by the runner ONCE
-  after a failed finalize. The auto-safe set is `effectiveAutoResets`:
-  `scan.resettable` (stuck ∪ recoverable) filtered to tasks ACTIONABLE
-  POST-RESET — simulate all candidates `pending`, keep a task iff no task in its
-  transitive `depends_on` closure remains failed/missing. A candidate downstream
-  of a dead-end is excluded (its reset would just re-cascade and re-finalize — a
-  pure quota burn). Dead-ends, e2e verdicts, and rollup rechecks are NEVER auto
-  (each needs a human assertion the cause is fixed). Targets + gating are
-  computed INSIDE the locked `applyRescue` mutator; `auto` is mutually exclusive
-  with every manual option (LOUD error).
-- **`self_heal` stored-event exception.** `{attempts, last_at}` on RunState —
-  a sanctioned exception to derive-don't-store (precedent: the retired
-  `paused_minutes`): "how many self-heal cycles already ran" is history no
-  state/git re-derivation can recover. `--auto` requires `attempts === 0`,
-  bounding the loop to ONE cycle; a blocked auto never spends the cycle.
-  ([Decision 60](#decision-60--autonomous-forward-only-adoption-write-side) later
-  raises this bound to three cycles — `attempts < SELF_HEAL_MAX_ATTEMPTS` — once
-  forward-only adoption removes the merged-work-loss hazard.)
-- **Loud page.** A blocked `--auto` posts ONE comment on the originating PRD
-  (deduped via `selfHealCommentMarker`, same contract as the failure comment) —
-  the runner is unattended, stdout reaches nobody. The finalize failure comment
-  gains a "self-heal runs next" line iff eligible (attempts=0 ∧ non-empty
-  effective set), so the PRD reader knows whether to wait or triage.
-
-**Consequences:** `factory recover` is the only verb an operator needs to
-remember; transient failures clear themselves exactly once with no human in the
-loop; and a run can never ping-pong between finalize and self-heal — the
-attempts ledger caps the cycle at one, after which a human is paged with exact
-repair commands.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal).
 
 ---
 
@@ -1933,7 +1722,7 @@ polling `factory state`.
 **Decision:**
 
 - **`human_touches` stored-event ledger** — the SECOND sanctioned exception to
-  derive-don't-store (after `self_heal`, Decision 48): an append-only
+  derive-don't-store (after `self_heal`, [Decision 48](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal)): an append-only
   `{kind, at}` array on RunState. Engine write-sites append exactly ONE touch
   per human action: `launch` (run create), `conflict` (the supersede-created
   fresh run, on top of its launch), `resume` (a human resume that actually
@@ -1973,7 +1762,7 @@ records EVENTS (irrecoverable history), never derivable state.
 
 **Date:** 2026-07-06
 
-**Context:** Decision 48 collapsed the triage knowledge into `factory recover`, but
+**Context:** [Decision 48](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal) collapsed the triage knowledge into `factory recover`, but
 the OPERATOR surface still exposed three overlapping verbs (`/factory:resume`,
 `/factory:rescue`, `/factory:recover`) — near-synonyms confusing enough that the
 newest one went unnoticed. And `recover` auto-applied stuck/recoverable resets
@@ -1984,7 +1773,7 @@ without asking, while `rescue` demanded typed flag incantations (`--task`,
 
 - **ONE slash command: `/factory:resume`.** The operator intent is always "make my
   run continue"; escalation is internal, not a second command.
-  `/factory:rescue` and `/factory:recover` are deleted. Supersedes Decision 48's
+  `/factory:rescue` and `/factory:recover` are deleted. Supersedes [Decision 48](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal)'s
   command surface and Decision 35's resume/rescue verb split (both histories stand).
 - **Consent replaces verb-splitting.** `factory rescue scan` (read-only) now carries
   the routing: `nothing` (no run / terminal with nothing repairable) → report + stop;
@@ -2003,7 +1792,7 @@ without asking, while `rescue` demanded typed flag incantations (`--task`,
   finalize when all tasks are terminal).
 - **`recover` dies as a name; `rescue scan|apply|auto` is the CLI plumbing.** The
   bounded self-heal (`recover --auto`) is renamed `factory rescue auto`, semantics
-  identical (Decision 48's `effectiveAutoResets` + `self_heal.attempts === 0`
+  identical ([Decision 48](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal)'s `effectiveAutoResets` + `self_heal.attempts === 0`
   bound). The apply's park-clear tail moved INTO `rescue apply` (`{touch:false}`
   resume), preserving Decision 49's ONE-action-ONE-touch accounting: an approved
   plan application appends ONE `recover` touch, and the follow-up
@@ -2096,7 +1885,7 @@ replace an autonomous path with a human park).
 3. **Single-source guards** — the inline shell PreToolUse guards left
    `templates/settings.autonomous.json`; the compiled TS hooks are the one guard
    layer. Accepted coverage deltas (Edit/Write main-guard, Supabase SQL-safety,
-   curl-pipe-sh) recorded in the template's `_security_model`.
+   curl-pipe-sh) recorded in the template's `_security_model` (the template was removed in rc.16).
 4. **`factory run resume` alias removed** — `/factory:resume` (Decision 50) is
    the one resume surface.
 5. **GateMemo deleted** (dead in production: every run constructed a fresh
@@ -2279,60 +2068,7 @@ than any job needs. Cost: placeholder env is now visible to install scripts.
 
 ## Decision 54 — Review-Remediation Sweep: Honest Failure Classes and Non-Masking Recovery
 
-**Date:** 2026-07-07
-
-**Context:** A comprehensive-review pass surfaced a cluster of correctness
-defects where a failure was **misclassified** (poisoning a downstream signal) or a
-cleanup path **masked** the original fault. None is a new capability — each restores
-an invariant an existing decision already assumed.
-
-**Decision (the coherent fixes):**
-
-1. **The circuit-breaker trip sweep fails `blocked-environmental`, not
-   `capability-budget`** (`src/orchestrator/next.ts`). When the breaker (Decisions
-   34/45) trips, it sweeps every remaining non-terminal task. Those tasks are
-   **consequences** of the trip, not independent capability failures — so they now
-   carry the breaker-**excluded** class (like the wedge cascade), matching the
-   breaker's own derive-don't-store signal (`circuit-breaker-gate.ts` counts only
-   genuine `capability-budget` fails). A `capability-budget` sweep counted its own
-   output: a partial `rescue apply --task <genuine-failures>` reopen would re-trip on
-   the leftover swept rows before any agent ran. The class also makes swept tasks
-   rescue-**recoverable** (they never ran).
-
-2. **Block-mode cross-vendor absence is a terminal `blocked-environmental` fail, not
-   a burned escalation ladder** (`src/orchestrator/handlers.ts`,
-   `src/orchestrator/record.ts`). With `review.requireCrossVendor=block` and codex
-   absent, the merge gate can never pass — and the vendor probe is **process-sticky**,
-   so no producer re-run can repair a missing binary. Both the verify-reporter and the
-   record path now short-circuit to a terminal failure instead of climbing all four
-   escalation rungs to `capability-budget`. Recovery: `rescue apply` reset → `factory
-resume` in a **fresh process** re-probes codex.
-
-3. **Finalize's forward-reconcile conflict persists a durable marker and stays
-   recoverable** (`src/orchestrator/finalize.ts`). Step 6 now uses `tryMergeNoForce`
-   (abort-clean — never leave the tree mid-merge); on conflict it writes `run.rollup
-{merged:false, reason}` (with `number` **absent**, distinguishing it from an
-   armed-but-not-landed rollup PR — `RollupMarker.number` is now optional in
-   `schema.ts`) and throws with resolution instructions. The run stays **non-terminal**;
-   `rescue scan` flags it (`rollup_pending`) and the summary branches on run status —
-   terminal → `--recheck-rollup`, non-terminal → resolve-conflict-then-`resume`. This
-   extends Decision 33's forward-reconcile without a silent data-loss window.
-
-4. **Cleanup and detection stop masking real errors.** `gh deleteRemoteBranch`
-   (`src/git/gh-client.ts`) tightened its tolerated-stderr regex to `/Reference does
-not exist|Not Found|HTTP 404/i` — a **refused 422** (ruleset-protected ref) now
-   throws instead of masquerading as already-gone. A shared `removeWorktreeBestEffort`
-   (`src/git/worktree.ts`) replaces ten ad-hoc teardowns: it never throws (cleanup
-   paths must not mask the original failure) but **warns** on a nonzero exit with the
-   path still on disk (never silently leaks). `readCurrentForCwd` (`src/cli/current.ts`)
-   narrowed its catch to `UsageError → null`; a broken git env now **rethrows** rather
-   than reporting "no current run".
-
-**Also in this sweep (non-behavioral):** a single composition site for the
-deterministic-gate context + holdout evidence (`src/orchestrator/gate-context.ts`,
-shared by the verify reporter and `applyRecordReviews`); `resyncShipRetry` extracted
-from `nextAction`; `--ignore-quota` documented in `factory resume` help; and the
-Decision 53 amendment above (no package.json-script tier in the CI render).
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-54--review-remediation-sweep-honest-failure-classes-and-non-masking-recovery).
 
 ---
 
@@ -2405,41 +2141,7 @@ external defect ledger, distinct from this Decision numbering.
 
 ## Decision 57 — Runs Are Born Whole (Atomic Seeding + Stale-Run Sweep)
 
-**Date:** 2026-07-07
-
-**Context:** `factory run create` (2026-07-07 incident, PRD jfa94/outsidey#288)
-crashed between its two state writes: `create()` wrote a valid `running` run
-with `tasks: {}`, then the follow-up `update()` seeding tasks never ran because
-`pointCurrentAt` had already thrown — the per-repo `current` pointer still named
-a schema-v2 run and the clobber guard's read is loud on unparseable state. The
-half-created run looked completable: `next-task`'s `every()` was vacuously true
-on zero tasks (silent finalize routing), `rescue scan` reported it healthy
-(`needs_rescue: false, total: 0`), and the v2 wreckage itself was invisible to
-`rescue gc` (which only sees `listRuns()`' parsed output).
-
-**Decision:** Five folds. (a) **Atomic seeding** — `StateManager.create()`
-accepts `tasks` + `human_touches` (an omitted touch `at` is stamped with the
-birth timestamp, so `at === started_at` holds exactly); `createRunFromManifest`
-passes the seeded map in the create payload and the follow-up `update()` is
-deleted — one write births a complete run. (b) **Pointer-liveness tolerance** —
-in `pointCurrentAt` only, an unparseable pointer target is _stale_ (warn +
-repoint), mirroring `listRuns`' tolerate-loudly precedent; every targeted read
-keeps its loud contract. (c) **Empty-set guard** — `next-task` on a `running`
-run with zero tasks throws a `UsageError` naming it half-created (the third and
-last `every`-on-empty site, after `deriveAllGatesVerdict` and `decideFinalize`).
-(d) `rescue scan` reports `empty_task_map`, folded into `needs_rescue`. (e)
-`rescue gc` sweeps unparseable run dirs: `StateManager.listStaleRunDirs()`
-(schema-v≠3 / corrupt-json, best-effort branch+repo extraction) feeds a `stale`
-section in the gc report; `--apply --run <id>` routes stale ids to
-`gcApplyStale` — protection→branch teardown when extractable, then
-`deleteRun()` (dir + any `current` pointer naming it).
-
-**Consequences:** A run either exists whole (tasks + launch touch) or not at
-all; an empty run can never pass anything. The incident is a regression test
-(`lifecycle.test.ts`), create is provably single-write, and the v2 wreckage
-class that caused B1 is now visible and sweepable. Deliberately skipped: a
-parse-level "running ⇒ tasks non-empty" schema invariant — it would brick
-_reading_ (thus cancelling) existing wreckage.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-57--runs-are-born-whole-atomic-seeding--stale-run-sweep).
 
 ---
 
@@ -2517,10 +2219,10 @@ lost the ship), a PR closed without merging while its task still counts on it, a
 still-running run, and — the recurring one — a `staging→develop` rollup that **landed** on
 GitHub while the run's marker still reads `merged:false` (the auto-armed branch-policy
 fallback, Decision 40 D3). The reconciler agent had to rediscover all of this by hand
-every time. The design review (`docs/proposals/design-review-2026-07-07.md` §P1) called for
+every time. The July 2026 design review called for
 the engine to gather GitHub truth itself. This is the **read-only slice** — detection and
 classification only; the forward-only adoption writes land in
-[Decision 60](#decision-60--autonomous-forward-only-adoption-write-side).
+[Decision 60](decisions-v1-archive.md#decision-60--autonomous-forward-only-adoption-write-side).
 
 **Decision (three parts):**
 
@@ -2554,72 +2256,14 @@ own `github` section and never changes a task disposition. The reconciler agent 
 `github.drifts` as pre-classified evidence instead of rediscovering drift by hand. Repair
 remains manual in this slice; the forward-only adoption writes — record a merged PR as `done`,
 re-push a missing branch, recheck a landed rollup automatically — land in
-[Decision 60](#decision-60--autonomous-forward-only-adoption-write-side), behind the same
+[Decision 60](decisions-v1-archive.md#decision-60--autonomous-forward-only-adoption-write-side), behind the same
 `reconcile` module, not in `rescue apply`'s reset logic.
 
 ---
 
 ## Decision 60 — Autonomous Forward-Only Adoption (Write Side)
 
-**Date:** 2026-07-08
-
-**Context:** [Decision 59](#decision-59--the-engine-sees-github-truth-read-only-reconcile)
-gave the engine EYES on GitHub truth but no HANDS: every repair — recording a merged-but-lost
-PR as `done`, re-pushing a branch the remote dropped, reopening a run whose rollup landed under
-an armed `merged:false` marker — still needed a human or the `rescue-reconciler` agent. Worse,
-one of those drifts was actively **dangerous**: a task whose PR is MERGED on GitHub but whose
-state still reads `executing`/`reviewing`/`shipping`/`failed` classifies as `resettable`, so a
-default `rescue apply`/`auto` would reset it to `pending` and **clobber already-merged work**.
-The design review (`docs/proposals/design-review-2026-07-07.md` §P1b/P3) called for the engine
-to close the loop itself: forward-only, autonomous, no agent round-trip.
-
-**Decision (five parts):**
-
-1. **An adoption module** (`src/rescue/adopt.ts`): `planAdoption(run, report)` is **pure** over
-   a Decision-59 `ReconcileReport` — it names only forward-only, non-destructive repairs
-   (`merged-unrecorded` → `done`; `stale-pr-number` → rebind or clear `pr_number`;
-   `branch-missing` → re-push a branch that still exists locally; `rollup-landed` **or** every
-   task now `done` → reopen the completed run). `adoptRun`/`adoptFromReport` execute the plan
-   under the state lock, **re-verifying each write on the locked snapshot** (a raced-away
-   condition just leaves the field untouched — forward-only, finalize recomputes either way).
-   Re-pushes run OUTSIDE the lock via a plain `git push` — **never** `--force`; a branch gone
-   locally is skipped and `surfaced` for a human, not reconstructed.
-
-2. **The hazard is closed at the source.** Adoption runs BEFORE any reset path can fire:
-   `rescue apply`/`auto` adopt first, so a merged-unrecorded task is recorded `done` and is no
-   longer `resettable` by the time reset logic runs. A merged PR can never again be reset to
-   `pending`.
-
-3. **Adoptions are FREE.** They never spend the `self_heal.attempts` budget and never append a
-   `human_touch` — recording truth the engine can prove from GitHub is not a recovery attempt
-   and not human intervention. Only genuine resets/re-attempts spend the budget.
-
-4. **Three auto-invocation sites**, each with its own gh-outage policy:
-    - **`rescue apply` / `rescue auto`** — adopt, then reset the (now smaller) resettable set.
-    - **`next-task`** — when the ready result carries a **stale `shipping`** task (a crashed ship
-      retains its `verify`-phase `spawn_in_flight`, so it can go stale), probe gh and adopt
-      before handing the runner a spurious "work" verdict. Non-shipping stale tasks never trigger
-      a probe (no gh cost on the hot path).
-    - **`reconcile --adopt`** — apply the forward-only repairs against the SAME report the read
-      pass produced (no second probe).
-      Every site **degrades** on a gh outage: adoption returns `{ok:false, error}` and the caller
-      proceeds (resume still resumes, next-task still reports) — adoption is additive, never a gate.
-      `reconcile --adopt` alone stays loud (its whole job is GitHub).
-
-5. **The self-heal bound rises to `< 3`** (`SELF_HEAL_MAX_ATTEMPTS = 3`, flat count). With
-   merged-work loss removed, the runner can retry a recoverable failure up to three cycles
-   before paging a human, instead of once. Both gates read the one constant:
-   `finalize` stays eligible while `attempts < 3`; `rescue apply`'s `auto` refuses at `>= 3`.
-
-**Consequences:** The `rescue-reconciler` agent is **demoted** to LOCAL-git residue only —
-a run branch behind its base needing a forward-merge (conflict → blocked), a branch gone BOTH
-locally and remotely, orphan worktrees, an unresolvable staging base. PR↔state agreement and
-re-pushing a still-local branch are now engine adoption, so the agent is spawned only when a
-post-apply scan still reports `reconcile: true`. `reconcile` is now a **reporter + writer**
-(read-only without `--adopt`). Adoption telemetry emits one `adoption` metric event per action;
-self-heal cycles emit `self_heal`. The write surface stays deliberately forward-only: nothing
-here resets, force-pushes, closes a PR, or deletes a branch — those remain consent-gated
-(`/factory:resume`) or agent-surfaced.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-60--autonomous-forward-only-adoption-write-side).
 
 ---
 
@@ -2643,8 +2287,8 @@ a stale pointer outlives schema versions and silently drives the wrong run).
 
 1. **Review-miss ledger — a third sanctioned stored-EVENT exception.** A **miss** = a defect the
    review panel missed, found in shipped factory-produced code post-merge. It is recorded as
-   `misses: MissSchema[]` on `RunState` (`{task_id, at, note, lens?}`), beside `self_heal` ([Decision 48](#decision-48--in-session-self-heal-for-transient-failures))
-   and `human_touches` ([Decision 49](#decision-49--human-touch-ledger)) — the three deliberate
+   `misses: MissSchema[]` on `RunState` (`{task_id, at, note, lens?}`), beside `self_heal` ([Decision 48](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal))
+   and `human_touches` ([Decision 49](#decision-49--observability-touch-metric--statusline-progress--score---fleet)) — the three deliberate
    breaks from derive-don't-store, because a miss is irrecoverable human-reported history the
    engine cannot re-derive. **Not** `metrics.jsonl` (`emitMetric` swallows IO errors — wrong tier
    for history that must not be lost) and **not** gh labels (net-new write surface for zero
@@ -2676,7 +2320,7 @@ a stale pointer outlives schema versions and silently drives the wrong run).
    missing Codex fails the task ENVIRONMENTAL (rescue-recoverable) — a stall source without
    autonomous repair. The recommendation (documented in
    [configuration.md](../reference/configuration.md)): flip to `block` only once Codex is reliably
-   provisioned AND self-heal is live ([Decision 48](#decision-48--in-session-self-heal-for-transient-failures)).
+   provisioned AND self-heal is live ([Decision 48](decisions-v1-archive.md#decision-48--factory-recover--bounded-auto-rescue-self-heal)).
    The flip is a per-maintainer `factory configure` action, not a repo-committed default.
 
 5. **e2e default-on is DEFERRED (recorded open decision).** Flipping `--e2e` from opt-in to
@@ -2882,9 +2526,9 @@ Decision 63's dial-pinning pass.
 > on 2026-07-15.** As originally written this decision had two halves: a permission-mode
 > override on the autonomous relaunch command, and the deny-list shrink below. Decision 67
 > removed the need for the override by moving the writes out from under the protected path
-> entirely, so the relaunch command carries no override and `factory autonomy ensure` emits a
-> plain `claude --worktree --settings <path>`. **The deny-list shrink below is unchanged and
-> still in force.** The original relaunch rationale is preserved in this repo's git history
+> entirely, so the relaunch command carries no override and `factory autonomy ensure` emitted
+> `claude --settings <inline JSON>` (under `caffeinate -di` on macOS). **The deny-list shrink below
+> stayed in force until rc.16 removed the autonomous settings (Decision 13 amendment).** The original relaunch rationale is preserved in this repo's git history
 > (commit `aeb780a`); it is paraphrased rather than quoted here because the flag it named is
 > explicitly not this project's goal and a live-looking snippet invites cargo-culting.
 
@@ -2919,7 +2563,7 @@ On review, the added hook solved nothing the reported prompts needed — `rm` wa
 protected with the override as without it, since a permission-mode override never touches Bash
 deny rules. That hook and its 16 deny additions are **reverted** by this decision.
 
-**The deny-list is reframed and cut from 121 entries to ~57** (`templates/settings.autonomous.json`),
+**The deny-list is reframed and cut from 121 entries to 37** (`templates/settings.autonomous.json`),
 on a single thesis:
 
 > A string-glob deny-list cannot be a security boundary. It is simultaneously **incomplete**
@@ -3014,64 +2658,7 @@ structurally can't cover. Continues the Close-the-Loop stall-elimination line
 
 ## Decision 66 — Hung-Spawn Hard Wall Clock + Bounded Re-Drive Budget
 
-**Date:** 2026-07-10
-
-**Context:** The stall TTL (S1) is advisory: `next-task` flags an aged in-flight spawn in
-`work.stale`, and the runner liveness-checks it — if ANY tracked agent still runs, it is
-left alone, forever (the false-positive guard; deliberately, because the only re-drive
-mechanism resets the task worktree and would destroy a live agent's work). A **hung-but-alive
-agent is therefore never reaped**, and the failure compounds structurally: the hung task keeps
-the run permanently non-terminal, so it never reaches finalize — which is the only gate that
-fires `rescue auto` (Decision 48/60) — locking out every escalation mechanism the system has.
-Re-drives also incremented no counter, so even the dead-spawn kill→respawn loop was unbounded.
-Stalls are the #1 operational pain (design-review-2026-07-07).
-
-**Decision:** Two disjoint age bands on the `work` envelope, both engine-computed:
-
-- `stale` — the ADVISORY band, `stallTtlMinutes < age ≤ hungSpawnMinutes` (defaults 15/120;
-  the TTL default also dropped 20 → 15 to tighten heartbeat-driven recovery). Runner behavior
-  unchanged: liveness-check first, touch only all-dead spawns.
-- `hung` — the HARD band, `age > hungSpawnMinutes`. The runner TaskStops the spawn's agents
-  **even if alive** (past the hard cap, aliveness IS the failure) and re-drives.
-
-The kill→respawn→hang loop is bounded engine-side: `spawn_in_flight.redrives` (default 0,
-so pre-existing checkpoints parse with a full budget) is incremented on every matching
-`(phase, rung)` re-entry; a re-entry that would exceed `SPAWN_REDRIVE_CAP` (2,
-`orchestrator.ts`) instead fails the task `blocked-environmental` — the same over-cap shape
-as the merge re-sync budget — which is rescue-`recoverable`, so finalize → `rescue auto`
-(≤3 cycles) → page owns the escalation from there. Worst case is finite by construction.
-The stale-shipping adoption probe (Decision 60) gates on the UNION of both bands — a
-crashed-before-recording spawn is typically ancient, so it surfaces as `hung`.
-
-**Consequences:** `redrives` counts ALL matching re-entries, including pause-resume and
-legitimate dead-spawn re-drives (the engine cannot know why the runner re-entered without
-anti-Model-A flags; a re-drive looping at the same `(phase, rung)` is "no progress" evidence
-regardless of cause). The counter resets on every phase/rung advance (a fresh checkpoint is
-written with 0) and on rescue reset. Quota-pause recovery deliberately does NOT refresh
-`spawned_at`: PAUSE CONVERGENCE TaskStops all in-flight agents before waiting, so a
-post-pause `hung` flag correctly re-drives already-dead spawns, and refreshing would mask a
-genuinely pre-pause-hung spawn for another full window. `hungSpawnMinutes` must exceed
-`stallTtlMinutes` (schema `superRefine`). A legacy untimed checkpoint (`spawned_at` 0) now
-lands in `hung` rather than `stale` — still "never silently trust an untimed spawn," but the
-recovery is now kill+re-drive instead of liveness-check.
-
-**Relationship:** Closes the last structural stall in the Close-the-Loop line
-(Decision 61/62): S1/3c handled silent DEATH; this handles silent HANGING. Mirrors the
-`MERGE_RESYNC_CAP` bounded-budget shape and hands over to Decision 48/60's bounded self-heal.
-
-**Addendum (2026-07-16, goodbyespy live-run finding #6):** The runner skill's `stale`
-branch previously treated ABSENCE of information as death — "TaskList shows nothing for
-the tracked agents" fell into the re-drive leg, and since TaskList does not reliably
-track background `Agent()` spawns, that read routinely killed LIVE work (the re-drive
-resets the task worktree to its checkpoint tip). The skill now requires **positive
-evidence of death for every tracked agent** before a stale re-drive: a completion/error
-task-notification received, an unfed results file on disk, or an explicit terminal
-TaskList entry. No information → do not touch the task; the `hung` hard band above is
-the backstop for a truly wedged spawn. The same rule applies to the
-stale-not-in-table compaction fallthrough. Accepted cost: a genuinely dead spawn with no
-evidence now waits out `hungSpawnMinutes` before recovery — the price of never killing
-live work on a guess. Skill-only change (`skills/pipeline-runner/SKILL.md`); no engine
-change.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-66--hung-spawn-hard-wall-clock--bounded-re-drive-budget).
 
 ---
 
@@ -3140,9 +2727,9 @@ old code called `resolveDataDir` unconditionally.
 **Consequence — the permission-mode override is deleted, not merely discouraged.** With the
 relocation, zero agent-side writes land under `~/.claude/` outside the exemption, so the
 override in Decision 65's relaunch command had nothing left to suppress. `factory autonomy
-ensure` now emits a plain `claude --worktree --settings <path>`. The
-`Read|Write|Edit(<dataDir>/**)` allow rules **stay**: `Read` is load-bearing (agents read the
-stored spec), and the `Write`/`Edit` pair costs nothing, while removing it could only convert a
+ensure` emitted `claude --settings <inline JSON>`. The
+`Read|Edit(<dataDir>/**)` allow rules **stay**: `Read` is load-bearing (agents read the
+stored spec), and `Edit` costs nothing, while removing it could only convert a
 future in-tree write into an unattended stall. This was verified by static analysis rather than
 the live smoke test originally planned — the claim is a universal ("no agent-side write under
 the data dir"), which a passing run samples but cannot establish. The autonomy tests assert the
@@ -3281,7 +2868,7 @@ human's screen. The circuit breaker needed no change (its equality filter on
 `capability-budget` already excludes the new class).
 
 **Relationship:** Additive-optional on the Decision 5 frozen state (schema stays v3).
-Uses the Decision 66 redrive budget for the one re-ask; hands recovery to the
+Uses the [Decision 66](decisions-v1-archive.md#decision-66--hung-spawn-hard-wall-clock--bounded-re-drive-budget) redrive budget for the one re-ask; hands recovery to the
 Decision 22/60 rescue machinery via the new `--answer` channel.
 
 **v2 amendment (2026-10-05, Scribe).** In v2 a `needs-context` question from any
@@ -3347,40 +2934,7 @@ result and `factory state --ledger` are unrelated and remain.
 
 ## Decision 71 — Dead Spawns Spend Redrives, Not Rungs; Repeated Identical Gate Failures Rederive the Tests
 
-**Date:** 2026-07-16
-
-**Context:** goodbyespy live-run defect P1 (two heads of one waste pattern). (a) A spawn
-that died without a parseable STATUS was classified `error` → `escalateOrFail` burned a
-rung on ZERO information — three infrastructure hiccups exhausted a ladder. (b) The
-merge-gate send-back loop always routed to `exec`: when the TESTS were the defect (a
-degenerate assertion no implementation can satisfy), the implementer was re-spawned
-against the same failing gate set forever, burning the ladder without ever touching the
-actual defect.
-
-**Decision:**
-
-- **C2 — `error` is a re-drive, not an escalation.** `applyProducerOutcome` on `error`
-  logs and returns same-phase/same-rung; the next `next-action` re-entry hits the
-  matching-checkpoint branch, increments `redrives`, and past `SPAWN_REDRIVE_CAP` (2)
-  fails `blocked-environmental` (Decision 66's exact outcome, message widened to name
-  "no parseable STATUS"). The nonsensical non-exec `test-defective` branch routes the
-  same way; `FailureSignal`'s producer union shrank to `'blocked-escalate' |
-'test-defective'` with loud guards.
-- **C1 — same failing gates twice → rederive the tests.** The merge-gate send-back leg
-  records the sorted failing-gate set (minus `holdout` — a leak guard, and tests cannot
-  fix a holdout miss) in transient `task.last_failing_gates`. If the next verdict fails
-  with the IDENTICAL set and the task is not `tdd_exempt`, the task escalates to `tests`
-  with `test_revision_feedback` naming the repeated set — the Decision 38 machinery
-  end-to-end (the regenerating test-writer clears the feedback on done). `fix_findings`
-  is cleared (stale against regenerated tests); `review_dispositions` survives. Cleared
-  on advance, rescue reset, and done.
-
-**Consequences:** Infrastructure noise can no longer masquerade as capability failure;
-the degenerate-test loop breaks after exactly two identical gate failures instead of
-never. A rung still burns on the tests route — rederiving tests IS an escalation.
-
-**Relationship:** C2 completes Decision 66 (one bounded budget for ALL dead-spawn
-shapes); C1 reuses Decision 38's test-revision channel rather than adding a new one.
+Archived (v1 only): see [the v1 archive](decisions-v1-archive.md#decision-71--dead-spawns-spend-redrives-not-rungs-repeated-identical-gate-failures-rederive-the-tests).
 
 ---
 
@@ -3524,8 +3078,8 @@ escalation and the run row leaves develop strict with no run — self-heals at t
 terminal.
 
 **Relationship:** Refines Decision 35 (protection lifecycle around per-run branches) and
-Decision 33's serial-writer correctness (the strict profile still guards develop for the
-entire life of every run); extends Decision 60's adoption story (`--recheck-rollup`
+[Decision 33](decisions-v1-archive.md#decision-33-per-run-staging-branch-replaces-the-single-shared-staging-branch)'s serial-writer correctness (the strict profile still guards develop for the
+entire life of every run); extends [Decision 60](decisions-v1-archive.md#decision-60--autonomous-forward-only-adoption-write-side)'s adoption story (`--recheck-rollup`
 re-drive is the pending-rollup exit).
 
 **Amended 2026-07-16 — derived baseline default:** `git.developBaselineStatusChecks`

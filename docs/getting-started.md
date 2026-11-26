@@ -35,7 +35,7 @@ pnpm run verify
 You should see the test suite pass and two bundles written to `dist/`. This command is the contract
 the CI gate enforces; if it is green, your checkout is healthy.
 
-> Note: `npx tsc` is shadowed in this repo. Always use `npm run typecheck` for a
+> Note: `npx tsc` is shadowed in this repo. Always use `pnpm run typecheck` for a
 > standalone type check.
 
 ## 3. Look at what was built

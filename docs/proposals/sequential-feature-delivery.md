@@ -33,7 +33,9 @@ protection, interrupted base-merge verification, and unreachable CLI aliases.
 The retained pre-fix report is
 `.code-review/runs/20260907T125816Z-focused-V8gm0D/report.md`.
 
-The final full suite passed 3,495 tests in 174 files. Real Git tests cover sequential
+At `2.0.0-rc.1` the final full suite passed 3,495 tests in 174 files; v1 source and its
+tests were deleted later (reliability remediation, decision 1), and at `2.0.0-rc.16` the
+suite is 2,147 tests in 89 files. Real Git tests cover sequential
 shared-file slices, one PR, no-change acceptance, actual RED/GREEN, repair limits,
 CI waiting, answer retention, stale submissions, journal recovery and interrupted
 base integration. Built CLI subprocess tests cover stop/resume with preserved
@@ -45,7 +47,7 @@ checks passed.
 
 Coverage passes the unchanged CI thresholds: 94.67% lines/statements, 91.55%
 branches and 94.97% functions. Final bundles were rebuilt; the synchronized version
-is `2.0.0-rc.1`. No package or branch has been published.
+was then `2.0.0-rc.1`. No package or branch has been published.
 
 Semgrep scanned 503 files with the repository's three CI rule packs. It reported
 one pre-existing dummy AWS-key fixture at
@@ -143,10 +145,27 @@ leaves `deliver`, for example on a CI-failure repair.
 240, then 480 seconds). `2.0.0-rc.11` (`2d927b83`): after an observed merge the
 engine closes the PRD issue, since `develop` merges never auto-closed it; a failed
 close is audited, not parked.
+`2.0.0-rc.12` (`cbf81bf1`): `git.qualityGateExtraBranches` adds quality-gate PR targets;
+mutation scope covers `.tsx`, top-level root files and renames, with an optional exclude list;
+spec-build scratch lives under `<repo>/.claude/worktrees`.
+`2.0.0-rc.13` (`b5a61d1e`): producers cannot write `.github/scripts` or
+`.factory/mutation-exclude.json`; exclude entries must be canonical and matchable; branch
+names are validated and quality-gate concurrency is per target.
+`2.0.0-rc.14` (`296aa5d3`): Mutation Testing fails on cancelled shards; the Quality job
+times out at 30 minutes.
 `2.0.0-rc.15`: delivery compares the PR's reported checks with the base branch's
 classic required checks and waits while one has not reported, instead of trusting
 `gh pr checks --required` alone (Decision 78); a CI deadline park names the last
 wait reason.
+`2.0.0-rc.16`: the 2026-11-17 code review is addressed in seventeen slices: dead code removed;
+process exit, timeouts and unknown config keys and flags; hook parsers; protection scoped by
+run ownership with autonomous mode removed; operator grants and accepts at an exhausted repair
+budget; a busy lock waits instead of failing; CI waiting that tracks running checks, cancelled
+checks, policy refusals and the merge method; quota, attempt-age, flake, test-writer and
+provision stalls; agents write their own staged results; verifier evidence; RED through
+tsconfig aliases; spec review blockers and base movement; per-repository contract keys;
+scaffold refusals, write-once seeds, `--dry-run` and the workflow templates; the TDD skill
+folded into its agents; docs. No canary has run against `2.0.0-rc.16`.
 Canary #9 (issue #17, 2026-10-08, `2.0.0-rc.11`) passed: PR #18 merged into
 `develop` and was observed, with zero manual recovers, zero `environment` parks,
 zero rejected results, two runner compactions, snapshots cleaned and no live fixes.
