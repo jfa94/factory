@@ -2648,7 +2648,7 @@ async function runSecretGuard(_argv = [], deps = {}) {
 }
 
 // src/hooks/session-start.ts
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 
 // src/config/load.ts
 import { existsSync as existsSync3, readFileSync } from "node:fs";
@@ -7392,7 +7392,7 @@ function renderLedger(run, live = {}) {
 }
 
 // src/hooks/feature-guards.ts
-import { relative, resolve as resolve5, sep as sep4 } from "node:path";
+import { join as join5, relative, resolve as resolve5, sep as sep4 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
 function hasTestSuffix(file) {
@@ -8200,10 +8200,16 @@ function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot, e2eD
         if (attempt.stage === "tests" && !isTestPath(relative(run.worktree, path))) {
           return deny("Factory: test-writer may edit only test paths");
         }
+        if (attempt.stage === "docs" && !docsPath(run.worktree, path)) {
+          return deny("Factory: the docs stage may edit only docs/, never docs/design/");
+        }
       }
     }
   }
   return allow();
+}
+function docsPath(worktree, path) {
+  return inside(join5(worktree, "docs"), path) && !inside(join5(worktree, "docs", "design"), path);
 }
 async function e2eDirOf(run) {
   try {
@@ -8279,7 +8285,7 @@ function sessionReminder(cwd, runs, pluginRoot) {
   if (matches.length === 0) {
     return void 0;
   }
-  const skill = join5(pluginRoot, "skills", "pipeline-runner", "SKILL.md");
+  const skill = join6(pluginRoot, "skills", "pipeline-runner", "SKILL.md");
   return [
     "<FACTORY_RUN_REMINDER>",
     ...matches.map((run) => `Factory run ${run.run_id} is ${run.status}. Next: ${nextCommand(run)}`),

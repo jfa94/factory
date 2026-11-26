@@ -110,6 +110,32 @@ describe('v2 agent result contract', () => {
         }
     })
 
+    it('scribe is the docs stage only: in-place edits, docs/ only, no-op without docs', () => {
+        const text = read('agents/scribe.md').replace(/\s+/g, ' ')
+        expect(text).toContain('Never move, rename, split, merge or delete a doc')
+        expect(text).toContain('Write only under `docs/`, never under `docs/design/`. Never bump a version.')
+        expect(text).toContain('If `docs/` is missing or holds no pages, make no commit')
+        expect(text).not.toMatch(/Version Bump|last-documented|Consolidating existing docs/)
+    })
+
+    it('every skill an agent names in its front matter exists', () => {
+        for (const file of readdirSync(resolve(repoRoot, 'agents')).filter((f) => f.endsWith('.md'))) {
+            const front = /^---\n([\s\S]*?)\n---/.exec(read(`agents/${file}`))?.[1] ?? ''
+            const lines = front.split('\n')
+            const start = lines.indexOf('skills:')
+            const names: string[] = []
+            for (const line of start < 0 ? [] : lines.slice(start + 1)) {
+                if (!line.startsWith('    - ')) {
+                    break
+                }
+                names.push(line.slice(6).trim())
+            }
+            for (const name of names) {
+                expect(() => read(`skills/${name}/SKILL.md`), `${file} names skill ${name}`).not.toThrow()
+            }
+        }
+    })
+
     it('dispatched agents and runner skills carry no identity or retired vocabulary', () => {
         const surfaces = [
             ...DISPATCHED.map((role) => `agents/${role}.md`),

@@ -3,7 +3,7 @@ name: spec-generator
 model: opus
 effort: xhigh
 maxTurns: 60
-description: "Converts a PRD (GitHub issue) into a structured spec (spec markdown + risk-tiered task list). Spawned by the runner's spec loop; returns a GenerateResult JSON the CLI gates and stores. Apex-pinned (Opus / max effort, Decision 21)."
+description: "Converts a PRD (GitHub issue) into a structured spec (spec markdown + risk-tiered task list). Spawned by the runner's spec loop; returns a GenerateResult JSON the CLI gates and stores. Apex-pinned (Opus / xhigh effort, Decision 21)."
 tools:
     - Bash
     - Read

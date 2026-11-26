@@ -1106,6 +1106,14 @@ best-effort and the run finalizes `completed` without a docs commit rather than
 suspend-looping — never shipping half-documented. Whole-PRD diff
 (`origin/<baseBranch>..HEAD`); ships inside the one rollup PR (Decision 34).
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - the docs stage touches only affected docs).**
+The `docs` stage updates only the pages that describe behaviour the feature range
+changed. It never sweeps, moves, renames, splits, merges or deletes a doc, never
+writes under `docs/design/` and never bumps a version; with no `docs/` pages it is a
+no-op. `feature-guards` enforces the path part: in the feature worktree the stage may
+write only under `docs/`, outside `docs/design/`. `agents/scribe.md` is trimmed to the
+stage; standalone documentation belongs to a user-level agent, not this plugin.
+
 ---
 
 ## Decision 38 — Defective-RED-Test Recovery: the Implementer Reports It, the Test-Writer Regenerates It
@@ -2116,6 +2124,13 @@ the test suite reorganized along the same seams (`lifecycle.test.ts`,
 `spec/build.test.ts`, shared `cli/test-fixtures.ts`). Anyone resurrecting a
 legacy-compat branch should read change 2 first: the doctrine is that a factory
 that runs unattended must never guess about stale state.
+
+**Amendment (2026-11-26, v2.0.0-rc.16 - no TDD skill).** The plugin's
+`test-driven-development` skill is deleted. A plugin skill is listed in every
+session of every user, and this one shadowed a general-purpose skill of the same
+name. Change 7's TDD wiring is replaced by a short RED contract in `test-writer`
+and a GREEN/REFACTOR contract in `implementer`, stated in place. A test pins that
+every `skills:` entry in an agent's front matter names an existing skill.
 
 ---
 

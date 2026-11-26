@@ -3,7 +3,7 @@ name: spec-reviewer
 model: opus
 effort: xhigh
 maxTurns: 30
-description: "Independently reviews a generated spec (spec markdown + task list) for granularity, dependency correctness, acceptance-criteria testability, test coverage, vertical-slice integrity, and spec↔PRD alignment. Spawned by the runner's spec loop on a fresh context; returns a ReviewVerdict JSON. Apex-pinned (Opus / max effort, Decision 21)."
+description: "Independently reviews a generated spec (spec markdown + task list) for granularity, dependency correctness, acceptance-criteria testability, test coverage, vertical-slice integrity, and spec↔PRD alignment. Spawned by the runner's spec loop on a fresh context; returns a ReviewVerdict JSON. Apex-pinned (Opus / xhigh effort, Decision 21)."
 tools:
     - Read
     - Write

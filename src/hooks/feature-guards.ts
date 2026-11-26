@@ -1,4 +1,4 @@
-import {relative, resolve, sep} from 'node:path'
+import {join, relative, resolve, sep} from 'node:path'
 import {FeatureStore} from '../feature/store.js'
 import {terminal, type FeatureRun} from '../feature/schema.js'
 import {resolveDataDir, resolvePluginRoot} from '../config/load.js'
@@ -167,10 +167,17 @@ export function decideFeatureGuard(
                 if (attempt.stage === 'tests' && !isTestPath(relative(run.worktree, path))) {
                     return deny('Factory: test-writer may edit only test paths')
                 }
+                if (attempt.stage === 'docs' && !docsPath(run.worktree, path)) {
+                    return deny('Factory: the docs stage may edit only docs/, never docs/design/')
+                }
             }
         }
     }
     return allow()
+}
+
+function docsPath(worktree: string, path: string): boolean {
+    return inside(join(worktree, 'docs'), path) && !inside(join(worktree, 'docs', 'design'), path)
 }
 
 /** The e2e directory the run's base contract names; any failure reading it means `e2e`. */

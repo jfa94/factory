@@ -135,6 +135,21 @@ describe('feature guard rules', () => {
         expect(decideFeatureGuard(bash('cd "$TMPDIR" && echo x > out.txt'), [run('tests')]).action).toBe('allow')
     })
 
+    it('lets the docs stage write only under docs/, never docs/design/', () => {
+        const edit = (path: string) => ({tool_name: 'Edit', cwd: wt, tool_input: {file_path: path}})
+        const write = (path: string) => ({tool_name: 'Write', cwd: wt, tool_input: {file_path: path}})
+        const decide = (stage: string, input: ReturnType<typeof edit> | ReturnType<typeof bash>) =>
+            decideFeatureGuard(input, [run(stage)]).action
+        expect(decide('docs', edit(`${wt}/docs/reference/cli.md`))).toBe('allow')
+        expect(decide('docs', edit(`${wt}/README.md`))).toBe('deny')
+        expect(decide('docs', edit(`${wt}/src/x.ts`))).toBe('deny')
+        expect(decide('docs', edit(`${wt}/docs/design/a.md`))).toBe('deny')
+        expect(decide('docs', bash('echo x > README.md'))).toBe('deny')
+        expect(decide('docs', bash('echo x > /tmp/out.txt'))).toBe('allow')
+        expect(decide('docs', write('/data/staged-v2/r/a1/scribe.json'))).toBe('allow')
+        expect(decide('implement', edit(`${wt}/README.md`))).toBe('allow')
+    })
+
     it('keeps review snapshots read-only to Bash writes', () => {
         const reviewer = run('task-review', snapshot)
         expect(decideFeatureGuard(bash('echo x > a.ts', snapshot), [reviewer]).action).toBe('deny')

@@ -1,7 +1,7 @@
 ---
 name: pipeline-runner
 description: (internal) Drive Factory v2 PRD generation and sequential feature execution through persisted CLI actions.
-auto-invoke: false
+user-invocable: false
 ---
 
 # Sequential feature runner
@@ -99,6 +99,10 @@ slice and feature checks run longer, and a killed call makes no progress.
 - `terminal`: report the exact status and delivery URL or no-change outcome.
   `ready-for-review` is a complete feature PR awaiting human review.
   `completed` requires a confirmed merge or verified no-change outcome.
+
+If `factory next-action` exits non-zero, print its error and dispatch nothing. Do
+not retry in a loop: apply the remedy the error states and run it once more, or
+stop and report.
 
 Never translate an absent result into a passing review.
 `already-satisfied` is a claim requiring engine checks and independent evaluation.
