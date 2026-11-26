@@ -10,7 +10,7 @@
  *   - `--help` / `-h` / no args → list hooks, return EXIT.OK.
  *   - unknown hook             → stderr, return EXIT.USAGE.
  *
- * The thin entry `src/bin/factory-hook.ts` is the only `process.exit` site.
+ * The thin entry `src/bin/factory-hook.ts` is the only place that sets the exit code.
  */
 import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 import {nonNull} from '../shared/index.js'
@@ -63,7 +63,7 @@ function printHelp(): void {
 
 /**
  * Dispatch a factory-hook invocation. `argv` is `process.argv.slice(2)`.
- * Returns the exit code; never calls `process.exit` itself.
+ * Returns the exit code; never sets the exit code itself.
  */
 export async function dispatchHook(argv: string[]): Promise<ExitCode> {
     const [name, ...rest] = argv

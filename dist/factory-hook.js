@@ -7942,8 +7942,10 @@ async function dispatchHook(argv) {
 }
 
 // src/bin/factory-hook.ts
-dispatchHook(process.argv.slice(2)).then((code) => process.exit(code)).catch((err) => {
+dispatchHook(process.argv.slice(2)).then((code) => {
+  process.exitCode = code;
+}).catch((err) => {
   const detail = err instanceof Error ? err.stack ?? err.message : String(err);
   process.stderr.write(detail + "\n");
-  process.exit(EXIT.ERROR);
+  process.exitCode = EXIT.ERROR;
 });

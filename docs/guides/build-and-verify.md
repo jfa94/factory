@@ -113,7 +113,7 @@ artifact reaches downstream repos) lives in
 To add a subcommand, create `src/cli/subcommands/<name>.ts` exporting a
 `Subcommand` (`{ describe, run }`), then register it in the frozen registry in
 `src/cli/main.ts`. The thin entry `src/bin/factory.ts` is the only place that
-calls `process.exit`. Hooks follow the same pattern via `src/hooks/main.ts`.
+sets `process.exitCode`. Hooks follow the same pattern via `src/hooks/main.ts`.
 
 ## The coverage ratchet
 

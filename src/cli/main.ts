@@ -5,7 +5,7 @@
  * subcommands by importing {@link cliRegistry} and adding entries (e.g.
  * `factory state`, `factory next-action`). `dispatch()`
  * returns a numeric {@link ExitCode}; the thin entry `src/bin/factory.ts` is the
- * ONLY place that calls `process.exit` with it.
+ * ONLY place that sets `process.exitCode` from it.
  *
  * Conventions:
  *   - `--help` / `-h` / no args  → print the registry, return EXIT.OK.
@@ -55,7 +55,7 @@ function printHelp(): void {
 
 /**
  * Dispatch a factory CLI invocation. `argv` is `process.argv.slice(2)`.
- * Returns the exit code; never calls `process.exit` itself.
+ * Returns the exit code; never sets the exit code itself.
  */
 export async function dispatch(argv: string[]): Promise<ExitCode> {
     const [name, ...rest] = argv

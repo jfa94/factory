@@ -26,7 +26,8 @@ graph TD
 
 ## Entry points (`src/bin`)
 
-`factory.ts` and `factory-hook.ts` are the only places that call `process.exit`.
+`factory.ts` and `factory-hook.ts` are the only places that set `process.exitCode`;
+neither calls `process.exit`, so piped output is never cut off.
 They are bundled to `dist/factory.js` and `dist/factory-hook.js`.
 `shard-mutation-scope.ts` is bundled to the managed CI helper
 `templates/.github/scripts/shard-mutation-scope.mjs`.

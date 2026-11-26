@@ -14061,8 +14061,10 @@ async function dispatch2(argv) {
 }
 
 // src/bin/factory.ts
-dispatch2(process.argv.slice(2)).then((code) => process.exit(code)).catch((err) => {
+dispatch2(process.argv.slice(2)).then((code) => {
+  process.exitCode = code;
+}).catch((err) => {
   const detail = err instanceof Error ? err.stack ?? err.message : String(err);
   process.stderr.write(detail + "\n");
-  process.exit(EXIT.ERROR);
+  process.exitCode = EXIT.ERROR;
 });

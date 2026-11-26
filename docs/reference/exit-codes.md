@@ -3,7 +3,8 @@
 The `factory` CLI and the `factory-hook` dispatcher share one small, frozen
 exit-code enum (`src/shared/exit-codes.ts`). The thin entry points
 (`src/bin/factory.ts`, `src/bin/factory-hook.ts`) are the only places
-`process.exit` is called.
+`process.exitCode` is set. Neither calls `process.exit`: the process exits once
+its output has drained, so piped JSON is never cut off.
 
 | Code | Name    | Meaning                                                                                                                         |
 | ---- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
