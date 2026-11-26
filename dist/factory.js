@@ -6661,7 +6661,7 @@ var configureCommand = {
 };
 
 // src/cli/subcommands/scaffold.ts
-import { mkdir as mkdir8, readFile as readFile7, rm, unlink as unlink2, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir8, readFile as readFile8, rm as rm2, unlink as unlink3, writeFile as writeFile3 } from "node:fs/promises";
 import { existsSync as existsSync7 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname5, join as join8, relative } from "node:path";
@@ -6988,8 +6988,9 @@ var LOCKFILE_INSTALL = [
   ["package-lock.json", "npm ci"],
   ["npm-shrinkwrap.json", "npm ci"]
 ];
+var INSTALL_TIMEOUT_MS = 20 * 6e4;
 async function defaultRun(command, cwd) {
-  const r = await exec(command, [], { cwd, shell: true });
+  const r = await exec(command, [], { cwd, shell: true, timeoutMs: INSTALL_TIMEOUT_MS });
   return { code: r.code, stderr: r.stderr };
 }
 async function resolveSetupCommand(worktreePath, setupCommand, fileExists) {
@@ -8633,7 +8634,7 @@ async function ensureTargetSettings(opts) {
 
 // src/cli/subcommands/scaffold-gates.ts
 import { existsSync as existsSync5, readdirSync, statSync } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile5, writeFile } from "node:fs/promises";
+import { mkdir as mkdir6, readFile as readFile6, writeFile } from "node:fs/promises";
 import { dirname as dirname3, join as join6 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
@@ -8722,6 +8723,428 @@ function skip(gate, reason) {
   return { kind: "skip", gate, reason };
 }
 
+// src/verifier/deterministic/tools.ts
+import { access as access3, mkdtemp, readFile as readFile5, rm, symlink, unlink as unlink2 } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path2 from "node:path";
+var GATE_TIMEOUT_MS = 60 * 6e4;
+var MUTATION_TIMEOUT_MS = 120 * 6e4;
+function timeoutNote(timeoutMs) {
+  return `timed out after ${timeoutMs / 6e4} min`;
+}
+function toProc(r) {
+  return {
+    code: r.code,
+    stdout: r.stdout,
+    stderr: r.stderr,
+    truncated: r.truncated,
+    ...r.timedOut === true ? { timedOut: true } : {}
+  };
+}
+function assertNotTruncated(r, what) {
+  if (r.truncated) {
+    throw new Error(
+      `WS6 tool output for ${what} was TRUNCATED (hit maxBuffer) \u2014 refusing to parse a clipped payload`
+    );
+  }
+}
+async function resolveLocalBin(cwd, tool, exists = pathExists) {
+  let dir = path2.resolve(cwd);
+  for (; ; ) {
+    const candidate = path2.join(dir, "node_modules", ".bin", tool);
+    if (await exists(candidate)) {
+      return candidate;
+    }
+    const parent = path2.dirname(dir);
+    if (parent === dir) {
+      return null;
+    }
+    dir = parent;
+  }
+}
+var defaultLocalBinResolver = (tool, opts) => resolveLocalBin(opts.cwd, tool);
+function missingBinResult(tool, cwd) {
+  return {
+    stdout: "",
+    stderr: `${tool}: no local binary found under node_modules/.bin (walked up from ${cwd}); refusing the npx fallback \u2014 a bare \`npx ${tool}\` resolves a remote registry decoy under corepack/pnpm. Install dev dependencies so ${tool} resolves locally.`,
+    code: 127,
+    signal: null,
+    truncated: false
+  };
+}
+async function runTool(resolve3, tool, toolArgs, opts, env = {}, timeoutMs = GATE_TIMEOUT_MS) {
+  const localBin = await resolve3(tool, opts);
+  if (localBin === null) {
+    return missingBinResult(tool, opts.cwd);
+  }
+  return exec(localBin, [...toolArgs], { cwd: opts.cwd, env, timeoutMs });
+}
+var DefaultVitestTool = class {
+  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
+    this.resolve = resolve3;
+    this.env = env;
+  }
+  async run(files, opts) {
+    const args = ["run", "--coverage.enabled=false", ...files];
+    return toProc(await runTool(this.resolve, "vitest", args, opts, this.env));
+  }
+};
+var DefaultTscTool = class {
+  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
+    this.resolve = resolve3;
+    this.env = env;
+  }
+  async typecheck(opts) {
+    return toProc(await runTool(this.resolve, "tsc", ["--noEmit"], opts, this.env));
+  }
+};
+var DefaultEslintTool = class {
+  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
+    this.resolve = resolve3;
+    this.env = env;
+  }
+  async lint(opts) {
+    return toProc(await runTool(this.resolve, "eslint", [".", "--max-warnings", "0"], opts, this.env));
+  }
+};
+var DefaultBuildTool = class {
+  constructor(env = {}) {
+    this.env = env;
+  }
+  async build(opts) {
+    return toProc(await exec("npm", ["run", "build"], { cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS }));
+  }
+};
+var DefaultArgvRunner = class {
+  constructor(env = {}) {
+    this.env = env;
+  }
+  async run(command, opts) {
+    const [bin, ...rest] = command;
+    if (bin === void 0) {
+      throw new Error("DefaultArgvRunner: empty command");
+    }
+    return toProc(await exec(bin, rest, { cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS }));
+  }
+};
+var DefaultStrykerTool = class _DefaultStrykerTool {
+  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
+    this.resolve = resolve3;
+    this.env = env;
+  }
+  /** Report path relative to the worktree (stryker html/json reporter default). */
+  static REPORT_PATH = "reports/mutation/mutation.json";
+  async run(mutate, opts) {
+    const reportPath = path2.join(opts.cwd, _DefaultStrykerTool.REPORT_PATH);
+    try {
+      await unlink2(reportPath);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+        const message = error instanceof Error ? error.message : String(error);
+        return {
+          proc: { code: null, stdout: "", stderr: "", truncated: false },
+          report: { report: "stale", error: message }
+        };
+      }
+    }
+    const csv = mutate.map(escapeStrykerGlob).join(",");
+    const env = { pnpm_config_verify_deps_before_run: "false", ...this.env };
+    const proc = toProc(
+      await runTool(
+        this.resolve,
+        "stryker",
+        ["run", "--mutate", csv, "--cleanTempDir", "always"],
+        opts,
+        env,
+        MUTATION_TIMEOUT_MS
+      )
+    );
+    let raw;
+    try {
+      raw = await readFile5(reportPath, "utf8");
+    } catch {
+      return { proc, report: { report: "absent" } };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { proc, report: { report: "unparseable" } };
+    }
+    const score = extractMutationScore(parsed);
+    return { proc, report: { report: "present", mutationScore: score, survivors: mutationSurvivors(parsed) } };
+  }
+};
+function mutationSurvivors(report) {
+  const files = report?.files;
+  if (typeof files !== "object" || files === null) {
+    return [];
+  }
+  const out = [];
+  for (const [file, entry] of Object.entries(files)) {
+    const mutants = entry.mutants;
+    for (const mutant of Array.isArray(mutants) ? mutants : []) {
+      if (typeof mutant.status !== "string" || !UNDETECTED_STATUSES.has(mutant.status.toLowerCase())) {
+        continue;
+      }
+      const line = mutant.location?.start?.line;
+      const where = typeof line === "number" ? `${file}:${String(line)}` : file;
+      const name = typeof mutant.mutatorName === "string" ? mutant.mutatorName : "mutant";
+      const replacement = typeof mutant.replacement === "string" ? ` -> ${mutant.replacement}` : "";
+      out.push(`${where} ${name}${replacement}`);
+    }
+  }
+  return out;
+}
+function extractMutationScore(report) {
+  if (typeof report !== "object" || report === null) {
+    return null;
+  }
+  const metrics = report.metrics;
+  if (typeof metrics === "object" && metrics !== null) {
+    const score = metrics.mutationScore;
+    if (typeof score === "number" && Number.isFinite(score)) {
+      return score;
+    }
+  }
+  return computeMutationScore(report);
+}
+var DETECTED_STATUSES = /* @__PURE__ */ new Set(["killed", "timeout"]);
+var UNDETECTED_STATUSES = /* @__PURE__ */ new Set(["survived", "nocoverage"]);
+function computeMutationScore(report) {
+  const files = report.files;
+  if (typeof files !== "object" || files === null) {
+    return null;
+  }
+  let detected = 0;
+  let valid = 0;
+  for (const file of Object.values(files)) {
+    const mutants = file.mutants;
+    if (!Array.isArray(mutants)) {
+      continue;
+    }
+    for (const mutant of mutants) {
+      const rawStatus = mutant.status;
+      if (typeof rawStatus !== "string") {
+        continue;
+      }
+      const status = rawStatus.toLowerCase();
+      if (DETECTED_STATUSES.has(status)) {
+        detected += 1;
+        valid += 1;
+      } else if (UNDETECTED_STATUSES.has(status)) {
+        valid += 1;
+      }
+    }
+  }
+  return valid > 0 ? detected / valid * 100 : null;
+}
+var DefaultCoverageTool = class _DefaultCoverageTool {
+  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
+    this.resolve = resolve3;
+    this.env = env;
+  }
+  /** Where every measurement must land, relative to the measured tree's root. */
+  static SUMMARY_PATH = path2.join("coverage", "coverage-summary.json");
+  async measure(cmd, opts) {
+    const summaryPath = path2.join(opts.cwd, _DefaultCoverageTool.SUMMARY_PATH);
+    await rm(summaryPath, { force: true });
+    let result;
+    if (cmd.kind === "vitest") {
+      result = await runTool(this.resolve, "vitest", cmd.args, opts, this.env);
+    } else {
+      const [bin, ...rest] = cmd.argv;
+      if (bin === void 0) {
+        throw new Error("DefaultCoverageTool: empty command");
+      }
+      result = await exec(bin, rest, { cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS });
+    }
+    if (result.code !== 0) {
+      return { kind: "command-failed", proc: toProc(result) };
+    }
+    let raw;
+    try {
+      raw = await readFile5(summaryPath, "utf8");
+    } catch {
+      return { kind: "summary-missing" };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { kind: "summary-invalid" };
+    }
+    const summary = parseCoverageSummary(parsed);
+    return summary === null ? { kind: "summary-invalid" } : { kind: "measured", summary };
+  }
+  async measureAtBase(baseSha, cmd, opts) {
+    const scratch = await mkdtemp(path2.join(tmpdir(), "factory-cov-base-"));
+    const wt = path2.join(scratch, "wt");
+    try {
+      const add = await exec("git", ["-C", opts.cwd, "worktree", "add", "--detach", wt, baseSha], {
+        cwd: opts.cwd
+      });
+      if (add.code !== 0) {
+        throw new Error(
+          `coverage base measurement: git worktree add --detach ${baseSha} failed (code=${add.code ?? "null"}): ${add.stderr.trim()}`
+        );
+      }
+      if (await pathExists(path2.join(opts.cwd, "node_modules"))) {
+        await symlink(path2.join(opts.cwd, "node_modules"), path2.join(wt, "node_modules"), "dir");
+      }
+      return await this.measure(cmd, { cwd: wt });
+    } finally {
+      await exec("git", ["-C", opts.cwd, "worktree", "remove", "--force", wt], {
+        cwd: opts.cwd
+      }).catch(() => {
+      });
+      await rm(scratch, { recursive: true, force: true }).catch(() => {
+      });
+      await exec("git", ["-C", opts.cwd, "worktree", "prune"], { cwd: opts.cwd }).catch(() => {
+      });
+    }
+  }
+};
+var DefaultFsProbe = class {
+  async exists(relPath, opts) {
+    try {
+      await access3(path2.join(opts.cwd, relPath));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  async existsAny(relPaths, opts) {
+    for (const rel of relPaths) {
+      if (await this.exists(rel, opts)) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+function isPct(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
+}
+function readMetric(total, key) {
+  const v = total[key];
+  if (isPct(v)) {
+    return v;
+  }
+  if (typeof v === "object" && v !== null && isPct(v.pct)) {
+    return v.pct;
+  }
+  return null;
+}
+function parseCoverageSummary(report) {
+  if (typeof report !== "object" || report === null) {
+    return null;
+  }
+  const total = report.total;
+  if (typeof total !== "object" || total === null) {
+    return null;
+  }
+  const t = total;
+  const lines = readMetric(t, "lines");
+  const branches = readMetric(t, "branches");
+  const functions = readMetric(t, "functions");
+  const statements = readMetric(t, "statements");
+  if (lines === null || branches === null || functions === null || statements === null) {
+    return null;
+  }
+  return { lines, branches, functions, statements };
+}
+var DefaultGitProbe = class {
+  async git(args, cwd) {
+    return exec("git", args, { cwd });
+  }
+  async refExists(ref, opts) {
+    const r = await this.git(["rev-parse", "--verify", "--quiet", ref], opts.cwd);
+    return r.code === 0;
+  }
+  async revParse(ref, opts) {
+    const r = await this.git(["rev-parse", ref], opts.cwd);
+    if (r.code !== 0) {
+      throw new Error(`git rev-parse ${ref} failed (code=${r.code ?? "null"}): ${r.stderr.trim()}`);
+    }
+    return r.stdout.trim();
+  }
+  async treeSha(opts) {
+    return this.revParse("HEAD^{tree}", opts);
+  }
+  async changedFiles(base, opts) {
+    const r = await this.git(["diff", "--name-only", "--diff-filter=AM", `${base}...HEAD`], opts.cwd);
+    if (r.code !== 0) {
+      throw new Error(`git diff vs ${base} failed (code=${r.code ?? "null"}): ${r.stderr.trim()}`);
+    }
+    assertNotTruncated(r, "git diff --name-only");
+    return splitLines(r.stdout);
+  }
+  async commits(base, taskId, opts) {
+    const log16 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
+    if (log16.code !== 0) {
+      throw new Error(`git log ${base}..HEAD failed (code=${log16.code ?? "null"}): ${log16.stderr.trim()}`);
+    }
+    assertNotTruncated(log16, "git log (tdd classification)");
+    const shas = splitLines(log16.stdout).reverse();
+    const out = [];
+    for (const sha of shas) {
+      const parents = await this.git(["show", "-s", "--format=%P", sha], opts.cwd);
+      if (parents.code !== 0) {
+        throw new Error(`git show parents of ${sha} failed: ${parents.stderr.trim()}`);
+      }
+      assertNotTruncated(parents, `git show parents of ${sha}`);
+      const parentShas = parents.stdout.trim().split(/\s+/).filter((s) => s.length > 0);
+      const parentCount = parentShas.length;
+      let files;
+      if (parentCount > 1) {
+        const firstParent = at(parentShas, 0);
+        const dt = await this.git(
+          ["diff-tree", "--no-commit-id", "--name-only", "-r", firstParent, sha],
+          opts.cwd
+        );
+        if (dt.code !== 0) {
+          throw new Error(`git diff-tree failed for ${sha}: ${dt.stderr.trim()}`);
+        }
+        assertNotTruncated(dt, `git diff-tree (merge) for ${sha}`);
+        files = splitLines(dt.stdout);
+      } else {
+        const dt = await this.git(["diff-tree", "--no-commit-id", "--name-only", "-r", sha], opts.cwd);
+        if (dt.code !== 0) {
+          throw new Error(`git diff-tree failed for ${sha}: ${dt.stderr.trim()}`);
+        }
+        assertNotTruncated(dt, `git diff-tree for ${sha}`);
+        files = splitLines(dt.stdout);
+      }
+      const subjBody = await this.git(["log", "-1", "--format=%s%n%b", sha], opts.cwd);
+      if (subjBody.code !== 0) {
+        throw new Error(`git log subject/body of ${sha} failed: ${subjBody.stderr.trim()}`);
+      }
+      assertNotTruncated(subjBody, `git log subject/body of ${sha}`);
+      const tagged = subjBody.stdout.includes(`[${taskId}]`);
+      out.push({ sha, files, parentCount, tagged });
+    }
+    return out;
+  }
+};
+function splitLines(s) {
+  return s.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+}
+function defaultGateTools(gateEnv = {}) {
+  return {
+    git: new DefaultGitProbe(),
+    vitest: new DefaultVitestTool(defaultLocalBinResolver, gateEnv),
+    tsc: new DefaultTscTool(defaultLocalBinResolver, gateEnv),
+    eslint: new DefaultEslintTool(defaultLocalBinResolver, gateEnv),
+    build: new DefaultBuildTool(gateEnv),
+    semgrep: new DefaultArgvRunner(gateEnv),
+    stryker: new DefaultStrykerTool(defaultLocalBinResolver, gateEnv),
+    coverage: new DefaultCoverageTool(defaultLocalBinResolver, gateEnv),
+    fs: new DefaultFsProbe(),
+    command: new DefaultArgvRunner(gateEnv)
+  };
+}
+
 // src/verifier/deterministic/strategies/proc-strategy.ts
 var EXCERPT_MAX_CHARS = 1e3;
 function excerpt(text, keep = "head") {
@@ -8735,10 +9158,11 @@ function procOutcome(id, label, result) {
   if (result.truncated) {
     throw new Error(`${id} gate: ${label} output truncated \u2014 refusing to judge a clipped run`);
   }
-  const base = `${label} exit=${result.code ?? "null"}`;
+  const exit = `${label} exit=${result.code ?? "null"}`;
   if (result.code === 0) {
-    return ran(id, true, base);
+    return ran(id, true, exit);
   }
+  const base = result.timedOut === true ? `${timeoutNote(GATE_TIMEOUT_MS)}; ${exit}` : exit;
   const output = [excerpt(result.stdout), excerpt(result.stderr)].filter(Boolean).join("\n");
   return ran(id, false, output ? `${base}: ${output}` : base);
 }
@@ -8810,7 +9234,7 @@ function detectStack(targetRoot) {
   return "custom";
 }
 async function readPackageJson(targetRoot) {
-  const raw = await readFile5(join6(targetRoot, "package.json"), "utf8");
+  const raw = await readFile6(join6(targetRoot, "package.json"), "utf8");
   try {
     return JSON.parse(raw);
   } catch (err) {
@@ -8826,7 +9250,7 @@ function stripJsoncComments(text) {
 async function denoHasBuildTask(targetRoot) {
   const jsonc = existsSync5(join6(targetRoot, "deno.jsonc"));
   const file = jsonc ? "deno.jsonc" : "deno.json";
-  const raw = await readFile5(join6(targetRoot, file), "utf8");
+  const raw = await readFile6(join6(targetRoot, file), "utf8");
   let parsed;
   try {
     parsed = JSON.parse(jsonc ? stripJsoncComments(raw) : raw);
@@ -8995,7 +9419,7 @@ async function ensureGateContract(opts) {
 
 // src/cli/subcommands/scaffold-lock.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir7, readFile as readFile6, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir7, readFile as readFile7, writeFile as writeFile2 } from "node:fs/promises";
 import { existsSync as existsSync6 } from "node:fs";
 import { dirname as dirname4, join as join7 } from "node:path";
 var SCAFFOLD_LOCK_REL = ".factory/scaffold.lock";
@@ -9009,7 +9433,7 @@ async function loadScaffoldLock(targetRoot) {
     return { lock: empty, existed: false, invalid: false };
   }
   try {
-    const parsed = JSON.parse(await readFile6(path3, "utf8"));
+    const parsed = JSON.parse(await readFile7(path3, "utf8"));
     const version = typeof parsed === "object" && parsed !== null ? parsed.version : null;
     if (version !== null && version !== void 0 && version !== 1) {
       throw new UnsupportedLockVersionError(version);
@@ -9174,7 +9598,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
     return;
   }
   const render = async () => {
-    const text = await readFile7(src, "utf8");
+    const text = await readFile8(src, "utf8");
     return transform ? transform(text) : text;
   };
   if (!existsSync7(dest)) {
@@ -9191,7 +9615,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
   }
   if (entry.policy === "seed") {
     const recorded = lock2?.seeds[entry.rel];
-    const destText2 = await readFile7(dest, "utf8");
+    const destText2 = await readFile8(dest, "utf8");
     const destHash = sha256Hex(destText2);
     if (recorded !== void 0) {
       if (destHash === recorded) {
@@ -9224,7 +9648,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
     lists.present.push(entry.rel);
     return;
   }
-  const [rendered, destText] = await Promise.all([render(), readFile7(dest, "utf8")]);
+  const [rendered, destText] = await Promise.all([render(), readFile8(dest, "utf8")]);
   const renderedHash = sha256Hex(rendered);
   if (lock2 && lock2.managed[entry.rel] !== renderedHash) {
     lock2.managed[entry.rel] = renderedHash;
@@ -9242,7 +9666,7 @@ function detectPackageManager(targetRoot) {
 }
 async function readWorkflowFacts(targetRoot) {
   const pnpm = detectPackageManager(targetRoot) === "pnpm";
-  const raw = await readFile7(join8(targetRoot, "package.json"), "utf8");
+  const raw = await readFile8(join8(targetRoot, "package.json"), "utf8");
   let pkg;
   try {
     pkg = JSON.parse(raw);
@@ -9251,10 +9675,10 @@ async function readWorkflowFacts(targetRoot) {
   }
   const declarations = {};
   if (existsSync7(join8(targetRoot, NODE_VERSION_FILE))) {
-    declarations.nodeVersion = await readFile7(join8(targetRoot, NODE_VERSION_FILE), "utf8");
+    declarations.nodeVersion = await readFile8(join8(targetRoot, NODE_VERSION_FILE), "utf8");
   }
   if (existsSync7(join8(targetRoot, NVMRC_FILE))) {
-    declarations.nvmrc = await readFile7(join8(targetRoot, NVMRC_FILE), "utf8");
+    declarations.nvmrc = await readFile8(join8(targetRoot, NVMRC_FILE), "utf8");
   }
   if (typeof pkg.engines === "object" && pkg.engines !== null && Object.hasOwn(pkg.engines, "node")) {
     declarations.enginesNode = pkg.engines.node;
@@ -9288,7 +9712,7 @@ async function ensureIgnoreFile(root, filename, entries, lists) {
     lists.created.push(rel);
     return;
   }
-  const current = await readFile7(path3, "utf8");
+  const current = await readFile8(path3, "utf8");
   const lines = current.split("\n");
   const missing = [];
   let header;
@@ -9360,7 +9784,7 @@ async function preflightManagedFiles(opts, lock2, contract2) {
       if (!existsSync7(dest)) {
         continue;
       }
-      const destHash = sha256Hex(await readFile7(dest, "utf8"));
+      const destHash = sha256Hex(await readFile8(dest, "utf8"));
       if (destHash === lock2.managed[entry.rel]) {
         staleNightlyHash = destHash;
       } else {
@@ -9371,9 +9795,9 @@ async function preflightManagedFiles(opts, lock2, contract2) {
     if (!existsSync7(dest) || !existsSync7(src)) {
       continue;
     }
-    const destText = await readFile7(dest, "utf8");
+    const destText = await readFile8(dest, "utf8");
     const transform = managedTransform(entry.rel, contract2, facts, opts.config, opts.baseBranch);
-    const text = await readFile7(src, "utf8");
+    const text = await readFile8(src, "utf8");
     const rendered = transform ? transform(text) : text;
     if (destText === rendered) {
       continue;
@@ -9403,13 +9827,13 @@ async function preflightManagedFiles(opts, lock2, contract2) {
 }
 async function removeStaleNightly(targetRoot, expectedHash, lists, lock2) {
   const dest = join8(targetRoot, ...MUTATION_NIGHTLY_REL.split("/"));
-  const current = sha256Hex(await readFile7(dest, "utf8"));
+  const current = sha256Hex(await readFile8(dest, "utf8"));
   if (current !== expectedHash) {
     throw new Error(
       `scaffold: ${MUTATION_NIGHTLY_REL} changed since preflight \u2014 not deleting; re-run factory scaffold`
     );
   }
-  await unlink2(dest);
+  await unlink3(dest);
   Reflect.deleteProperty(lock2.managed, MUTATION_NIGHTLY_REL);
   lock2.dirty = true;
   lists.removed.push(MUTATION_NIGHTLY_REL);
@@ -9417,7 +9841,7 @@ async function removeStaleNightly(targetRoot, expectedHash, lists, lock2) {
 async function runScaffold(opts) {
   const lists = { created: [], present: [], updated: [], removed: [] };
   const isNodePackage = existsSync7(join8(opts.targetRoot, "package.json"));
-  const pkg = isNodePackage ? JSON.parse(await readFile7(join8(opts.targetRoot, "package.json"), "utf8")) : void 0;
+  const pkg = isNodePackage ? JSON.parse(await readFile8(join8(opts.targetRoot, "package.json"), "utf8")) : void 0;
   const hasPlaywright = pkg?.dependencies?.["@playwright/test"] !== void 0 || pkg?.devDependencies?.["@playwright/test"] !== void 0;
   const lockLoad = await loadScaffoldLock(opts.targetRoot);
   const lock2 = {
@@ -9518,7 +9942,7 @@ async function runScaffold(opts) {
     const facts = await readWorkflowFacts(opts.targetRoot);
     const legacyShardTest = join8(opts.targetRoot, ...LEGACY_SHARD_TEST_REL.split("/"));
     if (existsSync7(legacyShardTest)) {
-      await rm(legacyShardTest);
+      await rm2(legacyShardTest);
       lists.updated.push(LEGACY_SHARD_TEST_REL);
     }
     for (const entry of TEMPLATE_MANIFEST) {
@@ -9893,7 +10317,7 @@ function evaluate(reading, config, nowEpoch2) {
 }
 
 // src/spec/store.ts
-import { readFile as readFile8, readdir as readdir2, rm as rm2 } from "node:fs/promises";
+import { readFile as readFile9, readdir as readdir2, rm as rm3 } from "node:fs/promises";
 import { join as join11 } from "node:path";
 var log10 = createLogger("spec:store");
 var SPEC_MD_FILE = "spec.md";
@@ -9985,7 +10409,7 @@ var SpecStore = class {
       return false;
     }
     for (const specId of matches) {
-      await rm2(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
+      await rm3(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
     }
     log10.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
     return true;
@@ -9993,7 +10417,7 @@ var SpecStore = class {
   /** Read + validate the request for a known `(repo, spec_id)`. */
   async read(repo, specId) {
     const dir = specDir(this.dataDir, repo, specId);
-    const tasksRaw = await readFile8(join11(dir, TASKS_FILE), "utf8");
+    const tasksRaw = await readFile9(join11(dir, TASKS_FILE), "utf8");
     const tasks = parseSpecTasks(parseJson(tasksRaw, join11(dir, TASKS_FILE)));
     const meta = await this.readMeta(dir);
     return parseSpecManifest({
@@ -10041,7 +10465,7 @@ var SpecStore = class {
     };
   }
   async readMeta(dir) {
-    const raw = await readFile8(join11(dir, META_FILE), "utf8");
+    const raw = await readFile9(join11(dir, META_FILE), "utf8");
     const parsed = parseJson(raw, join11(dir, META_FILE));
     const meta = parsed !== null && typeof parsed === "object" ? parsed : {};
     const issueNumber = typeof meta.issue_number === "number" ? meta.issue_number : 0;
@@ -10139,7 +10563,7 @@ var RealGhClient = class {
 
 // src/spec/build.ts
 import { dirname as dirname6, join as join12 } from "node:path";
-import { readFile as readFile9, rm as rm3 } from "node:fs/promises";
+import { readFile as readFile10, rm as rm4 } from "node:fs/promises";
 
 // src/spec/review.ts
 var REVIEW_DIMENSION_COUNT = 6;
@@ -10223,7 +10647,7 @@ async function dispatch(spawn2, repo, task, resultPath) {
   const { context, ...pin } = spawn2;
   const briefPath = join12(dirname6(resultPath), `${spawn2.role}.brief.md`);
   const shape = spawn2.role === "spec-reviewer" ? "ReviewVerdict" : "GenerateResult";
-  await rm3(resultPath, { force: true });
+  await rm4(resultPath, { force: true });
   await atomicWriteFile(
     briefPath,
     [
@@ -10352,7 +10776,7 @@ var MissingOutputError = class extends Error {
 };
 async function readResult(path3) {
   try {
-    return await readFile9(path3, "utf8");
+    return await readFile10(path3, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
       return void 0;
@@ -11915,7 +12339,7 @@ var testStrategy = {
     const observed = result.code === 0;
     const skipped = scoped.length - runnable.length;
     const scope = ctx.full === true ? "full-suite" : runnable.length > 0 ? `diff-scoped (${runnable.length} test file(s))` : "un-scoped";
-    const detail = `vitest exit=${result.code ?? "null"} ${scope}` + (skipped > 0 ? `; ${skipped} non-vitest file(s) not executed` : "");
+    const detail = (result.timedOut === true ? `${timeoutNote(GATE_TIMEOUT_MS)}; ` : "") + `vitest exit=${result.code ?? "null"} ${scope}` + (skipped > 0 ? `; ${skipped} non-vitest file(s) not executed` : "");
     if (observed) {
       return ran("test", true, detail);
     }
@@ -12188,7 +12612,8 @@ var mutationStrategy = {
     }
     if (result.proc.code !== 0) {
       const output = excerpt(result.proc.stderr || result.proc.stdout, "tail");
-      const detail = `stryker-failed: exit=${result.proc.code ?? "null"}`;
+      const exit = `stryker-failed: exit=${result.proc.code ?? "null"}`;
+      const detail = result.proc.timedOut === true ? `${timeoutNote(MUTATION_TIMEOUT_MS)}; ${exit}` : exit;
       return ran("mutation", false, output ? `${detail}: ${output}` : detail);
     }
     if (report.report === "absent") {
@@ -12362,410 +12787,6 @@ var GateRunner = class {
   }
 };
 
-// src/verifier/deterministic/tools.ts
-import { access as access3, mkdtemp, readFile as readFile10, rm as rm4, symlink, unlink as unlink3 } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path2 from "node:path";
-function toProc(r) {
-  return { code: r.code, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated };
-}
-function assertNotTruncated(r, what) {
-  if (r.truncated) {
-    throw new Error(
-      `WS6 tool output for ${what} was TRUNCATED (hit maxBuffer) \u2014 refusing to parse a clipped payload`
-    );
-  }
-}
-async function resolveLocalBin(cwd, tool, exists = pathExists) {
-  let dir = path2.resolve(cwd);
-  for (; ; ) {
-    const candidate = path2.join(dir, "node_modules", ".bin", tool);
-    if (await exists(candidate)) {
-      return candidate;
-    }
-    const parent = path2.dirname(dir);
-    if (parent === dir) {
-      return null;
-    }
-    dir = parent;
-  }
-}
-var defaultLocalBinResolver = (tool, opts) => resolveLocalBin(opts.cwd, tool);
-function missingBinResult(tool, cwd) {
-  return {
-    stdout: "",
-    stderr: `${tool}: no local binary found under node_modules/.bin (walked up from ${cwd}); refusing the npx fallback \u2014 a bare \`npx ${tool}\` resolves a remote registry decoy under corepack/pnpm. Install dev dependencies so ${tool} resolves locally.`,
-    code: 127,
-    signal: null,
-    truncated: false
-  };
-}
-async function runTool(resolve3, tool, toolArgs, opts, env = {}) {
-  const localBin = await resolve3(tool, opts);
-  if (localBin === null) {
-    return missingBinResult(tool, opts.cwd);
-  }
-  return exec(localBin, [...toolArgs], { cwd: opts.cwd, env });
-}
-var DefaultVitestTool = class {
-  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
-    this.resolve = resolve3;
-    this.env = env;
-  }
-  async run(files, opts) {
-    const args = ["run", "--coverage.enabled=false", ...files];
-    return toProc(await runTool(this.resolve, "vitest", args, opts, this.env));
-  }
-};
-var DefaultTscTool = class {
-  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
-    this.resolve = resolve3;
-    this.env = env;
-  }
-  async typecheck(opts) {
-    return toProc(await runTool(this.resolve, "tsc", ["--noEmit"], opts, this.env));
-  }
-};
-var DefaultEslintTool = class {
-  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
-    this.resolve = resolve3;
-    this.env = env;
-  }
-  async lint(opts) {
-    return toProc(await runTool(this.resolve, "eslint", [".", "--max-warnings", "0"], opts, this.env));
-  }
-};
-var DefaultBuildTool = class {
-  constructor(env = {}) {
-    this.env = env;
-  }
-  async build(opts) {
-    return toProc(await exec("npm", ["run", "build"], { cwd: opts.cwd, env: this.env }));
-  }
-};
-var DefaultArgvRunner = class {
-  constructor(env = {}) {
-    this.env = env;
-  }
-  async run(command, opts) {
-    const [bin, ...rest] = command;
-    if (bin === void 0) {
-      throw new Error("DefaultArgvRunner: empty command");
-    }
-    return toProc(await exec(bin, rest, { cwd: opts.cwd, env: this.env }));
-  }
-};
-var DefaultStrykerTool = class _DefaultStrykerTool {
-  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
-    this.resolve = resolve3;
-    this.env = env;
-  }
-  /** Report path relative to the worktree (stryker html/json reporter default). */
-  static REPORT_PATH = "reports/mutation/mutation.json";
-  async run(mutate, opts) {
-    const reportPath = path2.join(opts.cwd, _DefaultStrykerTool.REPORT_PATH);
-    try {
-      await unlink3(reportPath);
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
-        const message = error instanceof Error ? error.message : String(error);
-        return {
-          proc: { code: null, stdout: "", stderr: "", truncated: false },
-          report: { report: "stale", error: message }
-        };
-      }
-    }
-    const csv = mutate.map(escapeStrykerGlob).join(",");
-    const env = { pnpm_config_verify_deps_before_run: "false", ...this.env };
-    const proc = toProc(
-      await runTool(this.resolve, "stryker", ["run", "--mutate", csv, "--cleanTempDir", "always"], opts, env)
-    );
-    let raw;
-    try {
-      raw = await readFile10(reportPath, "utf8");
-    } catch {
-      return { proc, report: { report: "absent" } };
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return { proc, report: { report: "unparseable" } };
-    }
-    const score = extractMutationScore(parsed);
-    return { proc, report: { report: "present", mutationScore: score, survivors: mutationSurvivors(parsed) } };
-  }
-};
-function mutationSurvivors(report) {
-  const files = report?.files;
-  if (typeof files !== "object" || files === null) {
-    return [];
-  }
-  const out = [];
-  for (const [file, entry] of Object.entries(files)) {
-    const mutants = entry.mutants;
-    for (const mutant of Array.isArray(mutants) ? mutants : []) {
-      if (typeof mutant.status !== "string" || !UNDETECTED_STATUSES.has(mutant.status.toLowerCase())) {
-        continue;
-      }
-      const line = mutant.location?.start?.line;
-      const where = typeof line === "number" ? `${file}:${String(line)}` : file;
-      const name = typeof mutant.mutatorName === "string" ? mutant.mutatorName : "mutant";
-      const replacement = typeof mutant.replacement === "string" ? ` -> ${mutant.replacement}` : "";
-      out.push(`${where} ${name}${replacement}`);
-    }
-  }
-  return out;
-}
-function extractMutationScore(report) {
-  if (typeof report !== "object" || report === null) {
-    return null;
-  }
-  const metrics = report.metrics;
-  if (typeof metrics === "object" && metrics !== null) {
-    const score = metrics.mutationScore;
-    if (typeof score === "number" && Number.isFinite(score)) {
-      return score;
-    }
-  }
-  return computeMutationScore(report);
-}
-var DETECTED_STATUSES = /* @__PURE__ */ new Set(["killed", "timeout"]);
-var UNDETECTED_STATUSES = /* @__PURE__ */ new Set(["survived", "nocoverage"]);
-function computeMutationScore(report) {
-  const files = report.files;
-  if (typeof files !== "object" || files === null) {
-    return null;
-  }
-  let detected = 0;
-  let valid = 0;
-  for (const file of Object.values(files)) {
-    const mutants = file.mutants;
-    if (!Array.isArray(mutants)) {
-      continue;
-    }
-    for (const mutant of mutants) {
-      const rawStatus = mutant.status;
-      if (typeof rawStatus !== "string") {
-        continue;
-      }
-      const status = rawStatus.toLowerCase();
-      if (DETECTED_STATUSES.has(status)) {
-        detected += 1;
-        valid += 1;
-      } else if (UNDETECTED_STATUSES.has(status)) {
-        valid += 1;
-      }
-    }
-  }
-  return valid > 0 ? detected / valid * 100 : null;
-}
-var DefaultCoverageTool = class _DefaultCoverageTool {
-  constructor(resolve3 = defaultLocalBinResolver, env = {}) {
-    this.resolve = resolve3;
-    this.env = env;
-  }
-  /** Where every measurement must land, relative to the measured tree's root. */
-  static SUMMARY_PATH = path2.join("coverage", "coverage-summary.json");
-  async measure(cmd, opts) {
-    const summaryPath = path2.join(opts.cwd, _DefaultCoverageTool.SUMMARY_PATH);
-    await rm4(summaryPath, { force: true });
-    let result;
-    if (cmd.kind === "vitest") {
-      result = await runTool(this.resolve, "vitest", cmd.args, opts, this.env);
-    } else {
-      const [bin, ...rest] = cmd.argv;
-      if (bin === void 0) {
-        throw new Error("DefaultCoverageTool: empty command");
-      }
-      result = await exec(bin, rest, { cwd: opts.cwd, env: this.env });
-    }
-    if (result.code !== 0) {
-      return { kind: "command-failed", proc: toProc(result) };
-    }
-    let raw;
-    try {
-      raw = await readFile10(summaryPath, "utf8");
-    } catch {
-      return { kind: "summary-missing" };
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return { kind: "summary-invalid" };
-    }
-    const summary = parseCoverageSummary(parsed);
-    return summary === null ? { kind: "summary-invalid" } : { kind: "measured", summary };
-  }
-  async measureAtBase(baseSha, cmd, opts) {
-    const scratch = await mkdtemp(path2.join(tmpdir(), "factory-cov-base-"));
-    const wt = path2.join(scratch, "wt");
-    try {
-      const add = await exec("git", ["-C", opts.cwd, "worktree", "add", "--detach", wt, baseSha], {
-        cwd: opts.cwd
-      });
-      if (add.code !== 0) {
-        throw new Error(
-          `coverage base measurement: git worktree add --detach ${baseSha} failed (code=${add.code ?? "null"}): ${add.stderr.trim()}`
-        );
-      }
-      if (await pathExists(path2.join(opts.cwd, "node_modules"))) {
-        await symlink(path2.join(opts.cwd, "node_modules"), path2.join(wt, "node_modules"), "dir");
-      }
-      return await this.measure(cmd, { cwd: wt });
-    } finally {
-      await exec("git", ["-C", opts.cwd, "worktree", "remove", "--force", wt], {
-        cwd: opts.cwd
-      }).catch(() => {
-      });
-      await rm4(scratch, { recursive: true, force: true }).catch(() => {
-      });
-      await exec("git", ["-C", opts.cwd, "worktree", "prune"], { cwd: opts.cwd }).catch(() => {
-      });
-    }
-  }
-};
-var DefaultFsProbe = class {
-  async exists(relPath, opts) {
-    try {
-      await access3(path2.join(opts.cwd, relPath));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  async existsAny(relPaths, opts) {
-    for (const rel of relPaths) {
-      if (await this.exists(rel, opts)) {
-        return true;
-      }
-    }
-    return false;
-  }
-};
-function isPct(v) {
-  return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 100;
-}
-function readMetric(total, key) {
-  const v = total[key];
-  if (isPct(v)) {
-    return v;
-  }
-  if (typeof v === "object" && v !== null && isPct(v.pct)) {
-    return v.pct;
-  }
-  return null;
-}
-function parseCoverageSummary(report) {
-  if (typeof report !== "object" || report === null) {
-    return null;
-  }
-  const total = report.total;
-  if (typeof total !== "object" || total === null) {
-    return null;
-  }
-  const t = total;
-  const lines = readMetric(t, "lines");
-  const branches = readMetric(t, "branches");
-  const functions = readMetric(t, "functions");
-  const statements = readMetric(t, "statements");
-  if (lines === null || branches === null || functions === null || statements === null) {
-    return null;
-  }
-  return { lines, branches, functions, statements };
-}
-var DefaultGitProbe = class {
-  async git(args, cwd) {
-    return exec("git", args, { cwd });
-  }
-  async refExists(ref, opts) {
-    const r = await this.git(["rev-parse", "--verify", "--quiet", ref], opts.cwd);
-    return r.code === 0;
-  }
-  async revParse(ref, opts) {
-    const r = await this.git(["rev-parse", ref], opts.cwd);
-    if (r.code !== 0) {
-      throw new Error(`git rev-parse ${ref} failed (code=${r.code ?? "null"}): ${r.stderr.trim()}`);
-    }
-    return r.stdout.trim();
-  }
-  async treeSha(opts) {
-    return this.revParse("HEAD^{tree}", opts);
-  }
-  async changedFiles(base, opts) {
-    const r = await this.git(["diff", "--name-only", "--diff-filter=AM", `${base}...HEAD`], opts.cwd);
-    if (r.code !== 0) {
-      throw new Error(`git diff vs ${base} failed (code=${r.code ?? "null"}): ${r.stderr.trim()}`);
-    }
-    assertNotTruncated(r, "git diff --name-only");
-    return splitLines(r.stdout);
-  }
-  async commits(base, taskId, opts) {
-    const log16 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
-    if (log16.code !== 0) {
-      throw new Error(`git log ${base}..HEAD failed (code=${log16.code ?? "null"}): ${log16.stderr.trim()}`);
-    }
-    assertNotTruncated(log16, "git log (tdd classification)");
-    const shas = splitLines(log16.stdout).reverse();
-    const out = [];
-    for (const sha of shas) {
-      const parents = await this.git(["show", "-s", "--format=%P", sha], opts.cwd);
-      if (parents.code !== 0) {
-        throw new Error(`git show parents of ${sha} failed: ${parents.stderr.trim()}`);
-      }
-      assertNotTruncated(parents, `git show parents of ${sha}`);
-      const parentShas = parents.stdout.trim().split(/\s+/).filter((s) => s.length > 0);
-      const parentCount = parentShas.length;
-      let files;
-      if (parentCount > 1) {
-        const firstParent = at(parentShas, 0);
-        const dt = await this.git(
-          ["diff-tree", "--no-commit-id", "--name-only", "-r", firstParent, sha],
-          opts.cwd
-        );
-        if (dt.code !== 0) {
-          throw new Error(`git diff-tree failed for ${sha}: ${dt.stderr.trim()}`);
-        }
-        assertNotTruncated(dt, `git diff-tree (merge) for ${sha}`);
-        files = splitLines(dt.stdout);
-      } else {
-        const dt = await this.git(["diff-tree", "--no-commit-id", "--name-only", "-r", sha], opts.cwd);
-        if (dt.code !== 0) {
-          throw new Error(`git diff-tree failed for ${sha}: ${dt.stderr.trim()}`);
-        }
-        assertNotTruncated(dt, `git diff-tree for ${sha}`);
-        files = splitLines(dt.stdout);
-      }
-      const subjBody = await this.git(["log", "-1", "--format=%s%n%b", sha], opts.cwd);
-      if (subjBody.code !== 0) {
-        throw new Error(`git log subject/body of ${sha} failed: ${subjBody.stderr.trim()}`);
-      }
-      assertNotTruncated(subjBody, `git log subject/body of ${sha}`);
-      const tagged = subjBody.stdout.includes(`[${taskId}]`);
-      out.push({ sha, files, parentCount, tagged });
-    }
-    return out;
-  }
-};
-function splitLines(s) {
-  return s.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
-}
-function defaultGateTools(gateEnv = {}) {
-  return {
-    git: new DefaultGitProbe(),
-    vitest: new DefaultVitestTool(defaultLocalBinResolver, gateEnv),
-    tsc: new DefaultTscTool(defaultLocalBinResolver, gateEnv),
-    eslint: new DefaultEslintTool(defaultLocalBinResolver, gateEnv),
-    build: new DefaultBuildTool(gateEnv),
-    semgrep: new DefaultArgvRunner(gateEnv),
-    stryker: new DefaultStrykerTool(defaultLocalBinResolver, gateEnv),
-    coverage: new DefaultCoverageTool(defaultLocalBinResolver, gateEnv),
-    fs: new DefaultFsProbe(),
-    command: new DefaultArgvRunner(gateEnv)
-  };
-}
-
 // src/feature/test-evidence.ts
 import { stripVTControlCharacters } from "node:util";
 import { dirname as dirname7, isAbsolute, relative as relative2, resolve as resolve2 } from "node:path";
@@ -12897,7 +12918,7 @@ var PrSchema = external_exports.object({
   baseRefName: external_exports.string()
 });
 var LocalFeatureRuntime = class {
-  constructor(config, usage, command = (name, args, cwd) => exec(name, args, { cwd, timeoutMs: 6e5 })) {
+  constructor(config, usage, command = (name, args, cwd, timeoutMs = 6e5) => exec(name, args, { cwd, timeoutMs })) {
     this.config = config;
     this.usage = usage;
     this.command = command;
@@ -13083,7 +13104,18 @@ var LocalFeatureRuntime = class {
       }
     }
     if (stage === "feature-check" && run5.e2e) {
-      const output = await this.command("pnpm", ["exec", "playwright", "test", "--reporter=json"], run5.worktree);
+      const output = await this.command(
+        "pnpm",
+        ["exec", "playwright", "test", "--reporter=json"],
+        run5.worktree,
+        GATE_TIMEOUT_MS
+      );
+      if (output.timedOut === true) {
+        report.observed++;
+        report.passed = false;
+        report.details.push(`E2E: ${timeoutNote(GATE_TIMEOUT_MS)}`);
+        return report;
+      }
       if (output.truncated) {
         throw new Error("E2E evidence was truncated");
       }

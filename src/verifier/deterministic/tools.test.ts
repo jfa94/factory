@@ -21,6 +21,7 @@ vi.mock('../../shared/index.js', async (importOriginal) => {
 import {exec, at, nonNull, type ExecResult} from '../../shared/index.js'
 import {
     DefaultBuildTool,
+    DefaultCoverageTool,
     DefaultEslintTool,
     DefaultFsProbe,
     DefaultGitProbe,
@@ -35,6 +36,8 @@ import {
     parseCoverageSummary,
     resolveLocalBin,
     type LocalBinResolver,
+    GATE_TIMEOUT_MS,
+    MUTATION_TIMEOUT_MS,
 } from './tools.js'
 
 const execMock = vi.mocked(exec)
@@ -398,11 +401,19 @@ describe('Stryker report freshness', () => {
     it('disables pnpm verify-deps inside the stryker sandbox, letting configured gateEnv override', async () => {
         execMock.mockResolvedValue(res(''))
         await new DefaultStrykerTool(() => Promise.resolve('/fake/stryker')).run(['new.ts'], {cwd})
-        expect(at(execMock.mock.calls, 0)[2]).toEqual({cwd, env: {pnpm_config_verify_deps_before_run: 'false'}})
+        expect(at(execMock.mock.calls, 0)[2]).toEqual({
+            cwd,
+            env: {pnpm_config_verify_deps_before_run: 'false'},
+            timeoutMs: MUTATION_TIMEOUT_MS,
+        })
         await new DefaultStrykerTool(() => Promise.resolve('/fake/stryker'), {
             pnpm_config_verify_deps_before_run: 'install',
         }).run(['new.ts'], {cwd})
-        expect(at(execMock.mock.calls, 1)[2]).toEqual({cwd, env: {pnpm_config_verify_deps_before_run: 'install'}})
+        expect(at(execMock.mock.calls, 1)[2]).toEqual({
+            cwd,
+            env: {pnpm_config_verify_deps_before_run: 'install'},
+            timeoutMs: MUTATION_TIMEOUT_MS,
+        })
     })
 
     it('accepts a freshly produced score even when the configured threshold makes Stryker exit nonzero', async () => {
@@ -436,7 +447,7 @@ describe('gate env injection (CI parity — quality.gateEnv)', () => {
         await new DefaultVitestTool(found('/wt/node_modules/.bin/vitest'), GATE_ENV).run([], {
             cwd: '/wt',
         })
-        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV, timeoutMs: GATE_TIMEOUT_MS})
     })
 
     it('DefaultBuildTool spawns `npm run build` with the injected env', async () => {
@@ -445,7 +456,7 @@ describe('gate env injection (CI parity — quality.gateEnv)', () => {
         const [cmd, args] = [at(execMock.mock.calls, 0)[0], at(execMock.mock.calls, 0)[1]]
         expect(cmd).toBe('npm')
         expect(args).toEqual(['run', 'build'])
-        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV, timeoutMs: GATE_TIMEOUT_MS})
     })
 
     it('DefaultArgvRunner spawns the security command with the injected env', async () => {
@@ -454,20 +465,48 @@ describe('gate env injection (CI parity — quality.gateEnv)', () => {
         const [cmd, args] = [at(execMock.mock.calls, 0)[0], at(execMock.mock.calls, 0)[1]]
         expect(cmd).toBe('semgrep')
         expect(args).toEqual(['--config', 'auto'])
-        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV, timeoutMs: GATE_TIMEOUT_MS})
     })
 
     it('defaultGateTools(env) bakes the env into every spawning tool (build proof)', async () => {
         execMock.mockResolvedValue(res(''))
         const tools = defaultGateTools(GATE_ENV)
         await tools.build.build({cwd: '/wt'})
-        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: GATE_ENV, timeoutMs: GATE_TIMEOUT_MS})
     })
 
     it('defaults to an empty env when none is configured (no surprise vars)', async () => {
         execMock.mockResolvedValue(res(''))
         await new DefaultBuildTool().build({cwd: '/wt'})
-        expect(lastOpts()).toEqual({cwd: '/wt', env: {}})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: {}, timeoutMs: GATE_TIMEOUT_MS})
+    })
+
+    it('tsc and eslint run under the gate timeout and report a timeout as timedOut', async () => {
+        execMock.mockResolvedValue({...res('', 1), code: null, timedOut: true})
+        const typed = await new DefaultTscTool(found('/wt/node_modules/.bin/tsc')).typecheck({cwd: '/wt'})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: {}, timeoutMs: GATE_TIMEOUT_MS})
+        expect(typed.timedOut).toBe(true)
+        const linted = await new DefaultEslintTool(found('/wt/node_modules/.bin/eslint')).lint({cwd: '/wt'})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: {}, timeoutMs: GATE_TIMEOUT_MS})
+        expect(linted.timedOut).toBe(true)
+    })
+
+    it('coverage commands run under the gate timeout; the limits are 60 and 120 minutes', async () => {
+        execMock.mockResolvedValue(res('', 1))
+        await new DefaultCoverageTool().measure({kind: 'argv', argv: ['pnpm', 'coverage']}, {cwd: '/wt'})
+        expect(lastOpts()).toEqual({cwd: '/wt', env: {}, timeoutMs: GATE_TIMEOUT_MS})
+        await new DefaultCoverageTool(found('/wt/node_modules/.bin/vitest')).measure(
+            {kind: 'vitest', args: ['run', '--coverage']},
+            {cwd: '/wt'}
+        )
+        expect(lastOpts()).toEqual({cwd: '/wt', env: {}, timeoutMs: GATE_TIMEOUT_MS})
+        expect([GATE_TIMEOUT_MS, MUTATION_TIMEOUT_MS]).toEqual([60 * 60_000, 120 * 60_000])
+    })
+
+    it('a finished command carries no timedOut flag', async () => {
+        execMock.mockResolvedValue(res('', 1))
+        const out = await new DefaultBuildTool().build({cwd: '/wt'})
+        expect('timedOut' in out).toBe(false)
     })
 })
 

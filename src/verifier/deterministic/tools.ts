@@ -76,6 +76,18 @@ export interface ProcResult {
     readonly stdout: string
     readonly stderr: string
     readonly truncated: boolean
+    /** True when the command hit its timeout and was killed. */
+    readonly timedOut?: boolean
+}
+
+/** Wall-clock limit for every gate command (tests, types, lint, build, coverage, security, e2e). */
+export const GATE_TIMEOUT_MS = 60 * 60_000
+/** Wall-clock limit for one Stryker run (the CI mutation job's limit). */
+export const MUTATION_TIMEOUT_MS = 120 * 60_000
+
+/** The detail prefix for a gate command killed at `timeoutMs`. */
+export function timeoutNote(timeoutMs: number): string {
+    return `timed out after ${timeoutMs / 60_000} min`
 }
 
 /** Vitest runner (unit + integration test gates). */
@@ -245,7 +257,13 @@ export interface GateTools {
 // ---------------------------------------------------------------------------
 
 function toProc(r: ExecResult): ProcResult {
-    return {code: r.code, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated}
+    return {
+        code: r.code,
+        stdout: r.stdout,
+        stderr: r.stderr,
+        truncated: r.truncated,
+        ...(r.timedOut === true ? {timedOut: true} : {}),
+    }
 }
 
 /** Guard: refuse to parse a clipped payload (exec.ts ExecResult.truncated). */
@@ -343,13 +361,14 @@ async function runTool(
     tool: GateTool,
     toolArgs: readonly string[],
     opts: ToolRunOpts,
-    env: Record<string, string> = {}
+    env: Record<string, string> = {},
+    timeoutMs = GATE_TIMEOUT_MS
 ): Promise<ExecResult> {
     const localBin = await resolve(tool, opts)
     if (localBin === null) {
         return missingBinResult(tool, opts.cwd)
     }
-    return exec(localBin, [...toolArgs], {cwd: opts.cwd, env})
+    return exec(localBin, [...toolArgs], {cwd: opts.cwd, env, timeoutMs})
 }
 
 /** Default VitestTool: local `vitest run [files...]`, coverage DISABLED. */
@@ -400,7 +419,7 @@ export class DefaultBuildTool implements BuildTool {
     constructor(private readonly env: Record<string, string> = {}) {}
 
     async build(opts: ToolRunOpts): Promise<ProcResult> {
-        return toProc(await exec('npm', ['run', 'build'], {cwd: opts.cwd, env: this.env}))
+        return toProc(await exec('npm', ['run', 'build'], {cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS}))
     }
 }
 
@@ -417,7 +436,7 @@ export class DefaultArgvRunner implements SemgrepTool, CommandRunner {
         if (bin === undefined) {
             throw new Error('DefaultArgvRunner: empty command')
         }
-        return toProc(await exec(bin, rest, {cwd: opts.cwd, env: this.env}))
+        return toProc(await exec(bin, rest, {cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS}))
     }
 }
 
@@ -451,7 +470,14 @@ export class DefaultStrykerTool implements StrykerTool {
         // reinstall on `pnpm run` inside it and abort. The repo's gateEnv still wins.
         const env = {pnpm_config_verify_deps_before_run: 'false', ...this.env}
         const proc = toProc(
-            await runTool(this.resolve, 'stryker', ['run', '--mutate', csv, '--cleanTempDir', 'always'], opts, env)
+            await runTool(
+                this.resolve,
+                'stryker',
+                ['run', '--mutate', csv, '--cleanTempDir', 'always'],
+                opts,
+                env,
+                MUTATION_TIMEOUT_MS
+            )
         )
         // `always`: a failed run must not leave `.stryker-tmp` in the worktree, where the next
         // lint/coverage gate would scan its instrumented copies (canary #3 feature-check lint).
@@ -611,7 +637,7 @@ export class DefaultCoverageTool implements CoverageTool {
             if (bin === undefined) {
                 throw new Error('DefaultCoverageTool: empty command')
             }
-            result = await exec(bin, rest, {cwd: opts.cwd, env: this.env})
+            result = await exec(bin, rest, {cwd: opts.cwd, env: this.env, timeoutMs: GATE_TIMEOUT_MS})
         }
         if (result.code !== 0) {
             return {kind: 'command-failed', proc: toProc(result)}

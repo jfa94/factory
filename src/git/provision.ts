@@ -52,10 +52,13 @@ export interface ProvisionWorktreeArgs {
 /** A {@link provisionWorktree}-shaped function, for injection into the preflight handler. */
 export type ProvisionWorktreeFn = (args: ProvisionWorktreeArgs) => Promise<void>
 
+/** Wall-clock limit for one dependency install. */
+export const INSTALL_TIMEOUT_MS = 20 * 60_000
+
 async function defaultRun(command: string, cwd: string): Promise<ProvisionRunResult> {
     // The command is trusted — operator `quality.setupCommand` or a fixed
     // lockfile-install string — so the `shell` escape hatch is acceptable here.
-    const r = await exec(command, [], {cwd, shell: true})
+    const r = await exec(command, [], {cwd, shell: true, timeoutMs: INSTALL_TIMEOUT_MS})
     return {code: r.code, stderr: r.stderr}
 }
 

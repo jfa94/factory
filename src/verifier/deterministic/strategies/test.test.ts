@@ -86,6 +86,16 @@ describe('testStrategy — vitest test files', () => {
         expect((out as GateRan).evidence.detail).toBe('vitest exit=1 diff-scoped (1 test file(s))')
     })
 
+    it('a timed-out vitest run leads its detail with the timeout and fails', async () => {
+        const tools = makeFakeTools({
+            git: probe(['src/foo.test.ts']),
+            vitest: new FakeVitest({...proc(null, 'y'.repeat(3000), 'timed out'), timedOut: true}),
+        })
+        const ev = ((await testStrategy.run(ctx(tools))) as GateRan).evidence
+        expect(ev.observed).toBe(false)
+        expect(ev.detail).toMatch(/^timed out after 60 min; vitest exit=null diff-scoped/)
+    })
+
     it('failing .test.ts → stdout failure summary surfaces in detail (fix-forward evidence)', async () => {
         const tools = makeFakeTools({
             git: probe(['src/foo.test.ts']),

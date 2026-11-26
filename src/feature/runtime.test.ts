@@ -1,8 +1,13 @@
 import {describe, expect, it, vi} from 'vitest'
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {validContract} from '../verifier/deterministic/gate-contract.test.js'
 import {defaultConfig} from '../config/schema.js'
 import type {ExecResult} from '../shared/exec.js'
 import {provisionWorktree} from '../git/provision.js'
-import {defaultGateTools} from '../verifier/deterministic/tools.js'
+import {defaultGateTools, GATE_TIMEOUT_MS} from '../verifier/deterministic/tools.js'
+import {FakeVitest, makeFakeTools, proc} from '../verifier/deterministic/fakes.js'
 import type * as Tools from '../verifier/deterministic/tools.js'
 import {TransientFailure} from './ports.js'
 import {LocalFeatureRuntime} from './runtime.js'
@@ -400,6 +405,30 @@ describe('feature runtime external evidence', () => {
         const f = setup()
         await expect(f.runtime.validateRepair(run, {...run.spec, tasks: []})).rejects.toThrow()
         await expect(f.runtime.validateRepair(run, run.spec)).resolves.toBeUndefined()
+    })
+    it('a timed-out e2e run fails the feature check under the gate timeout', async () => {
+        const f = setup()
+        f.command.mockImplementation((name: string, args: readonly string[]) =>
+            name === 'pnpm'
+                ? Promise.resolve({...response('{"stats":', 1), code: null, timedOut: true})
+                : reply(args[0] === 'rev-parse' || args[0] === 'merge-base' ? sha : '')
+        )
+        vi.mocked(defaultGateTools).mockReturnValueOnce(
+            makeFakeTools({vitest: new FakeVitest(proc(0, 'Tests  1 passed'))})
+        )
+        const worktree = await mkdtemp(join(tmpdir(), 'factory-e2e-'))
+        await mkdir(join(worktree, '.factory'))
+        await writeFile(join(worktree, '.factory', 'gates.json'), JSON.stringify(validContract()))
+        const result = await f.runtime.checks({...run, e2e: true, worktree}, 'feature-check')
+        await rm(worktree, {recursive: true, force: true})
+        expect(f.command).toHaveBeenCalledWith(
+            'pnpm',
+            ['exec', 'playwright', 'test', '--reporter=json'],
+            worktree,
+            GATE_TIMEOUT_MS
+        )
+        expect(result.passed).toBe(false)
+        expect(result.details).toContain('E2E: timed out after 60 min')
     })
     it('runs gate tools with the configured gate environment', async () => {
         const config = defaultConfig()

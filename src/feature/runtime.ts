@@ -7,7 +7,13 @@ import {exec, type ExecResult} from '../shared/exec.js'
 import {isEnoent} from '../shared/fs-errors.js'
 import type {Config} from '../config/schema.js'
 import {GateRunner} from '../verifier/deterministic/gate-runner.js'
-import {defaultGateTools, type CommitInfo, type ProcResult} from '../verifier/deterministic/tools.js'
+import {
+    defaultGateTools,
+    GATE_TIMEOUT_MS,
+    timeoutNote,
+    type CommitInfo,
+    type ProcResult,
+} from '../verifier/deterministic/tools.js'
 import {failedTestFiles, missingDeclaredModules, testEvidence, type TestEvidence} from './test-evidence.js'
 import {diffScopedTestFiles} from '../verifier/deterministic/scope.js'
 import {isVitestRunnable} from '../verifier/deterministic/strategies/test.js'
@@ -23,7 +29,7 @@ import {TransientFailure, type FeatureRuntime, type CheckResult, type DeliveryRe
 import type {FeatureRun, Stage, Claim, FeatureSpec} from './schema.js'
 
 const taggedTestsOnly = (commit: CommitInfo): boolean => commit.tagged && classifyCommit(commit.files) === 'test-only'
-export type Command = (command: string, args: readonly string[], cwd: string) => Promise<ExecResult>
+export type Command = (command: string, args: readonly string[], cwd: string, timeoutMs?: number) => Promise<ExecResult>
 const PrSchema = z.object({
     number: z.number().int().positive(),
     url: z.string(),
@@ -36,7 +42,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
     constructor(
         readonly config: Config,
         readonly usage: UsageSignal,
-        readonly command: Command = (name, args, cwd) => exec(name, args, {cwd, timeoutMs: 600_000})
+        readonly command: Command = (name, args, cwd, timeoutMs = 600_000) => exec(name, args, {cwd, timeoutMs})
     ) {}
 
     now(): string {
@@ -255,7 +261,18 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             }
         }
         if (stage === 'feature-check' && run.e2e) {
-            const output = await this.command('pnpm', ['exec', 'playwright', 'test', '--reporter=json'], run.worktree)
+            const output = await this.command(
+                'pnpm',
+                ['exec', 'playwright', 'test', '--reporter=json'],
+                run.worktree,
+                GATE_TIMEOUT_MS
+            )
+            if (output.timedOut === true) {
+                report.observed++
+                report.passed = false
+                report.details.push(`E2E: ${timeoutNote(GATE_TIMEOUT_MS)}`)
+                return report
+            }
             if (output.truncated) {
                 throw new Error('E2E evidence was truncated')
             }

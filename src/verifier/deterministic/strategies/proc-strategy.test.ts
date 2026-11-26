@@ -19,6 +19,14 @@ import {typeStrategy} from './type.js'
 import {buildStrategy} from './build.js'
 
 describe('procOutcome', () => {
+    it('a timed-out gate leads with the timeout even when stderr overflows the excerpt', () => {
+        const stderr = `${'x'.repeat(3000)}\nnode timed out after 3600 s\n`
+        const out = procOutcome('lint', 'eslint', {...proc(null, '', stderr), timedOut: true})
+        const ev = (out as GateRan).evidence
+        expect(ev.observed).toBe(false)
+        expect(ev.detail).toMatch(/^timed out after 60 min; eslint exit=null: /)
+    })
+
     it("a passing gate keeps the plain '<label> exit=0' detail (no excerpt appended)", () => {
         const out = procOutcome('lint', 'eslint', proc(0, '', ''))
         expect(out.kind).toBe('ran')

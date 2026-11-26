@@ -13,7 +13,7 @@ import {contractCommand} from '../gate-contract.js'
 import type {GateId} from '../gate-id.js'
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran} from '../strategy.js'
-import type {GateTools, ProcResult, ToolRunOpts} from '../tools.js'
+import {GATE_TIMEOUT_MS, timeoutNote, type GateTools, type ProcResult, type ToolRunOpts} from '../tools.js'
 
 /** Cap for the stderr/stdout excerpt appended to a failing gate's detail (chars). */
 const EXCERPT_MAX_CHARS = 1000
@@ -51,10 +51,11 @@ export function procOutcome(id: GateId, label: string, result: ProcResult): Gate
     if (result.truncated) {
         throw new Error(`${id} gate: ${label} output truncated — refusing to judge a clipped run`)
     }
-    const base = `${label} exit=${result.code ?? 'null'}`
+    const exit = `${label} exit=${result.code ?? 'null'}`
     if (result.code === 0) {
-        return ran(id, true, base)
+        return ran(id, true, exit)
     }
+    const base = result.timedOut === true ? `${timeoutNote(GATE_TIMEOUT_MS)}; ${exit}` : exit
     const output = [excerpt(result.stdout), excerpt(result.stderr)].filter(Boolean).join('\n')
     return ran(id, false, output ? `${base}: ${output}` : base)
 }

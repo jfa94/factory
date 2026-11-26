@@ -66,6 +66,13 @@ empty-evidence** sweep **fails** — "nothing ran" is never "passed". A strategy
 that throws (e.g. truncated tool output) propagates; the runner never swallows it
 into a silent pass.
 
+Every gate command has a fixed wall-clock limit: 60 minutes for tests, types,
+lint, build, coverage, security, contracted commands and Playwright; 120 minutes
+for a Stryker run; 20 minutes for the worktree's dependency install. On expiry
+the command's whole process group is killed and the gate fails with a detail that
+begins `timed out after N min`, so it goes to repair like any other failure. The
+limits are not configurable.
+
 ## How a command gate resolves its tool
 
 The command-running gates (`test`, `type`, `lint`, `mutation`) execute the

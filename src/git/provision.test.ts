@@ -1,5 +1,13 @@
-import {describe, expect, it} from 'vitest'
-import {provisionWorktree, resolveSetupCommand} from './provision.js'
+import {describe, expect, it, vi} from 'vitest'
+import type * as SharedIndex from '../shared/index.js'
+
+vi.mock('../shared/index.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof SharedIndex>()
+    return {...actual, exec: vi.fn()}
+})
+
+import {exec} from '../shared/index.js'
+import {INSTALL_TIMEOUT_MS, provisionWorktree, resolveSetupCommand} from './provision.js'
 
 /** A fileExists predicate that returns true only for the named lockfile basenames. */
 function lockfiles(...present: string[]): (abs: string) => Promise<boolean> {
@@ -76,6 +84,17 @@ describe('provisionWorktree', () => {
                 run: () => Promise.resolve({code: 1, stderr: 'ENOENT lockfile'}),
             })
         ).rejects.toThrow(/provisioning failed.*npm ci.*exited 1/s)
+    })
+
+    it('the default runner installs under the 20-minute install timeout', async () => {
+        vi.mocked(exec).mockResolvedValue({stdout: '', stderr: '', code: 0, signal: null, truncated: false})
+        await provisionWorktree({path: '/wt', setupCommand: 'pnpm install --frozen-lockfile'})
+        expect(vi.mocked(exec)).toHaveBeenCalledWith('pnpm install --frozen-lockfile', [], {
+            cwd: '/wt',
+            shell: true,
+            timeoutMs: INSTALL_TIMEOUT_MS,
+        })
+        expect(INSTALL_TIMEOUT_MS).toBe(20 * 60_000)
     })
 
     it("surfaces the command's stderr in the failure message", async () => {

@@ -132,6 +132,20 @@ describe('mutationStrategy (Δ O)', () => {
         expect((out as GateRan).evidence.detail).toContain('stryker-failed')
     })
 
+    it('a timed-out stryker run leads with the 120-minute timeout despite a long stderr', async () => {
+        const killed = strykerResult({code: null})
+        const tools = makeFakeTools({
+            git: probe(['src/foo.ts']),
+            stryker: new FakeStryker({
+                ...killed,
+                proc: {...killed.proc, stderr: `${'x'.repeat(3000)}\nstryker timed out`, timedOut: true},
+            }),
+        })
+        const ev = ((await mutationStrategy.run(ctx(tools))) as GateRan).evidence
+        expect(ev.observed).toBe(false)
+        expect(ev.detail).toMatch(/^timed out after 120 min; stryker-failed: exit=null: /)
+    })
+
     it('stryker-failed carries the tail of its output and a signal kill reads exit=null', async () => {
         const failed = strykerResult({code: 1})
         const tools = makeFakeTools({

@@ -11,7 +11,7 @@ import {contractCommand} from '../gate-contract.js'
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran, skip} from '../strategy.js'
 import {diffScopedTestFiles} from '../scope.js'
-import type {GateTools} from '../tools.js'
+import {GATE_TIMEOUT_MS, timeoutNote, type GateTools} from '../tools.js'
 import {excerpt, procOutcome} from './proc-strategy.js'
 
 /**
@@ -65,6 +65,7 @@ export const testStrategy: GateStrategy<GateTools> = {
                   ? `diff-scoped (${runnable.length} test file(s))`
                   : 'un-scoped'
         const detail =
+            (result.timedOut === true ? `${timeoutNote(GATE_TIMEOUT_MS)}; ` : '') +
             `vitest exit=${result.code ?? 'null'} ${scope}` +
             (skipped > 0 ? `; ${skipped} non-vitest file(s) not executed` : '')
         if (observed) {

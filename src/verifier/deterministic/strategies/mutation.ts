@@ -32,7 +32,7 @@
 import type {GateOutcome, GateStrategy, StrategyContext} from '../strategy.js'
 import {ran, skip} from '../strategy.js'
 import {mutationScope} from '../scope.js'
-import type {GateTools} from '../tools.js'
+import {MUTATION_TIMEOUT_MS, timeoutNote, type GateTools} from '../tools.js'
 import {mutationRoots} from '../gate-contract.js'
 import {STRYKER_CONFIG_BASENAMES} from '../../../shared/gate-config-names.js'
 import {excerpt} from './proc-strategy.js'
@@ -119,7 +119,8 @@ export const mutationStrategy: GateStrategy<GateTools> = {
         if (result.proc.code !== 0) {
             // Stryker prints the failing initial test run last: keep the tail.
             const output = excerpt(result.proc.stderr || result.proc.stdout, 'tail')
-            const detail = `stryker-failed: exit=${result.proc.code ?? 'null'}`
+            const exit = `stryker-failed: exit=${result.proc.code ?? 'null'}`
+            const detail = result.proc.timedOut === true ? `${timeoutNote(MUTATION_TIMEOUT_MS)}; ${exit}` : exit
             return ran('mutation', false, output ? `${detail}: ${output}` : detail)
         }
         // Green exit but still no score: scope is non-empty, so an absent / unparseable /
