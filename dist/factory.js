@@ -9235,9 +9235,7 @@ function toProc(r) {
 }
 function assertNotTruncated(r, what) {
   if (r.truncated) {
-    throw new Error(
-      `WS6 tool output for ${what} was TRUNCATED (hit maxBuffer) \u2014 refusing to parse a clipped payload`
-    );
+    throw new Error(`Tool output for ${what} was TRUNCATED (hit maxBuffer) \u2014 refusing to parse a clipped payload`);
   }
 }
 async function resolveLocalBin(cwd, tool, exists = pathExists) {

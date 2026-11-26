@@ -277,9 +277,7 @@ function toProc(r: ExecResult): ProcResult {
 /** Guard: refuse to parse a clipped payload (exec.ts ExecResult.truncated). */
 function assertNotTruncated(r: ExecResult, what: string): void {
     if (r.truncated) {
-        throw new Error(
-            `WS6 tool output for ${what} was TRUNCATED (hit maxBuffer) — refusing to parse a clipped payload`
-        )
+        throw new Error(`Tool output for ${what} was TRUNCATED (hit maxBuffer) — refusing to parse a clipped payload`)
     }
 }
 

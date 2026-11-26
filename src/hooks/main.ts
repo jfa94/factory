@@ -32,7 +32,7 @@ export const hookRegistry: Record<string, Hook> = {
         run: (argv) => runBranchProtection(argv),
     },
     'secret-guard': {
-        describe: 'PreToolUse Bash: block git commit/push staging a known secret shape (Δ B)',
+        describe: 'PreToolUse Bash: block git commit/push staging a known secret shape',
         run: (argv) => runSecretGuard(argv),
     },
     'session-start': {
