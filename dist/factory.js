@@ -6625,7 +6625,7 @@ bare string. Examples:
   factory configure --set git.baseBranch=develop
   factory configure --set git.rollupCiWaitMinutes=45`;
 async function run(argv) {
-  const args = parseArgs(argv);
+  const args = parseArgs(argv, { allowed: ["get", "set", "unset"] });
   if (args.flag("help") === true) {
     return emitHelp(HELP);
   }
@@ -6644,9 +6644,19 @@ async function run(argv) {
     return EXIT.OK;
   }
   let raw = readRawConfig();
+  const setPaths = [];
   for (const token of sets) {
     const { path: path3, value } = parseSetToken(token);
     raw = setAtPath(raw, path3, value);
+    setPaths.push(path3);
+  }
+  const parsed = ConfigSchema.parse(raw);
+  for (const path3 of setPaths) {
+    try {
+      getAtPath(parsed, path3);
+    } catch {
+      throw new UsageError(`unknown config key '${path3.join(".")}'`);
+    }
   }
   for (const token of unsets) {
     raw = unsetAtPath(raw, splitPath(token));
@@ -10034,7 +10044,10 @@ async function resolveScaffoldRepo(args, overrides = {}) {
   return splitRepoSlug(slug);
 }
 async function run2(argv) {
-  const args = parseArgs(argv, { booleans: ["provision", "force-managed"] });
+  const args = parseArgs(argv, {
+    booleans: ["provision", "force-managed"],
+    allowed: ["repo", "provision", "waive", "force-managed"]
+  });
   if (args.flag("help") === true) {
     return emitHelp(HELP2);
   }
@@ -11059,7 +11072,7 @@ async function run3(argv) {
   if (handler === void 0) {
     throw new UsageError(`unknown spec action '${action}' (expected resolve | gate | store)`);
   }
-  const args = parseArgs(argv.slice(1), { booleans: ["ignore-quota"] });
+  const args = parseArgs(argv.slice(1), { booleans: ["ignore-quota"], allowed: ["issue", "repo", "ignore-quota"] });
   if (args.flag("help") === true) {
     return emitHelp(SPEC_HELP);
   }
@@ -13992,7 +14005,7 @@ async function passthrough(payload, deps) {
   }
 }
 async function runStatusline(argv = [], deps = {}) {
-  const args = parseArgs(argv);
+  const args = parseArgs(argv, { allowed: [] });
   if (args.flag("help") === true) {
     return emitHelp(HELP5);
   }
@@ -14014,7 +14027,7 @@ async function runStatusline(argv = [], deps = {}) {
 }
 var statuslineCommand = {
   describe: "Capture rate limits and display feature progress",
-  run: (argv) => runStatusline(argv)
+  run: withUsageGuard("statusline", (argv) => runStatusline(argv))
 };
 
 // src/cli/main.ts

@@ -1065,7 +1065,10 @@ export async function resolveScaffoldRepo(
 }
 
 async function run(argv: string[]): Promise<ExitCode> {
-    const args = parseArgs(argv, {booleans: ['provision', 'force-managed']})
+    const args = parseArgs(argv, {
+        booleans: ['provision', 'force-managed'],
+        allowed: ['repo', 'provision', 'waive', 'force-managed'],
+    })
     if (args.flag('help') === true) {
         return emitHelp(HELP)
     }

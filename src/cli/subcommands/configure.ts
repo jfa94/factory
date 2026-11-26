@@ -23,6 +23,7 @@ import {
     setAtPath,
     unsetAtPath,
     getAtPath,
+    ConfigSchema,
 } from '../../config/index.js'
 import {withUsageGuard, type Subcommand} from '../registry-types.js'
 
@@ -41,7 +42,7 @@ bare string. Examples:
   factory configure --set git.rollupCiWaitMinutes=45`
 
 async function run(argv: string[]): Promise<ExitCode> {
-    const args = parseArgs(argv)
+    const args = parseArgs(argv, {allowed: ['get', 'set', 'unset']})
     if (args.flag('help') === true) {
         return emitHelp(HELP)
     }
@@ -67,9 +68,20 @@ async function run(argv: string[]): Promise<ExitCode> {
 
     // Apply every edit to the raw overlay, then validate+persist once.
     let raw = readRawConfig()
+    const setPaths: string[][] = []
     for (const token of sets) {
         const {path, value} = parseSetToken(token)
         raw = setAtPath(raw, path, value)
+        setPaths.push(path)
+    }
+    // The schema drops unknown keys silently, so a typo would persist and do nothing.
+    const parsed = ConfigSchema.parse(raw)
+    for (const path of setPaths) {
+        try {
+            getAtPath(parsed, path)
+        } catch {
+            throw new UsageError(`unknown config key '${path.join('.')}'`)
+        }
     }
     for (const token of unsets) {
         raw = unsetAtPath(raw, splitPath(token))

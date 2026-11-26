@@ -32,7 +32,7 @@ import {stringifyJson} from '../../shared/json.js'
 import {nowEpoch as defaultNowEpoch} from '../../shared/time.js'
 import {exec} from '../../shared/exec.js'
 import {createLogger} from '../../shared/logging.js'
-import type {Subcommand} from '../registry-types.js'
+import {withUsageGuard, type Subcommand} from '../registry-types.js'
 import {FeatureStore, age} from '../../feature/store.js'
 import {terminal} from '../../feature/schema.js'
 
@@ -214,10 +214,11 @@ async function passthrough(payload: string, deps: StatuslineDeps): Promise<strin
 /**
  * Run the statusline subcommand end-to-end. Reads the payload, writes the cache
  * (when present), and emits the (possibly passed-through) displayed statusline.
- * Never throws; always returns {@link EXIT.OK} — the statusline must not break.
+ * Returns {@link EXIT.OK} for any payload — the statusline must not break; only an
+ * unknown flag (an operator mistake) is a usage error.
  */
 export async function runStatusline(argv: string[] = [], deps: StatuslineDeps = {}): Promise<ExitCode> {
-    const args = parseArgs(argv)
+    const args = parseArgs(argv, {allowed: []})
     if (args.flag('help') === true) {
         return emitHelp(HELP)
     }
@@ -250,5 +251,5 @@ export async function runStatusline(argv: string[] = [], deps: StatuslineDeps = 
 
 export const statuslineCommand: Subcommand = {
     describe: 'Capture rate limits and display feature progress',
-    run: (argv) => runStatusline(argv),
+    run: withUsageGuard('statusline', (argv) => runStatusline(argv)),
 }

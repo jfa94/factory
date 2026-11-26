@@ -4,7 +4,7 @@
  * touching the host's config.
  */
 import {describe, it, expect, beforeEach, afterEach, vi} from 'vitest'
-import {mkdtemp, rm, readFile} from 'node:fs/promises'
+import {mkdtemp, rm, readFile, writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -47,6 +47,24 @@ afterEach(async () => {
 const out = (): Config => JSON.parse(stdout.join('')) as Config
 
 describe('factory configure', () => {
+    it('--set refuses a key the schema does not know and leaves the file unchanged', async () => {
+        await writeFile(join(dataDir, 'config.json'), '{"git":{"baseBranch":"main"}}')
+        for (const token of ['nosuch.key=1', 'quality.typo=1']) {
+            expect(await configureCommand.run(['--set', token])).toBe(EXIT.USAGE)
+            expect(stderr.join('')).toContain(`unknown config key '${token.split('=')[0] ?? ''}'`)
+        }
+        expect(await readFile(join(dataDir, 'config.json'), 'utf8')).toBe('{"git":{"baseBranch":"main"}}')
+    })
+
+    it('a file holding a stale key still accepts a valid --set and --unset of the stale key', async () => {
+        await writeFile(join(dataDir, 'config.json'), '{"quality":{"retiredKey":1}}')
+        expect(await configureCommand.run(['--set', 'git.baseBranch=develop'])).toBe(EXIT.OK)
+        const written = JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8')) as Record<string, unknown>
+        expect(written).toEqual({quality: {retiredKey: 1}, git: {baseBranch: 'develop'}})
+        expect(await configureCommand.run(['--unset', 'quality.retiredKey'])).toBe(EXIT.OK)
+        expect(JSON.parse(await readFile(join(dataDir, 'config.json'), 'utf8'))).toEqual({git: {baseBranch: 'develop'}})
+    })
+
     it('prints the resolved config (all defaults) when no overlay exists', async () => {
         const code = await configureCommand.run([])
         expect(code).toBe(EXIT.OK)

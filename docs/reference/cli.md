@@ -160,8 +160,9 @@ Protection is never downgraded. See [Scaffold a repo](../guides/scaffold-a-repo.
 ## `configure`
 
 Values parse as JSON when possible, otherwise as a bare string. `--get` cannot be
-combined with `--set` or `--unset`. Keys are listed in
-[configuration.md](./configuration.md).
+combined with `--set` or `--unset`. `--set` refuses a key the config schema does
+not know, so a typo is not saved; `--unset` accepts any key, so a stale one can be
+removed. Keys are listed in [configuration.md](./configuration.md).
 
 ## `autonomy`
 

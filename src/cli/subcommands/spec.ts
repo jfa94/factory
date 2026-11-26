@@ -123,7 +123,7 @@ async function run(argv: string[]): Promise<ExitCode> {
         throw new UsageError(`unknown spec action '${action}' (expected resolve | gate | store)`)
     }
 
-    const args = parseArgs(argv.slice(1), {booleans: ['ignore-quota']})
+    const args = parseArgs(argv.slice(1), {booleans: ['ignore-quota'], allowed: ['issue', 'repo', 'ignore-quota']})
     if (args.flag('help') === true) {
         return emitHelp(SPEC_HELP)
     }
