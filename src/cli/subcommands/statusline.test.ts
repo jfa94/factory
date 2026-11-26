@@ -374,7 +374,6 @@ describe('runStatusline (v2 feature progress)', () => {
             ...base,
             in_flight: {
                 id: 'attempt',
-                driver: 'session',
                 stage: 'implement',
                 base_sha: base.accepted_sha,
                 head_sha: base.accepted_sha,

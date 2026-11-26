@@ -26,7 +26,7 @@ const HELP = `Factory v2 — sequential feature delivery
 
 factory spec resolve|gate|store --issue <n>
 factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
-factory next-action --run <id> --driver <session>
+factory next-action --run <id>
 factory run stop --run <id>
 factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship] [--ignore-quota]
 factory run cancel --run <id>
@@ -71,7 +71,7 @@ export function featureCommand(name: string): Subcommand {
                       : name === 'resume'
                         ? ['run', 'answer', 'accept', 'recover', 'ship', 'ignore-quota']
                         : name === 'next-action'
-                          ? ['run', 'driver']
+                          ? ['run', 'driver'] // --driver is accepted and ignored: older runner sessions pass it
                           : name === 'state'
                             ? ['run', 'list', 'ledger']
                             : ['run']
@@ -237,12 +237,11 @@ export function featureCommand(name: string): Subcommand {
                 }
             }
             if (name === 'next-action') {
-                const driver = args.requireFlag('driver')
                 try {
                     if (ownerSession !== undefined && ownerSession !== '') {
                         await engine.own(id, ownerSession)
                     }
-                    emitJson(await engine.advance(id, driver))
+                    emitJson(await engine.advance(id))
                 } catch (error) {
                     if (!(error instanceof LockBusyError)) {
                         throw error

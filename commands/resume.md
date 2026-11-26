@@ -22,7 +22,7 @@ result keeps the staged result: fix the cause and run `--recover` again. A run w
 every role already has a staged result resumes without `--recover`. Never reset or
 delete work.
 
-Continue the next-action loop with the current session's stable driver identity.
+Continue the next-action loop.
 Park and terminal envelopes end dispatch. `--ship live|no-ship` authorizes delivery
 for a run created with `--local` and is the only way resume changes ship intent;
 it never changes spec acceptance. A run parked because quota readings were

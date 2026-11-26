@@ -192,7 +192,7 @@ describe('v2 CLI contract', () => {
         expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
         const store = new FeatureStore(dataDir)
         vi.stubEnv('CLAUDE_CODE_SESSION_ID', 'second-session')
-        expect(await call('next-action', '--run', 'run', '--driver', 'driver')).toBe(0)
+        expect(await call('next-action', '--run', 'run')).toBe(0)
         expect((await store.read('run')).owner_session).toBe('second-session')
         vi.stubEnv('CLAUDE_CODE_SESSION_ID', 'third-session')
         await call('run', 'stop', '--run', 'run')
@@ -258,7 +258,7 @@ describe('v2 CLI contract', () => {
         await call('resume', '--run', 'run', '--recover')
         output = ''
         await call('state', '--run', 'run', '--ledger')
-        expect(output).toContain('Next: factory next-action --run run --driver <session>')
+        expect(output).toContain('Next: factory next-action --run run')
         await call('run', 'cancel', '--run', 'run')
         output = ''
         await call('state', '--run', 'run')

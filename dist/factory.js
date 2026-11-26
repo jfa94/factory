@@ -8314,7 +8314,6 @@ var ClaimSchema = external_exports.object({
 });
 var AttemptSchema = external_exports.object({
   id: IdSchema,
-  driver: external_exports.string().min(1),
   stage: StageSchema,
   base_sha: ShaSchema,
   head_sha: ShaSchema,
@@ -8673,7 +8672,7 @@ function nextCommand(run4) {
   if (run4.status === "parked") {
     return `factory resume --run ${run4.run_id}${run4.question !== void 0 ? " --answer <text>" : ""}${run4.in_flight ? " --recover (after its agent has stopped)" : ""}`;
   }
-  return `factory next-action --run ${run4.run_id} --driver <session>`;
+  return `factory next-action --run ${run4.run_id}`;
 }
 function renderLedger(run4, live = {}) {
   const attempt = run4.in_flight;
@@ -11981,10 +11980,7 @@ var FeatureEngine = class {
       return run4;
     });
   }
-  async advance(id, driver) {
-    if (!driver.trim()) {
-      throw new Error("next-action requires a driver session identity");
-    }
+  async advance(id) {
     const initial = await this.store.read(id);
     return this.store.withRepo(initial.repo, async () => {
       let run4 = await this.store.read(id);
@@ -12075,7 +12071,7 @@ var FeatureEngine = class {
             run4.status = "running";
             delete run4.stop_reason;
           }
-          const action = await this.step(run4, driver);
+          const action = await this.step(run4);
           await this.store.write(run4);
           if (action) {
             return action;
@@ -12470,7 +12466,7 @@ var FeatureEngine = class {
     }
     return run4.spec.base_sha;
   }
-  async spawn(run4, driver) {
+  async spawn(run4) {
     const id = randomUUID();
     const producer = PRODUCERS.includes(run4.stage);
     const head = await this.runtime.head(run4.worktree);
@@ -12500,7 +12496,6 @@ var FeatureEngine = class {
     const worktree = producer ? run4.worktree : await this.runtime.snapshot(run4, id, head);
     const attempt = {
       id,
-      driver,
       stage: run4.stage,
       head_sha: head,
       base_sha: base,
@@ -12852,7 +12847,7 @@ var FeatureEngine = class {
       run4.stage = "acceptance";
     }
   }
-  async step(run4, driver) {
+  async step(run4) {
     if (run4.status === "parked") {
       return this.parked(run4);
     }
@@ -12969,7 +12964,7 @@ var FeatureEngine = class {
       run4.stop_reason = { kind: "ci", message: result.reason ?? "waiting for required CI and merge" };
       return this.wait(run4, run4.stop_reason.message);
     }
-    return this.spawn(run4, driver);
+    return this.spawn(run4);
   }
 };
 
@@ -14225,7 +14220,7 @@ var HELP3 = `Factory v2 \u2014 sequential feature delivery
 
 factory spec resolve|gate|store --issue <n>
 factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
-factory next-action --run <id> --driver <session>
+factory next-action --run <id>
 factory run stop --run <id>
 factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship] [--ignore-quota]
 factory run cancel --run <id>
@@ -14413,12 +14408,11 @@ function featureCommand(name) {
         }
       }
       if (name === "next-action") {
-        const driver = args.requireFlag("driver");
         try {
           if (ownerSession !== void 0 && ownerSession !== "") {
             await engine.own(id, ownerSession);
           }
-          emitJson(await engine.advance(id, driver));
+          emitJson(await engine.advance(id));
         } catch (error) {
           if (!(error instanceof LockBusyError)) {
             throw error;

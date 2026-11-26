@@ -98,7 +98,6 @@ const ClaimSchema = z.object({
 export type Claim = z.infer<typeof ClaimSchema>
 export const AttemptSchema = z.object({
     id: IdSchema,
-    driver: z.string().min(1),
     stage: StageSchema,
     base_sha: ShaSchema,
     head_sha: ShaSchema,

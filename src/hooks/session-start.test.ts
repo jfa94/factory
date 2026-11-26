@@ -42,7 +42,7 @@ describe('runSessionStart', () => {
         expect(code).toBe(EXIT.OK)
         const text = context(written)
         expect(text).toContain('Factory run run is running.')
-        expect(text).toContain('Next: factory next-action --run run --driver <session>')
+        expect(text).toContain('Next: factory next-action --run run')
         expect(text).toContain('/plugins/factory/skills/pipeline-runner/SKILL.md')
         expect(text).not.toContain('Factory run other')
     })

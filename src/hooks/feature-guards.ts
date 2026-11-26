@@ -232,7 +232,7 @@ export async function decideFeatureStop(
             (await store.stagedPresent(run.run_id, attempt)).length === attempt.roles.length
         ) {
             return deny(
-                `Factory ${run.run_id}: attempt ${attempt.id} has a complete staged result the engine has not consumed. Run factory next-action --run ${run.run_id} --driver <session> and continue driving before stopping.`
+                `Factory ${run.run_id}: attempt ${attempt.id} has a complete staged result the engine has not consumed. Run factory next-action --run ${run.run_id} and continue driving before stopping.`
             )
         }
         process.stderr.write(

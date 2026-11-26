@@ -122,7 +122,7 @@ async function stage(f: Awaited<ReturnType<typeof setup>>, response: Response): 
 }
 async function submit(f: Awaited<ReturnType<typeof setup>>, response: Response): Promise<FeatureAction> {
     await stage(f, response)
-    return f.engine.advance('run', 'driver')
+    return f.engine.advance('run')
 }
 const claim = {
     id: 'quality-reviewer.1',
@@ -138,19 +138,19 @@ describe('feature evidence and recovery protocol', () => {
     it('keeps an explicit stop sticky across quota recovery and permits cancellation', async () => {
         const f = await setup()
         vi.mocked(f.runtime.quota).mockResolvedValue({reason: 'weekly quota', seconds: 60})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         await f.engine.stop('run')
         vi.mocked(f.runtime.quota).mockResolvedValue(undefined)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'park'})
         expect(f.runtime.prepare).not.toHaveBeenCalled()
         await f.engine.resume('run', {cancel: true})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'terminal', status: 'cancelled'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'terminal', status: 'cancelled'})
         await expect(f.engine.resume('run')).rejects.toThrow('fresh run')
     })
     it('waits the runtime-computed quota boundary and re-advances a saved checkpoint immediately', async () => {
         const f = await setup()
         vi.mocked(f.runtime.quota).mockResolvedValueOnce({reason: '5h quota over curve', seconds: 1234})
-        expect(await f.engine.advance('run', 'driver')).toEqual({
+        expect(await f.engine.advance('run')).toEqual({
             kind: 'wait',
             run_id: 'run',
             reason: '5h quota over curve',
@@ -158,21 +158,21 @@ describe('feature evidence and recovery protocol', () => {
         })
         // ponytail: twelve no-action steps are unreachable with the fake runtime, so stub the step.
         vi.spyOn(f.engine as unknown as {step: () => Promise<undefined>}, 'step').mockResolvedValue(undefined)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait', retry_after_seconds: 0})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait', retry_after_seconds: 0})
     })
     it('delivers a verified feature without waiting on quota: delivery dispatches no agent', async () => {
         const f = await setup('deliver')
         const run = await f.store.read('run')
         await f.store.write({...run, verified_feature: {head_sha: sha, spec_digest: run.spec_digest}})
         vi.mocked(f.runtime.quota).mockResolvedValue({reason: '5h quota over curve', seconds: 1234})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'terminal', status: 'completed'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'terminal', status: 'completed'})
     })
     it('closes the PRD issue after an observed merge; a close failure is audited, not parked', async () => {
         const f = await setup('deliver')
         const run = await f.store.read('run')
         await f.store.write({...run, verified_feature: {head_sha: sha, spec_digest: run.spec_digest}})
         vi.mocked(f.runtime.closeIssue).mockRejectedValueOnce(new Error('gh: HTTP 502'))
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'terminal', status: 'completed'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'terminal', status: 'completed'})
         expect(f.runtime.closeIssue).toHaveBeenCalledWith(expect.objectContaining({run_id: 'run'}), 1)
         const audit = (await f.store.read('run')).audit
         expect(audit.find((row) => row.event === 'issue close failed')).toMatchObject({
@@ -187,19 +187,19 @@ describe('feature evidence and recovery protocol', () => {
             url: 'https://example.invalid/4',
             head: sha,
         })
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'terminal', status: 'completed'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'terminal', status: 'completed'})
         expect(f.runtime.closeIssue).toHaveBeenCalledWith(expect.objectContaining({run_id: 'run'}), 4)
         const g = await setup('deliver')
         const run = await g.store.read('run')
         await g.store.write({...run, verified_feature: {head_sha: sha, spec_digest: run.spec_digest}})
         vi.mocked(g.runtime.deliver).mockResolvedValueOnce({kind: 'review', number: 1, url: 'u', head: sha})
-        expect(await g.engine.advance('run', 'driver')).toMatchObject({kind: 'terminal', status: 'ready-for-review'})
+        expect(await g.engine.advance('run')).toMatchObject({kind: 'terminal', status: 'ready-for-review'})
         expect(g.runtime.closeIssue).not.toHaveBeenCalled()
     })
     it('rechecks quota before work that leaves the deliver stage', async () => {
         const f = await setup('deliver')
         vi.mocked(f.runtime.quota).mockResolvedValue({reason: '5h quota over curve', seconds: 1234})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait', retry_after_seconds: 1234})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait', retry_after_seconds: 1234})
         expect((await f.store.read('run')).stage).toBe('feature-check')
         expect(f.runtime.checks).not.toHaveBeenCalled()
     })
@@ -217,13 +217,12 @@ describe('feature evidence and recovery protocol', () => {
         const f = await setup()
         await expect(f.engine.create(f.input)).rejects.toThrow('already exists')
         await expect(f.engine.create({...f.input, runId: 'second'})).rejects.toThrow('active run')
-        await expect(f.engine.advance('run', ' ')).rejects.toThrow('driver session')
     })
     it('requires an answer for pending context and refuses unrelated or empty answers', async () => {
         // User decision 3: self-heal. Only a spec-loop question parks for an answer.
         const f = await setup('spec-repair')
         await expect(f.engine.resume('run', {answer: 'unrelated'})).rejects.toThrow('pending question')
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         await submit(f, result(action, {status: 'needs-context', message: 'Which value?'}))
         await expect(f.engine.resume('run')).rejects.toThrow('answer required')
         await expect(f.engine.resume('run', {answer: ' '})).rejects.toThrow('nonempty')
@@ -231,7 +230,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('routes a producer question to spec repair with the asking role in the spec brief', async () => {
         const f = await setup('implement')
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         const next = await submit(f, result(action, {status: 'needs-context', message: 'Which value?'}))
         expect(next).toMatchObject({kind: 'execute', attempt: {stage: 'spec-repair', roles: ['spec-generator']}})
         expect(await readBrief(next)).toContain('implementer needs context: Which value?')
@@ -241,7 +240,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('routes a panel reviewer question to spec repair and drops the panel claims', async () => {
         const f = await setup('slice-review')
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         for (const [role, path] of Object.entries(action.staged)) {
             const part =
                 role === 'silent-failure-hunter'
@@ -249,14 +248,14 @@ describe('feature evidence and recovery protocol', () => {
                     : {status: 'done', claims: [{...claim, reviewer: undefined, id: undefined}]}
             await writeFile(path, JSON.stringify(part))
         }
-        const next = await f.engine.advance('run', 'driver')
+        const next = await f.engine.advance('run')
         expect(next).toMatchObject({kind: 'execute', attempt: {stage: 'spec-repair'}})
         expect(await readBrief(next)).toContain('silent-failure-hunter needs context: Is a retry intended?')
         expect((await f.store.read('run')).claims).toEqual([])
     })
     it('parks a spec-review question for an operator answer', async () => {
         const f = await setup('spec-review')
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         expect(await submit(f, result(action, {status: 'needs-context', message: 'Which tenant?'}))).toMatchObject({
             kind: 'park',
         })
@@ -266,7 +265,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('re-issues a blocked role twice, then parks as an environment failure', async () => {
         const f = await setup('implement')
-        const first = execution(await f.engine.advance('run', 'driver'))
+        const first = execution(await f.engine.advance('run'))
         let action: FeatureAction = first
         for (let n = 0; n < 2; n++) {
             action = await submit(f, result(action, {status: 'blocked', message: 'no runner'}))
@@ -278,7 +277,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('parks a blocked spec repair with its question pending', async () => {
         const f = await setup('spec-repair')
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         await submit(f, result(action, {status: 'blocked', message: 'Which tenant owns billing?'}))
         const run = await f.store.read('run')
         expect(run.stop_reason?.kind).toBe('spec')
@@ -287,7 +286,7 @@ describe('feature evidence and recovery protocol', () => {
     it('dispatches only the final repair pass on Opus and keeps it across a re-issue', async () => {
         const f = await setup('implement')
         vi.mocked(f.runtime.checks).mockResolvedValue({passed: false, observed: 1, details: ['value test fails']})
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         const models: unknown[] = []
         for (let n = 0; n < 3; n++) {
             models.push(execution(action).models)
@@ -307,7 +306,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it.each([true, false])('independently confirms a finding before choosing repair: %s', async (confirmed) => {
         const f = await setup('task-review')
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await submit(f, result(action, {reviews: [{reviewer: 'quality-reviewer', claims: [claim]}]}))
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'confirm', roles: ['finding-verifier']}})
         expect(await readBrief(action)).not.toContain('Refuted claims')
@@ -331,7 +330,7 @@ describe('feature evidence and recovery protocol', () => {
         const f = await setup('task-review')
         const ids = async (action: FeatureAction) =>
             [...(await readBrief(action)).matchAll(/^### (\S+)$/gm)].map((match) => match[1])
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         const [one, two, three] = ['quality-reviewer.1', 'quality-reviewer.2', 'quality-reviewer.3'] as const
         const claims = [one, two, three].map((id) => ({...claim, id}))
         action = await submit(
@@ -355,7 +354,7 @@ describe('feature evidence and recovery protocol', () => {
                 ],
             })
         )
-        const reissued = await f.engine.advance('run', 'driver')
+        const reissued = await f.engine.advance('run')
         expect(reissued).toMatchObject({kind: 'execute', attempt: {stage: 'confirm'}})
         expect(await readBrief(reissued)).toContain('confirmation is incomplete')
         await stage(
@@ -367,7 +366,7 @@ describe('feature evidence and recovery protocol', () => {
                 ],
             })
         )
-        action = await f.engine.advance('run', 'driver')
+        action = await f.engine.advance('run')
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'confirm', roles: ['finding-verifier']}})
         expect(await ids(action)).toEqual([three])
         expect(await readBrief(action)).not.toContain('Refuted claims')
@@ -392,7 +391,7 @@ describe('feature evidence and recovery protocol', () => {
         if (kind === 'citation') {
             vi.mocked(f.runtime.citation).mockResolvedValue(false)
         }
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         const response =
             kind === 'citation'
                 ? result(action, {reviews: [{reviewer: 'quality-reviewer', claims: [claim]}]})
@@ -410,7 +409,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('requires complete acceptance and repairs unmet feature criteria', async () => {
         const f = await setup('acceptance')
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         const reissued = await submit(f, result(action, {acceptance: []}))
         expect(reissued).toMatchObject({kind: 'execute', attempt: {roles: ['acceptance-evaluator']}})
         expect(await readBrief(reissued)).toContain('every requested criterion exactly once: R1, value:AC1')
@@ -423,7 +422,7 @@ describe('feature evidence and recovery protocol', () => {
                 ],
             })
         )
-        const repaired = await f.engine.advance('run', 'driver')
+        const repaired = await f.engine.advance('run')
         expect(repaired).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
         // Decision 5: unmet rows scope the feature re-review to the repair, from the HEAD they were judged at.
         expect((await f.store.read('run')).rereview).toEqual({
@@ -438,7 +437,7 @@ describe('feature evidence and recovery protocol', () => {
     it('bases feature review and acceptance on the merge-base unless a re-review applies (C5)', async () => {
         const f = await setup('feature-review')
         f.runtime.featureBase.mockResolvedValue(nextSha)
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         expect(action.attempt.base_sha).toBe(nextSha)
         expect(f.runtime.databaseChanged).toHaveBeenCalledWith(expect.anything(), nextSha)
         const accepted = execution(
@@ -448,7 +447,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('scopes the finding-verifier of a re-review to the repair and clears the scope on pass (decision 5)', async () => {
         const f = await setup('task-review')
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await submit(f, result(action, {reviews: [{reviewer: 'quality-reviewer', claims: [claim]}]}))
         expect(await readBrief(action)).not.toContain('Re-review scope')
         const evidence = 'Checked value.ts at the cited statement'
@@ -468,7 +467,7 @@ describe('feature evidence and recovery protocol', () => {
         const f = await setup('task-review')
         const outside = join(f.input.root, 'elsewhere')
         f.runtime.snapshot.mockResolvedValueOnce(outside)
-        let action = execution(await f.engine.advance('run', 'driver'))
+        let action = execution(await f.engine.advance('run'))
         action = execution(await submit(f, result(action, {reviews: [{reviewer: 'quality-reviewer', claims: []}]})))
         expect(f.runtime.removeSnapshot).not.toHaveBeenCalled()
         expect(
@@ -489,7 +488,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('removes a modified snapshot once the fresh-snapshot rejection retires it (D1)', async () => {
         const f = await setup('task-review')
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         f.runtime.clean.mockImplementation((path: string) => Promise.resolve(path !== action.attempt.worktree))
         const waited = await submit(f, result(action, {reviews: [{reviewer: 'quality-reviewer', claims: []}]}))
         expect(waited).toMatchObject({kind: 'wait'})
@@ -498,7 +497,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('marks confirmed claims on test files as tests to strengthen in the implementer brief (decision 6)', async () => {
         const f = await setup('task-review')
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         const weak = {
             ...claim,
             id: 'quality-reviewer.2',
@@ -522,7 +521,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('revises a defective spec independently and preserves the accepted prefix', async () => {
         const f = await setup('implement')
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await submit(f, result(action, {status: 'spec-defect', message: 'Fix the remaining contract'}))
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'spec-repair'}})
         expect(await readBrief(action)).toContain('## Feedback to address\n\n- Fix the remaining contract')
@@ -532,7 +531,7 @@ describe('feature evidence and recovery protocol', () => {
         expect(await readBrief(reissued)).toContain('- spec-generator: repaired_spec')
         const repair = {specMd: 'Use the corrected contract.', slug: 'values', tasks: spec.tasks}
         await stage(f, result(action, {repaired_spec: repair}))
-        action = await f.engine.advance('run', 'driver')
+        action = await f.engine.advance('run')
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'spec-review'}})
         expect(await readBrief(action)).toContain('Use the corrected contract.')
         action = await submit(f, result(action))
@@ -546,7 +545,7 @@ describe('feature evidence and recovery protocol', () => {
         const f = await setup('implement')
         vi.mocked(f.runtime.exempt).mockResolvedValue(false)
         vi.mocked(f.runtime.head).mockResolvedValue(nextSha) // the halted task's RED tests are committed
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await submit(f, result(action, {status: 'needs-context', message: 'Which value?'}))
         const repair = {specMd: 'Return 5.', slug: 'values', tasks: spec.tasks}
         action = await submit(f, result(action, {repaired_spec: repair}))
@@ -563,7 +562,7 @@ describe('feature evidence and recovery protocol', () => {
         const run = await f.store.read('run')
         run.checkpoints = [{task_id: 'value', head_sha: sha, spec_digest: run.spec_digest}]
         await f.store.write(run)
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         const revised = {
             specMd: spec.spec_md,
             slug: 'values',
@@ -580,7 +579,7 @@ describe('feature evidence and recovery protocol', () => {
         run.e2e = true
         await f.store.write(run)
         vi.mocked(f.runtime.databaseChanged).mockResolvedValue(true)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await submit(f, result(action))
         expect(action).toMatchObject({kind: 'execute', attempt: {roles: ['e2e-author']}})
         action = await submit(f, result(action))
@@ -590,7 +589,7 @@ describe('feature evidence and recovery protocol', () => {
         'rejects invalid worktree evidence: %s',
         async (kind) => {
             const f = await setup('task-review')
-            const action = await f.engine.advance('run', 'driver')
+            const action = await f.engine.advance('run')
             if (kind === 'dirty') {
                 vi.mocked(f.runtime.clean).mockResolvedValue(false)
             }
@@ -615,7 +614,7 @@ describe('feature evidence and recovery protocol', () => {
                 // Decision 4: a modified snapshot retires the attempt; the next call issues a fresh one.
                 expect(next).toMatchObject({kind: 'wait', retry_after_seconds: 0})
                 expect((await f.store.read('run')).in_flight).toBeUndefined()
-                const fresh = execution(await f.engine.advance('run', 'driver'))
+                const fresh = execution(await f.engine.advance('run'))
                 expect(fresh.attempt).toMatchObject({stage: 'task-review', roles: ['quality-reviewer']})
                 expect(fresh.attempt.id).not.toBe(execution(action).attempt.id)
                 expect(f.runtime.snapshot.mock.calls).toHaveLength(2)
@@ -638,14 +637,14 @@ describe('feature evidence and recovery protocol', () => {
             head: sha,
             reason: 'CI failed',
         })
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
         expect((await f.store.read('run')).feedback).toEqual(['CI failed'])
         await f.engine.resume('run', {recover: true})
         const restored = await f.store.read('run')
         restored.stage = 'deliver'
         await f.store.write(restored)
         vi.mocked(f.runtime.reconcileBase).mockResolvedValue('conflict')
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
         expect((await f.store.read('run')).feedback[0]).toContain('active merge conflict')
     })
     it.each([
@@ -669,7 +668,7 @@ describe('feature evidence and recovery protocol', () => {
         run.after_confirm = 'task-review'
         run.repaired_spec = {...spec, revision: 2}
         await f.store.write(run)
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         expect(action.attempt.stage).toBe(stage)
         expect(Object.keys(action.prompts)).toEqual(action.attempt.roles)
         expect(action.attempt.roles).toContain(role)
@@ -699,7 +698,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('lists only refuted claims, with their evidence, in the next reviewer brief', async () => {
         const f = await setup('task-review')
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         const refuted = {...claim, id: 'quality-reviewer.2', claim: 'Drops the error path'}
         action = await submit(f, result(action, {reviews: [{reviewer: 'quality-reviewer', claims: [claim, refuted]}]}))
         expect(await readBrief(action)).not.toContain('Refuted claims')
@@ -729,7 +728,7 @@ describe('feature evidence and recovery protocol', () => {
 
     it('re-issues a producer that left uncommitted work, without spending a repair pass', async () => {
         const f = await setup('implement')
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         vi.mocked(f.runtime.clean).mockResolvedValueOnce(false)
         const reissued = await submit(f, result(action))
         expect(reissued).toMatchObject({kind: 'execute', attempt: {id: action.attempt.id, roles: ['implementer']}})
@@ -746,7 +745,7 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('re-issues already-satisfied from e2e-author', async () => {
         const f = await setup('e2e-author')
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         const reissued = await submit(f, result(action, {status: 'already-satisfied'}))
         expect(reissued).toMatchObject({kind: 'execute', attempt: {roles: ['e2e-author']}})
         expect(await readBrief(reissued)).toContain('## Previous result rejected')
@@ -754,7 +753,7 @@ describe('feature evidence and recovery protocol', () => {
     it('re-issues a spec repair that fails validation', async () => {
         const f = await setup('spec-repair')
         vi.mocked(f.runtime.validateRepair).mockRejectedValueOnce(new Error('R1 is uncovered'))
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         const repair = {specMd: 'Use the corrected contract.', slug: 'values', tasks: spec.tasks}
         const reissued = await submit(f, result(action, {repaired_spec: repair}))
         expect(reissued).toMatchObject({kind: 'execute', attempt: {roles: ['spec-generator']}})
@@ -763,21 +762,21 @@ describe('feature evidence and recovery protocol', () => {
     })
     it('re-issues one invalid panel role while the others are still running', async () => {
         const f = await setup('slice-review')
-        const action = execution(await f.engine.advance('run', 'driver'))
+        const action = execution(await f.engine.advance('run'))
         const [bad, ...rest] = action.attempt.roles
         await writeFile(action.staged[bad ?? ''] ?? '', 'I found nothing.')
-        const reissued = execution(await f.engine.advance('run', 'driver'))
+        const reissued = execution(await f.engine.advance('run'))
         expect(reissued.attempt).toMatchObject({id: action.attempt.id, roles: [bad]})
         expect(Object.keys(reissued.staged)).toEqual([bad])
         for (const role of rest) {
             await writeFile(action.staged[role] ?? '', JSON.stringify({status: 'done', claims: []}))
         }
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'wait',
             reason: expect.stringContaining(`awaiting ${bad}`) as string,
         })
         await writeFile(reissued.staged[bad ?? ''] ?? '', JSON.stringify({status: 'done', claims: []}))
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute', attempt: {stage: 'docs'}})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'execute', attempt: {stage: 'docs'}})
         expect((await f.store.read('run')).rejections).toBeUndefined()
     })
     it('backs off on transient failures, resets the count after a clean call, and parks on the fifth in a row', async () => {
@@ -788,7 +787,7 @@ describe('feature evidence and recovery protocol', () => {
         vi.mocked(f.runtime.reconcileBase).mockRejectedValue(new TransientFailure('git fetch failed: timeout'))
         // Canary #8: a ~5-minute GitHub push outage outlasted flat 60 s retries.
         for (const [k, seconds] of [60, 120, 240, 480].entries()) {
-            expect(await f.engine.advance('run', 'driver')).toEqual({
+            expect(await f.engine.advance('run')).toEqual({
                 kind: 'wait',
                 run_id: 'run',
                 reason: `transient failure ${k + 1}/5: git fetch failed: timeout`,
@@ -802,12 +801,12 @@ describe('feature evidence and recovery protocol', () => {
         }
         vi.mocked(f.runtime.reconcileBase).mockResolvedValueOnce('unchanged')
         vi.mocked(f.runtime.deliver).mockResolvedValueOnce({kind: 'pending', number: 1, url: 'url', head: sha})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait', retry_after_seconds: 60})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait', retry_after_seconds: 60})
         expect((await f.store.read('run')).transient_failures).toBeUndefined()
         for (let k = 1; k <= 4; k++) {
-            expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+            expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         }
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'park',
             reason: 'git fetch failed: timeout',
         })
@@ -817,7 +816,7 @@ describe('feature evidence and recovery protocol', () => {
         expect((await f.engine.resume('run')).transient_failures).toBeUndefined()
         // A non-transient failure still parks at once.
         vi.mocked(f.runtime.reconcileBase).mockRejectedValue(new Error('feature PR was closed without merge'))
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'park'})
     })
     it('refuses to create over a corrupt run that list() skips', async () => {
         const f = await setup()

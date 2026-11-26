@@ -7001,7 +7001,6 @@ var ClaimSchema = external_exports.object({
 });
 var AttemptSchema = external_exports.object({
   id: IdSchema,
-  driver: external_exports.string().min(1),
   stage: StageSchema,
   base_sha: ShaSchema,
   head_sha: ShaSchema,
@@ -7360,7 +7359,7 @@ function nextCommand(run) {
   if (run.status === "parked") {
     return `factory resume --run ${run.run_id}${run.question !== void 0 ? " --answer <text>" : ""}${run.in_flight ? " --recover (after its agent has stopped)" : ""}`;
   }
-  return `factory next-action --run ${run.run_id} --driver <session>`;
+  return `factory next-action --run ${run.run_id}`;
 }
 function renderLedger(run, live = {}) {
   const attempt = run.in_flight;
@@ -8247,7 +8246,7 @@ async function decideFeatureStop(input, runs, store) {
     const attempt = run.in_flight;
     if (attempt && run.status !== "parked" && input?.stop_hook_active !== true && (await store.stagedPresent(run.run_id, attempt)).length === attempt.roles.length) {
       return deny(
-        `Factory ${run.run_id}: attempt ${attempt.id} has a complete staged result the engine has not consumed. Run factory next-action --run ${run.run_id} --driver <session> and continue driving before stopping.`
+        `Factory ${run.run_id}: attempt ${attempt.id} has a complete staged result the engine has not consumed. Run factory next-action --run ${run.run_id} and continue driving before stopping.`
       );
     }
     process.stderr.write(

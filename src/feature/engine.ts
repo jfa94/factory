@@ -101,10 +101,7 @@ export class FeatureEngine {
         })
     }
 
-    async advance(id: string, driver: string): Promise<FeatureAction> {
-        if (!driver.trim()) {
-            throw new Error('next-action requires a driver session identity')
-        }
+    async advance(id: string): Promise<FeatureAction> {
         const initial = await this.store.read(id)
         return this.store.withRepo(initial.repo, async () => {
             let run = await this.store.read(id)
@@ -131,8 +128,8 @@ export class FeatureEngine {
             delete run.transient_failures
             try {
                 if (run.in_flight) {
-                    // The staged file's existence is the submission: no driver hand-off is needed,
-                    // so a fresh driver consumes a previous driver's finished attempt.
+                    // The staged file's existence is the submission: no hand-off is needed,
+                    // so a fresh session consumes a previous session's finished attempt.
                     const staged = await this.store.staged(id, run.in_flight)
                     if ('missing' in staged) {
                         const invalid = Object.entries(staged.invalid)
@@ -198,7 +195,7 @@ export class FeatureEngine {
                         run.status = 'running'
                         delete run.stop_reason
                     }
-                    const action = await this.step(run, driver)
+                    const action = await this.step(run)
                     await this.store.write(run)
                     if (action) {
                         return action
@@ -648,7 +645,7 @@ export class FeatureEngine {
         return run.spec.base_sha
     }
 
-    private async spawn(run: FeatureRun, driver: string): Promise<FeatureAction> {
+    private async spawn(run: FeatureRun): Promise<FeatureAction> {
         const id = randomUUID()
         const producer = PRODUCERS.includes(run.stage)
         const head = await this.runtime.head(run.worktree)
@@ -686,7 +683,6 @@ export class FeatureEngine {
         const worktree = producer ? run.worktree : await this.runtime.snapshot(run, id, head)
         const attempt: Attempt = {
             id,
-            driver,
             stage: run.stage,
             head_sha: head,
             base_sha: base,
@@ -1072,7 +1068,7 @@ export class FeatureEngine {
         }
     }
 
-    private async step(run: FeatureRun, driver: string): Promise<FeatureAction | undefined> {
+    private async step(run: FeatureRun): Promise<FeatureAction | undefined> {
         if (run.status === 'parked') {
             return this.parked(run)
         }
@@ -1200,6 +1196,6 @@ export class FeatureEngine {
             run.stop_reason = {kind: 'ci', message: result.reason ?? 'waiting for required CI and merge'}
             return this.wait(run, run.stop_reason.message)
         }
-        return this.spawn(run, driver)
+        return this.spawn(run)
     }
 }

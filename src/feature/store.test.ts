@@ -52,13 +52,35 @@ describe('FeatureStore integrity checks', () => {
         await writeFile(join(store.dir('run'), 'state.json'), '{')
         await expect(store.read('run')).rejects.toThrow(SyntaxError)
     })
+
+    it('loads older state whose attempt carries a driver and drops it on the next write', async () => {
+        const store = new FeatureStore(dataDir)
+        const base = featureRunFixture()
+        const attempt = {
+            id: 'attempt',
+            stage: 'implement' as const,
+            base_sha: base.accepted_sha,
+            head_sha: base.accepted_sha,
+            spec_digest: base.spec_digest,
+            worktree: base.worktree,
+            issued_at: '2026-09-07T00:00:00Z',
+            roles: ['implementer'],
+        }
+        await store.write({...base, in_flight: attempt})
+        const path = join(store.dir('run'), 'state.json')
+        const state = JSON.parse(await readFile(path, 'utf8')) as {in_flight: Record<string, unknown>}
+        await writeFile(path, JSON.stringify({...state, in_flight: {...state.in_flight, driver: 'session'}}))
+        const loaded = await store.read('run')
+        expect(loaded.in_flight).not.toHaveProperty('driver')
+        await store.write(loaded)
+        expect(await readFile(path, 'utf8')).not.toContain('driver')
+    })
 })
 
 describe('FeatureStore staged results', () => {
     const sha = 'a'.repeat(40)
     const attempt = {
         id: 'attempt',
-        driver: 'driver',
         stage: 'slice-review' as const,
         base_sha: sha,
         head_sha: sha,

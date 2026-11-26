@@ -77,7 +77,7 @@ of another version cannot be read; `state --list` skips it with a warning.
 
 ## Attempts
 
-An attempt (`in_flight`) records `id`, `driver`, `stage`, `base_sha`, `head_sha`,
+An attempt (`in_flight`) records `id`, `stage`, `base_sha`, `head_sha`,
 `spec_digest`, `worktree`, `roles`, `issued_at`, and optional `redispatch` and
 `models` (a per-role Agent model override, set on a final repair pass).
 Producer stages use the feature worktree. Review stages use a detached snapshot at
@@ -85,7 +85,8 @@ Producer stages use the feature worktree. Review stages use a detached snapshot 
 or retired; a failed removal is audited and does not block the run.
 
 While any role's staged file is missing, `next-action` returns `wait` and never
-dispatches the attempt twice. Any driver may consume a finished attempt.
+dispatches the attempt twice. Any session may consume a finished attempt; an older
+`--driver` flag is accepted and ignored.
 
 An attempt older than `run.attemptTimeoutMinutes` (default 90) with a role still
 missing parks the run as `environment`, naming the attempt, the missing roles and

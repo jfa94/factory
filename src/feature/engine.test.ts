@@ -183,9 +183,9 @@ async function stage(f: Fixture, response: FeatureResult): Promise<Record<string
     }
     return paths
 }
-async function submit(f: Fixture, response: FeatureResult, driver = 'driver'): Promise<FeatureAction> {
+async function submit(f: Fixture, response: FeatureResult): Promise<FeatureAction> {
     await stage(f, response)
-    return new FeatureEngine(f.store, f.runtime).advance('run', driver)
+    return new FeatureEngine(f.store, f.runtime).advance('run')
 }
 
 async function respond(f: Fixture, action: FeatureAction, noChange = false): Promise<FeatureAction> {
@@ -229,7 +229,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
     it('parks after exactly three repair passes and preserves all committed work', async () => {
         const f = await fixture()
         f.runtime.checks = () => Promise.resolve({passed: false, observed: 1, details: ['type error']})
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         for (let pass = 0; pass < 4; pass++) {
             if (action.kind !== 'execute') {
                 throw new Error('repair ended too early')
@@ -259,13 +259,13 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                       flaky: ['value.test.js'],
                   })
                 : checks(run, stage)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await respond(f, action)
         expect(action).toMatchObject({kind: 'wait'})
         expect((action as {reason: string}).reason).toContain('value.test.js failed, then passed on rerun')
         const head = await f.runtime.head((await f.store.read('run')).worktree)
         expect((await f.store.read('run')).flaky_head).toBe(head)
-        action = await f.engine.advance('run', 'driver')
+        action = await f.engine.advance('run')
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
         expect(await readBrief(action)).toContain('order dependency or shared state): value.test.js')
         expect((await f.store.read('run')).flaky_head).toBeUndefined()
@@ -281,7 +281,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(moved.flaky_head).toBe(await f.runtime.head(moved.worktree))
         expect(moved.flaky_head).not.toBe(head)
         flaky = false
-        action = await f.engine.advance('run', 'driver')
+        action = await f.engine.advance('run')
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'task-review'}})
         expect((await f.store.read('run')).flaky_head).toBeUndefined()
     })
@@ -292,7 +292,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         const checks = f.runtime.checks.bind(f.runtime)
         f.runtime.checks = (run, stage) =>
             failing ? Promise.resolve({passed: false, observed: 1, details: ['type error']}) : checks(run, stage)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await respond(f, action) // implement → failing task-check → repair scheduled
         expect(await readBrief(action)).toContain('type error')
         failing = false
@@ -310,7 +310,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('parks at the CI deadline and gives explicit resume a fresh wait window', async () => {
         const f = await fixture('live')
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         run.stage = 'deliver'
@@ -321,20 +321,20 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         await f.store.write(run)
         let clock = Date.parse('2026-09-05T00:00:00Z')
         f.runtime.now = () => new Date(clock).toISOString()
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         clock += (f.runtime.ciWaitMinutes + 1) * 60_000
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'park',
             reason: 'CI/merge wait deadline reached; work preserved, resume to recheck',
         })
         expect((await f.store.read('run')).attempts).toEqual({})
         await f.engine.resume('run')
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
     })
 
     it('names the last wait reason when the CI deadline parks the run', async () => {
         const f = await fixture('live')
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         run.stage = 'deliver'
@@ -353,9 +353,9 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         })
         let clock = Date.parse('2026-09-05T00:00:00Z')
         f.runtime.now = () => new Date(clock).toISOString()
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         clock += (f.runtime.ciWaitMinutes + 1) * 60_000
-        const parked = await f.engine.advance('run', 'driver')
+        const parked = await f.engine.advance('run')
         expect(parked).toMatchObject({kind: 'park'})
         expect((parked as {reason: string}).reason).toContain(reason)
         expect((parked as {reason: string}).reason).toContain('resume to recheck')
@@ -374,9 +374,9 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             )
         }
         for (const seconds of [60, 120, 240, 480]) {
-            expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait', retry_after_seconds: seconds})
+            expect(await f.engine.advance('run')).toMatchObject({kind: 'wait', retry_after_seconds: seconds})
         }
-        const parked = await f.engine.advance('run', 'driver')
+        const parked = await f.engine.advance('run')
         expect(parked).toMatchObject({kind: 'park'})
         expect((parked as {reason: string}).reason).toContain('factory scaffold')
         expect((await f.store.read('run')).stop_reason?.kind).toBe('environment')
@@ -384,12 +384,12 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         const resumed = await f.store.read('run')
         expect(resumed.ignore_quota).toBe(true)
         expect(resumed.audit.some((row) => row.event === 'quota pacing disabled')).toBe(true)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'execute'})
         expect(reads).toBe(5)
     })
 
     async function atDelivery(f: Awaited<ReturnType<typeof fixture>>) {
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         run.stage = 'deliver'
@@ -424,26 +424,26 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         const f = await fixture('live')
         const d = await atDelivery(f)
         d.setRunning(true)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         d.tick(f.runtime.ciWaitMinutes * 4)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         expect((await f.store.read('run')).wait_since).toBeUndefined()
     })
 
     it('restarts the idle clock when a check runs between queued polls', async () => {
         const f = await fixture('live')
         const d = await atDelivery(f)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         d.tick(f.runtime.ciWaitMinutes - 1)
         d.setRunning(true)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         d.setRunning(false)
         d.tick(f.runtime.ciWaitMinutes - 1)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         d.tick(f.runtime.ciWaitMinutes - 1)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         d.tick(2)
-        const parked = await f.engine.advance('run', 'driver')
+        const parked = await f.engine.advance('run')
         expect(parked).toMatchObject({kind: 'park'})
         expect((parked as {reason: string}).reason).toContain('queued: build')
         expect((await f.store.read('run')).stop_reason?.kind).toBe('ci')
@@ -460,7 +460,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             head: await f.runtime.head(current.worktree),
             reason,
         })
-        const parked = await f.engine.advance('run', 'driver')
+        const parked = await f.engine.advance('run')
         expect(parked).toMatchObject({kind: 'park'})
         expect((parked as {reason: string}).reason).toContain(reason)
         expect((parked as {reason: string}).reason).toContain('resume to recheck')
@@ -470,12 +470,12 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
     it('re-checks delivery first when a ci park is resumed', async () => {
         const f = await fixture('live')
         const d = await atDelivery(f)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         d.tick(f.runtime.ciWaitMinutes + 1)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'park'})
         await f.engine.resume('run')
         const before = d.calls()
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         expect(d.calls()).toBe(before + 1)
         const run = await f.store.read('run')
         expect(run.attempts).toEqual({})
@@ -484,7 +484,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('recovers a lost PR-create response without creating another PR or changing protection', async () => {
         const f = await fixture('live')
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         const head = await f.runtime.head(run.worktree)
         let created = false
@@ -564,7 +564,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('never merges into main: a live run stops at a PR ready for review', async () => {
         const f = await fixture('live')
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = {...(await f.store.read('run')), base_branch: 'main'}
         const head = await f.runtime.head(run.worktree)
         const calls: string[] = []
@@ -593,7 +593,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('refreshes an existing PR after a repair push and waits for delayed HEAD propagation', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         let observed = await f.runtime.head(run.worktree)
         await git(run.worktree, 'push', '-u', 'origin', `HEAD:refs/heads/${run.branch}`)
@@ -659,7 +659,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
     const atTests = async (extra: Record<string, string> = {}) => {
         const f = await fixture()
         await nativeVitest(f, extra)
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         return {f, run: await f.store.read('run')}
     }
 
@@ -697,7 +697,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('requires executed, unskipped e2e evidence at the feature boundary', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         run.e2e = true
         let stats = {expected: 2, unexpected: 0, skipped: 0, flaky: 0}
@@ -729,7 +729,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('requires an actual failing test commit before a nonexempt implementation', async () => {
         const f = await fixture('no-ship', false)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         if (action.kind !== 'execute' || action.attempt.stage !== 'tests') {
             throw new Error('missing test phase')
         }
@@ -753,7 +753,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             stage === 'tests' && (await f.runtime.head(run.worktree)) !== run.task_base_sha
                 ? {passed: false, observed: 0, details: ['executed_tests: 0']}
                 : checks(run, stage)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         if (action.kind !== 'execute' || action.attempt.stage !== 'tests') {
             throw new Error('missing test phase')
         }
@@ -769,7 +769,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('accepts already-satisfied from the tests stage after a passing tests-only commit', async () => {
         const f = await fixture('no-ship', false)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         if (action.kind !== 'execute' || action.attempt.stage !== 'tests') {
             throw new Error('missing test phase')
         }
@@ -792,7 +792,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('parks a tests-stage already-satisfied that committed an implementation file (D1: not repairable by the test-writer)', async () => {
         const f = await fixture('no-ship', false)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         if (action.kind !== 'execute' || action.attempt.stage !== 'tests') {
             throw new Error('missing test phase')
         }
@@ -813,7 +813,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('parks a tests-stage done result that committed an implementation file, spending no pass', async () => {
         const f = await fixture('no-ship', false)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         if (action.kind !== 'execute' || action.attempt.stage !== 'tests') {
             throw new Error('missing test phase')
         }
@@ -833,7 +833,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('hands each role a two-line prompt naming its absolute brief beside the staged result', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
@@ -854,7 +854,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('re-issues an already-satisfied implement result whose checkpoint moved (decision 4)', async () => {
         const f = await fixture()
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         if (action.kind !== 'execute' || action.attempt.stage !== 'implement') {
             throw new Error('missing implement phase')
         }
@@ -875,7 +875,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('consumes a durable result after a crash without repeating the producer', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
@@ -889,7 +889,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(recovered.stage).toBe('task-check')
         expect(recovered.in_flight).toBeUndefined()
         expect(recovered.audit.some((row) => row.event === 'durable result recovered')).toBe(true)
-        expect(await f.engine.advance('run', 'new-driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'execute',
             attempt: {stage: 'task-review'},
         })
@@ -897,7 +897,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('lets a fresh driver consume a staged result without recovery and journals it', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
@@ -905,9 +905,9 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         await writeFile(join(action.attempt.worktree, 'value.js'), 'export const value = 4\n')
         await git(action.attempt.worktree, 'add', 'value.js')
         await git(action.attempt.worktree, 'commit', '-m', '[first] result staged by an earlier session')
-        expect(await submit(f, result(action), 'new-driver')).toMatchObject({
+        expect(await submit(f, result(action))).toMatchObject({
             kind: 'execute',
-            attempt: {stage: 'task-review', driver: 'new-driver'},
+            attempt: {stage: 'task-review'},
         })
         const run = await f.store.read('run')
         expect(run.audit.some((row) => row.event === 'result recorded')).toBe(true)
@@ -918,7 +918,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('blocks the owning session once while a complete staged result awaits consumption', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
@@ -950,7 +950,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('re-issues a schema-invalid staged file and reads the corrected one through a markdown fence (decision 4)', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
@@ -959,12 +959,12 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         await git(action.attempt.worktree, 'add', 'value.js')
         await git(action.attempt.worktree, 'commit', '-m', '[first] fenced result')
         await writeFile(path, JSON.stringify({...result(action), status: 'finished'}))
-        const reissued = await f.engine.advance('run', 'driver')
+        const reissued = await f.engine.advance('run')
         expect(reissued).toMatchObject({kind: 'execute', attempt: {id: action.attempt.id, roles: ['implementer']}})
         expect(await readBrief(reissued)).toContain('- implementer: status')
         expect((await f.store.read('run')).in_flight?.id).toBe(action.attempt.id)
         await writeFile(path, 'Done.\n```json\n' + JSON.stringify(result(action)) + '\n```\n')
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'execute',
             attempt: {stage: 'task-review'},
         })
@@ -975,13 +975,13 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         ['prose', 'Done, all tests pass.'],
     ])('rejects a %s staged file instead of awaiting it (decision 4)', async (_kind, body) => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
         const path = at(Object.values(action.staged), 0)
         await writeFile(path, body)
-        const reissued = await f.engine.advance('run', 'driver')
+        const reissued = await f.engine.advance('run')
         expect(reissued).toMatchObject({kind: 'execute', attempt: {id: action.attempt.id, roles: ['implementer']}})
         expect(await readBrief(reissued)).toContain('- implementer: unparseable JSON')
         expect(await readFile(path.replace(/\.json$/, '.rejected-1.json'), 'utf8')).toBe(body)
@@ -995,14 +995,14 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it.each(['', '  \n'])('awaits an empty staged file %j: it is not yet a submission', async (body) => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
         const path = at(Object.values(action.staged), 0)
         await writeFile(path, body)
         expect(await f.store.stagedPresent('run', action.attempt)).toEqual([])
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         expect((await f.store.read('run')).rejections).toBeUndefined()
         expect(await readFile(path, 'utf8')).toBe(body)
     })
@@ -1012,19 +1012,19 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         let clock = Date.parse('2026-09-05T00:00:00Z')
         f.runtime.now = () => new Date(clock).toISOString()
         const limit = f.runtime.attemptTimeoutMinutes
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         if (action.kind !== 'execute') {
             throw new Error('missing attempt')
         }
         clock += (limit - 1) * 60_000
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         // A rejected result re-issues the role on the same attempt with a fresh dispatch time.
         await writeFile(at(Object.values(action.staged), 0), 'not json')
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'execute'})
         clock += (limit - 1) * 60_000
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         clock += 2 * 60_000
-        const parked = await f.engine.advance('run', 'driver')
+        const parked = await f.engine.advance('run')
         expect(parked).toMatchObject({kind: 'park'})
         const reason = (parked as {reason: string}).reason
         expect(reason).toContain(action.attempt.id)
@@ -1038,7 +1038,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('keeps a partial review panel on the same attempt and redispatches only the missing roles', async () => {
         const f = await fixture()
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await respond(f, action)
         action = await respond(f, action)
         if (action.kind !== 'execute' || action.attempt.stage !== 'slice-review') {
@@ -1052,14 +1052,14 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                 await rm(path)
             }
         }
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         await f.engine.stop('run')
         for (const role of missing) {
             await writeFile(f.store.briefPath('run', attempt, role), 'stale brief')
         }
         const recovered = await f.engine.resume('run', {recover: true})
         expect(recovered.in_flight).toMatchObject({id: attempt.id, roles: attempt.roles, redispatch: missing})
-        const redispatch = await f.engine.advance('run', 'new-driver')
+        const redispatch = await f.engine.advance('run')
         expect(redispatch).toMatchObject({kind: 'execute', attempt: {id: attempt.id, roles: missing}})
         if (redispatch.kind !== 'execute') {
             throw new Error('missing redispatch')
@@ -1075,14 +1075,14 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         for (const path of Object.values(redispatch.staged)) {
             await writeFile(path, JSON.stringify({status: 'done', claims: []}))
         }
-        expect(await f.engine.advance('run', 'new-driver')).toMatchObject({kind: 'execute'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'execute'})
         expect((await f.store.read('run')).checkpoints.map((row) => row.task_id)).toEqual(['first'])
         await expect(stat(attempt.worktree)).rejects.toThrow('ENOENT')
     }, 30_000)
 
     it('re-issues invalid review evidence twice, parks on the third, and recovers without losing work (decision 4)', async () => {
         const f = await fixture()
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await respond(f, action)
         if (action.kind !== 'execute' || action.attempt.stage !== 'task-review') {
             throw new Error('missing review')
@@ -1090,12 +1090,12 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         let paths: Record<string, string> = {}
         for (let n = 1; n <= 2; n++) {
             paths = await stage(f, result(action, {reviews: []}))
-            const reissued = await f.engine.advance('run', 'driver')
+            const reissued = await f.engine.advance('run')
             expect(reissued).toMatchObject({kind: 'execute', attempt: {id: action.attempt.id}})
             expect((await f.store.read('run')).rejections?.['quality-reviewer']).toHaveLength(n)
         }
         await stage(f, result(action, {reviews: []}))
-        const parked = await f.engine.advance('run', 'driver')
+        const parked = await f.engine.advance('run')
         expect(parked).toMatchObject({
             kind: 'park',
             reason: expect.stringContaining('quality-reviewer: result rejected 3 times') as string,
@@ -1112,7 +1112,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             })
         }
         // A rejection never un-parks the run.
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'park'})
         // D1: recovery removes the retired snapshot, so retained work is read from the feature worktree.
         const head = await f.runtime.head(run.worktree)
         expect(head).toBe(action.attempt.head_sha)
@@ -1124,7 +1124,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(recovered.audit.at(-2)?.event).toBe('interrupted attempt retired; work retained')
         expect(await f.runtime.head(run.worktree)).toBe(head)
         await expect(stat(action.attempt.worktree)).rejects.toThrow()
-        const next = await f.engine.advance('run', 'new-driver')
+        const next = await f.engine.advance('run')
         expect(next).toMatchObject({kind: 'execute', attempt: {stage: 'task-review'}})
         if (next.kind !== 'execute') {
             throw new Error('missing recovered review')
@@ -1156,14 +1156,14 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         await call('resume', '--run', 'run', '--recover')
         expect(await call('next-action', '--run', 'run', '--driver', 'new')).toMatchObject({
             kind: 'execute',
-            attempt: {head_sha: head, driver: 'new'},
+            attempt: {head_sha: head},
         })
         expect(await git(run.worktree, 'rev-parse', 'HEAD')).toBe(head)
     })
 
     it('guards owned feature paths while allowing an unrelated session', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         const attempt = run.in_flight
         if (!attempt) {
@@ -1191,7 +1191,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('protects v2 engine stores for owned workers across all write tools', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         const paths = [
             'runs-v2/run/state.json',
@@ -1216,7 +1216,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('does not let producer edits change the gate contract', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         await writeFile(join(run.worktree, '.factory/gates.json'), '{not json')
         const checks = await f.runtime.checks(run, 'task-check')
@@ -1225,7 +1225,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('does not let producer edits change the baseline TDD exemption', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         await writeFile(join(run.worktree, 'package.json'), JSON.stringify({factory: {tddExempt: false}}))
         expect(await f.runtime.exempt(run)).toBe(true)
@@ -1233,20 +1233,20 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('rechecks a clean base integration without spending a producer repair pass', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         run.stage = 'deliver'
         await f.store.write(run)
         f.runtime.reconcileBase = () => Promise.resolve('merged')
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         expect(action.kind === 'execute' && action.attempt.stage).toBe('feature-review')
         expect((await f.store.read('run')).attempts).toEqual({})
     })
 
     it('reverifies a base merge completed before the delivery checkpoint was persisted', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         run.stage = 'deliver'
@@ -1259,7 +1259,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(await f.runtime.reconcileBase(run)).toBe('merged')
         expect((await f.store.read('run')).stage).toBe('deliver')
         expect(await f.runtime.reconcileBase(run)).toBe('unchanged')
-        const action = await new FeatureEngine(f.store, f.runtime).advance('run', 'recovered-driver')
+        const action = await new FeatureEngine(f.store, f.runtime).advance('run')
         expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'feature-review'}})
         const recovered = await f.store.read('run')
         expect(recovered.audit.some((row) => row.event === 'checks executed')).toBe(true)
@@ -1269,7 +1269,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('preserves a confirmed merge across recovery and rejects stopping a terminal run', async () => {
         const f = await fixture('live')
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         run.stage = 'deliver'
@@ -1282,7 +1282,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                 head: run.accepted_sha,
             })
         f.runtime.reconcileBase = () => Promise.reject(new Error('merged delivery must be observed first'))
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'terminal',
             delivery: {outcome: 'merged', pr_number: 7},
         })
@@ -1292,7 +1292,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('parks a verified local run before any remote write until resume --ship authorizes delivery', async () => {
         const f = await fixture('local')
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         await writeFile(join(run.worktree, 'value.js'), 'export const value = 5\n')
@@ -1300,17 +1300,17 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         run.stage = 'deliver'
         run.verified_feature = {head_sha: await f.runtime.head(run.worktree), spec_digest: run.spec_digest}
         await f.store.write(run)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'park',
             reason: expect.stringContaining('resume --ship') as string,
         })
         expect((await f.store.read('run')).stop_reason?.kind).toBe('authorization')
         expect(f.deliveries).toHaveLength(0)
         await expect(f.engine.resume('run')).resolves.toMatchObject({status: 'running'})
-        expect((await f.engine.advance('run', 'driver')).kind).toBe('park')
+        expect((await f.engine.advance('run')).kind).toBe('park')
         expect(f.deliveries).toHaveLength(0)
         await f.engine.resume('run', {ship: 'no-ship'})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'terminal', status: 'ready-for-review'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'terminal', status: 'ready-for-review'})
         expect(f.deliveries).toHaveLength(1)
         const delivered = await f.store.read('run')
         expect(delivered.ship_mode).toBe('no-ship')
@@ -1327,7 +1327,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('integrates dependent shared-file slices on one branch and leaves one complete no-ship PR', async () => {
         const f = await fixture()
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         const stages: string[] = []
         for (let step = 0; step < 30 && action.kind === 'execute'; step++) {
             stages.push(action.attempt.stage)
@@ -1346,7 +1346,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('requires independent evidence for unchanged work, then finishes without an empty PR', async () => {
         const f = await fixture()
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         let evaluations = 0
         for (let step = 0; step < 30 && action.kind === 'execute'; step++) {
             if (action.attempt.stage === 'acceptance') {
@@ -1361,8 +1361,8 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('retains answers, prevents duplicate spawns, and ignores a result staged for a retired attempt', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
-        expect(await f.engine.advance('run', 'other-driver')).toMatchObject({kind: 'wait'})
+        const action = await f.engine.advance('run')
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'wait'})
         // User decision 3: self-heal. A producer question goes to spec repair; only its question parks.
         const repair = await submit(f, result(action, {status: 'needs-context', message: 'Which endpoint?'}))
         expect(repair).toMatchObject({kind: 'execute', attempt: {stage: 'spec-repair'}})
@@ -1370,18 +1370,18 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             kind: 'park',
         })
         await f.engine.resume('run', {answer: 'Use the local endpoint'})
-        const resumed = await f.engine.advance('run', 'driver')
+        const resumed = await f.engine.advance('run')
         expect(await readBrief(resumed)).toContain('Use the local endpoint')
         await f.engine.stop('run')
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        expect(await f.engine.advance('run')).toMatchObject({kind: 'park'})
         await f.engine.resume('run', {recover: true})
-        const recovered = await f.engine.advance('run', 'driver')
+        const recovered = await f.engine.advance('run')
         expect(await readBrief(recovered)).toContain('Use the local endpoint')
         if (resumed.kind !== 'execute') {
             throw new Error('missing resumed attempt')
         }
         await writeFile(at(Object.values(resumed.staged), 0), JSON.stringify(result(resumed)))
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'wait',
             reason: expect.stringContaining('awaiting spec-generator') as string,
         })
@@ -1391,7 +1391,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
     it('goes RED on a missing declared module, then GREEN, with no repair pass (decision 2)', async () => {
         const f = await fixture('no-ship', false)
         await nativeVitest(f)
-        let action = executing(await f.engine.advance('run', 'driver'), 'tests')
+        let action = executing(await f.engine.advance('run'), 'tests')
         await commit(
             action.attempt.worktree,
             {
@@ -1418,7 +1418,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             'vitest.config.mjs':
                 "import {fileURLToPath} from 'node:url'\nexport default {resolve: {alias: {'@': fileURLToPath(new URL('.', import.meta.url))}}}\n",
         })
-        let action = executing(await f.engine.advance('run', 'driver'), 'tests')
+        let action = executing(await f.engine.advance('run'), 'tests')
         await commit(
             action.attempt.worktree,
             {
@@ -1439,7 +1439,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
     it('delegates a pgTAP-only RED to CI and reaches task-check without parking (decision 7)', async () => {
         const f = await fixture('no-ship', false)
         await nativeVitest(f)
-        let action = executing(await f.engine.advance('run', 'driver'), 'tests')
+        let action = executing(await f.engine.advance('run'), 'tests')
         await commit(
             action.attempt.worktree,
             {'supabase/tests/value.test.sql': 'select plan(1);\nselect ok(true);\n'},
@@ -1465,7 +1465,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             'bound.test.js':
                 "import {test, expect} from 'vitest'\nimport {value} from './value.js'\ntest('value stays small', () => expect(value).toBeLessThan(5))\n",
         })
-        let action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        let action = executing(await f.engine.advance('run'), 'implement')
         await commit(action.attempt.worktree, {'value.js': 'export const value = 9\n'}, '[first] value 9')
         action = executing(await submit(f, result(action)), 'implement')
         const run = await f.store.read('run')
@@ -1478,7 +1478,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('re-reviews only the repair diff, then clears the scope and removes accepted snapshots (decision 5, D1)', async () => {
         const f = await fixture()
-        let action = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+        let action = executing(await respond(f, await f.engine.advance('run')), 'task-review')
         const reviewed = action.attempt
         const claim = {
             severity: 'important' as const,
@@ -1525,7 +1525,7 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
 
     it('bases the feature range on the merge-base with the upstream branch (C5)', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         expect(await f.runtime.featureBase(run)).toBe(run.spec.base_sha)
         await writeFile(join(f.root, 'notes.md'), 'upstream\n')
@@ -1549,7 +1549,7 @@ const CLAIM = {
 
 /** Drive the first task to task-review with its budget spent, then confirm one claim so repair exhausts. */
 async function exhaustAtTaskReview(f: Fixture): Promise<FeatureAction> {
-    const review = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+    const review = executing(await respond(f, await f.engine.advance('run')), 'task-review')
     const run = await f.store.read('run')
     run.attempts['task:first'] = 3
     await f.store.write(run)
@@ -1593,7 +1593,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
         expect(run).toMatchObject({stage: 'implement', final_pass: true, attempts: {'task:first': 3}})
         expect(run.exhausted).toBeUndefined()
         expect(run.audit.some((row) => row.event === 'repair pass granted')).toBe(true)
-        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        const action = executing(await f.engine.advance('run'), 'implement')
         expect(await readBrief(action)).toContain('Return two')
         await commit(action.attempt.worktree, {'value.js': 'export const value = 2\n'}, '[first] value 2')
         await respond(f, executing(await submit(f, result(action)), 'task-review'))
@@ -1605,7 +1605,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
         const f = await fixture()
         await exhaustAtTaskReview(f)
         await f.engine.resume('run', {answer: 'Return two'})
-        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        const action = executing(await f.engine.advance('run'), 'implement')
         await commit(action.attempt.worktree, {'value.js': 'export const value = 1\n// still one\n'}, '[first] retry')
         const review = executing(await submit(f, result(action)), 'task-review')
         expect(await confirmClaim(f, review)).toMatchObject({kind: 'park'})
@@ -1633,7 +1633,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
     it('refuses --accept outside an exhausted review and leaves the run file untouched', async () => {
         const f = await fixture()
         f.runtime.checks = () => Promise.resolve({passed: false, observed: 1, details: ['type error']})
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         for (let pass = 0; pass < 4; pass++) {
             const attempt = executing(action, 'implement').attempt
             await commit(attempt.worktree, {'value.js': `export const value = ${pass + 1}\n`}, `[first] pass ${pass}`)
@@ -1654,7 +1654,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
 
     it('grants a spec-scope pass as one spec repair', async () => {
         const f = await fixture()
-        const action = await f.engine.advance('run', 'driver')
+        const action = await f.engine.advance('run')
         const run = await f.store.read('run')
         run.attempts.spec = 3
         await f.store.write(run)
@@ -1663,7 +1663,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
         })
         expect((await f.store.read('run')).exhausted).toMatchObject({scope: 'spec', boundary: 'spec-repair'})
         await f.engine.resume('run', {answer: 'Prefer the PRD'})
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'execute',
             attempt: {stage: 'spec-repair'},
         })
@@ -1671,7 +1671,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
 
     it('keeps a granted candidate-acceptance pass task-scoped (E2)', async () => {
         const f = await fixture()
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         action = await respond(f, action, true) // already-satisfied → task-check → task-review
         action = executing(await respond(f, action), 'acceptance')
         const run = await f.store.read('run')
@@ -1690,7 +1690,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
 
     it('restarts the delivery clock when a repair is scheduled (E3)', async () => {
         const f = await fixture()
-        const review = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+        const review = executing(await respond(f, await f.engine.advance('run')), 'task-review')
         const run = await f.store.read('run')
         run.wait_since = '2026-01-01T00:00:00Z'
         await f.store.write(run)
@@ -1732,7 +1732,7 @@ describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
 describe('recovery keeps what it cannot judge (E5)', {timeout: 30_000}, () => {
     it('rethrows an infrastructure error and keeps the staged result and the run', async () => {
         const f = await fixture()
-        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        const action = executing(await f.engine.advance('run'), 'implement')
         await commit(action.attempt.worktree, {'value.js': 'export const value = 3\n'}, '[first] value 3')
         const paths = await stage(f, result(action))
         await f.engine.stop('run')
@@ -1746,7 +1746,7 @@ describe('recovery keeps what it cannot judge (E5)', {timeout: 30_000}, () => {
 
     it('retires an invalid staged file as an invalid result with its reason as feedback', async () => {
         const f = await fixture()
-        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        const action = executing(await f.engine.advance('run'), 'implement')
         await writeFile(at(Object.values(action.staged), 0), '{not json')
         await f.engine.stop('run')
         const run = await f.engine.resume('run', {recover: true})
@@ -1759,12 +1759,12 @@ describe('recovery keeps what it cannot judge (E5)', {timeout: 30_000}, () => {
 
     it('resumes without --recover when every role has a staged result', async () => {
         const f = await fixture()
-        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        const action = executing(await f.engine.advance('run'), 'implement')
         await commit(action.attempt.worktree, {'value.js': 'export const value = 3\n'}, '[first] value 3')
         await stage(f, result(action))
         await f.engine.stop('run')
         expect((await f.engine.resume('run')).in_flight?.id).toBe(action.attempt.id)
-        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+        expect(await f.engine.advance('run')).toMatchObject({
             kind: 'execute',
             attempt: {stage: 'task-review'},
         })
@@ -1772,14 +1772,14 @@ describe('recovery keeps what it cannot judge (E5)', {timeout: 30_000}, () => {
 
     it('still requires --recover while a role has no staged result', async () => {
         const f = await fixture()
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         await f.engine.stop('run')
         await expect(f.engine.resume('run')).rejects.toThrow('resume --recover')
     })
 
     it('removes the in-flight review snapshot when the run is cancelled', async () => {
         const f = await fixture()
-        const review = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+        const review = executing(await respond(f, await f.engine.advance('run')), 'task-review')
         await f.engine.resume('run', {cancel: true})
         await expect(stat(review.attempt.worktree)).rejects.toThrow('ENOENT')
     })
@@ -1793,7 +1793,7 @@ describe('repair returns to the boundary that raised it', {timeout: 60_000}, () 
             stage === 'slice-check'
                 ? Promise.resolve({passed: false, observed: 1, details: ['slice regression']})
                 : checks(run, stage)
-        let action = await f.engine.advance('run', 'driver')
+        let action = await f.engine.advance('run')
         for (let step = 0; step < 6 && (await f.store.read('run')).checkpoints.length === 0; step++) {
             action = await respond(f, action)
         }
@@ -1809,7 +1809,7 @@ describe('repair returns to the boundary that raised it', {timeout: 60_000}, () 
     })
 
     async function specReview(f: Fixture, checkpointed: boolean): Promise<FeatureAction> {
-        await f.engine.advance('run', 'driver')
+        await f.engine.advance('run')
         const run = await f.store.read('run')
         delete run.in_flight
         if (checkpointed) {
@@ -1818,7 +1818,7 @@ describe('repair returns to the boundary that raised it', {timeout: 60_000}, () 
         run.repaired_spec = structuredClone(run.spec)
         run.stage = 'spec-review'
         await f.store.write(run)
-        const review = executing(await f.engine.advance('run', 'driver'), 'spec-review')
+        const review = executing(await f.engine.advance('run'), 'spec-review')
         return submit(f, result(review))
     }
 
@@ -1840,7 +1840,7 @@ describe('repair returns to the boundary that raised it', {timeout: 60_000}, () 
 describe('a stop requested during a check', () => {
     it('parks before the next step and clears the request', async () => {
         const f = await fixture()
-        const first = await f.engine.advance('run', 'driver')
+        const first = await f.engine.advance('run')
         expect(first).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
         const checks = f.runtime.checks.bind(f.runtime)
         f.runtime.checks = async (...args) => {

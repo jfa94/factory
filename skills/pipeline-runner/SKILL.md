@@ -58,8 +58,7 @@ which parks the verified feature until `factory resume --run <id> --ship live|no
 Creation refuses stale inputs and another active feature in the repository.
 Version 1 runs cannot execute; their files remain available for diagnosis.
 
-Choose one stable driver identity for this session (the actual session ID when
-available). Run `factory next-action --run <id> --driver <session>` and
+Run `factory next-action --run <id>` and
 `factory resume ...` with `Bash(run_in_background)`, end the turn, and continue
 when the completion notification arrives. Foreground Bash stops at 10 minutes, the
 slice and feature checks run longer, and a killed call makes no progress.
@@ -82,7 +81,7 @@ slice and feature checks run longer, and a killed call makes no progress.
   rather than substituting another agent.
   Never author, discard or change a finding or acceptance decision, and never
   merge roles into one file. Once every role's file is written, call
-  `factory next-action --run <id> --driver <session>`; the engine binds each
+  `factory next-action --run <id>`; the engine binds each
   file to its role, validates it and journals accepted evidence. When a result
   is unusable, the engine moves it aside and returns `execute` again for that
   role with the reason in its brief; dispatch it like any other `execute`. A
@@ -126,7 +125,7 @@ result, keeps a partial review panel and re-issues only its missing roles on the
 same attempt, or retires the attempt while retaining work. If recovery fails for
 any reason other than a rejected result, the staged result is kept; report the
 error and do not retry in a loop. A new session may
-consume an older attempt's staged files with its own driver identity; writing a
+consume an older attempt's staged files; writing a
 finished agent's output to its original attempt path is not relabeling. Never
 move a result to another attempt's path.
 

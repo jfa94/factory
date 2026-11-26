@@ -76,7 +76,6 @@ describe('v2 hook entry points', () => {
         vi.mocked(readHookInput).mockResolvedValue({session_id: 'owner', stop_hook_active: true})
         const attempt = {
             id: 'attempt',
-            driver: 'owner',
             stage: 'implement' as const,
             base_sha: 'a'.repeat(40),
             head_sha: 'a'.repeat(40),

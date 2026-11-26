@@ -14,7 +14,7 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 | `factory spec gate --issue <n>`                                                                              | Run the deterministic spec gates; emit revise blockers or the review spawn. |
 | `factory spec store --issue <n>`                                                                             | Adjudicate the review; emit revise or persist the v2 feature spec.          |
 | `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]`                             | Create a fresh sequential feature run from the stored spec.                 |
-| `factory next-action --run <id> --driver <session>`                                                          | Consume staged results, advance, or return the outstanding attempt.         |
+| `factory next-action --run <id>`                                                                             | Consume staged results, advance, or return the outstanding attempt.         |
 | `factory run stop --run <id>`                                                                                | Park the run explicitly (`operator`) without discarding work.               |
 | `factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ignore-quota] [--ship live\|no-ship]` | Resume a parked run.                                                        |
 | `factory run cancel --run <id>`                                                                              | Cancel, retaining artifacts and Git work.                                   |

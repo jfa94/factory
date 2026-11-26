@@ -279,7 +279,7 @@ export function nextCommand(run: FeatureRun): string {
     if (run.status === 'parked') {
         return `factory resume --run ${run.run_id}${run.question !== undefined ? ' --answer <text>' : ''}${run.in_flight ? ' --recover (after its agent has stopped)' : ''}`
     }
-    return `factory next-action --run ${run.run_id} --driver <session>`
+    return `factory next-action --run ${run.run_id}`
 }
 
 export function renderLedger(run: FeatureRun, live: {now?: string; staged?: string[]} = {}): string {
