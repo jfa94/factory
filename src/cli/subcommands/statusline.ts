@@ -19,6 +19,8 @@
  * `rate_limits`, unresolvable data dir, a broken original statusline command) is
  * a clean no-op that still returns {@link EXIT.OK}; nothing here throws.
  */
+import {readdir, rm, stat} from 'node:fs/promises'
+import {join} from 'node:path'
 import type {ExitCode} from '../../shared/exit-codes.js'
 import {EXIT} from '../../shared/exit-codes.js'
 import {parseArgs} from '../args.js'
@@ -144,6 +146,27 @@ function rateLimitsOf(payload: unknown): Record<string, unknown> | null {
     return rl as Record<string, unknown>
 }
 
+const STALE_TEMP = /^\.usage-cache\.json\.\d+\.[0-9a-f]+\.tmp$/
+
+/** A tick killed mid-write leaves its atomic-write temp file; drop ones older than a minute. */
+async function removeStaleTemps(dataDir: string, now: number): Promise<void> {
+    try {
+        // eslint-disable-next-line security/detect-non-literal-fs-filename -- resolved data dir
+        for (const name of await readdir(dataDir)) {
+            if (!STALE_TEMP.test(name)) {
+                continue
+            }
+            const file = join(dataDir, name)
+            // eslint-disable-next-line security/detect-non-literal-fs-filename -- temp file inside the data dir
+            if (now * 1000 - (await stat(file)).mtimeMs > 60_000) {
+                await rm(file, {force: true})
+            }
+        }
+    } catch {
+        /* best-effort: a sweep failure must not block the cache write */
+    }
+}
+
 /**
  * Write `rate_limits + {captured_at}` to the usage cache. Best-effort: any
  * failure (unresolvable data dir, write error) is logged and returned as a
@@ -164,6 +187,7 @@ async function writeCache(rateLimits: Record<string, unknown>, deps: StatuslineD
     }
 
     const now = (deps.now ?? defaultNowEpoch)()
+    await removeStaleTemps(dataDir, now)
     const cache = {...rateLimits, captured_at: now}
     try {
         await atomicWriteFile(usageCachePath(dataDir), stringifyJson(cache))

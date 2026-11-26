@@ -601,9 +601,9 @@ var require_graceful_fs = __commonJS({
         }
       }
       var fs$readdir = fs2.readdir;
-      fs2.readdir = readdir3;
+      fs2.readdir = readdir4;
       var noReaddirOptionVersions = /^v[0-5]\./;
-      function readdir3(path3, options, cb) {
+      function readdir4(path3, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         var go$readdir = noReaddirOptionVersions.test(process.version) ? function go$readdir2(path4, options2, cb2, startTime) {
@@ -1242,11 +1242,11 @@ var require_mtime_precision = __commonJS({
     function probe(file, fs, callback) {
       const cachedPrecision = fs[cacheSymbol];
       if (cachedPrecision) {
-        return fs.stat(file, (err, stat) => {
+        return fs.stat(file, (err, stat2) => {
           if (err) {
             return callback(err);
           }
-          callback(null, stat.mtime, cachedPrecision);
+          callback(null, stat2.mtime, cachedPrecision);
         });
       }
       const mtime = new Date(Math.ceil(Date.now() / 1e3) * 1e3 + 5);
@@ -1254,13 +1254,13 @@ var require_mtime_precision = __commonJS({
         if (err) {
           return callback(err);
         }
-        fs.stat(file, (err2, stat) => {
+        fs.stat(file, (err2, stat2) => {
           if (err2) {
             return callback(err2);
           }
-          const precision = stat.mtime.getTime() % 1e3 === 0 ? "s" : "ms";
+          const precision = stat2.mtime.getTime() % 1e3 === 0 ? "s" : "ms";
           Object.defineProperty(fs, cacheSymbol, { value: precision });
-          callback(null, stat.mtime, precision);
+          callback(null, stat2.mtime, precision);
         });
       });
     }
@@ -1314,14 +1314,14 @@ var require_lockfile = __commonJS({
         if (options.stale <= 0) {
           return callback(Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED", file }));
         }
-        options.fs.stat(lockfilePath, (err2, stat) => {
+        options.fs.stat(lockfilePath, (err2, stat2) => {
           if (err2) {
             if (err2.code === "ENOENT") {
               return acquireLock(file, { ...options, stale: 0 }, callback);
             }
             return callback(err2);
           }
-          if (!isLockStale(stat, options)) {
+          if (!isLockStale(stat2, options)) {
             return callback(Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED", file }));
           }
           removeLock(file, options, (err3) => {
@@ -1333,8 +1333,8 @@ var require_lockfile = __commonJS({
         });
       });
     }
-    function isLockStale(stat, options) {
-      return stat.mtime.getTime() < Date.now() - options.stale;
+    function isLockStale(stat2, options) {
+      return stat2.mtime.getTime() < Date.now() - options.stale;
     }
     function removeLock(file, options, callback) {
       options.fs.rmdir(getLockFile(file, options), (err) => {
@@ -1352,7 +1352,7 @@ var require_lockfile = __commonJS({
       lock3.updateDelay = lock3.updateDelay || options.update;
       lock3.updateTimeout = setTimeout(() => {
         lock3.updateTimeout = null;
-        options.fs.stat(lock3.lockfilePath, (err, stat) => {
+        options.fs.stat(lock3.lockfilePath, (err, stat2) => {
           const isOverThreshold = lock3.lastUpdate + options.stale < Date.now();
           if (err) {
             if (err.code === "ENOENT" || isOverThreshold) {
@@ -1361,7 +1361,7 @@ var require_lockfile = __commonJS({
             lock3.updateDelay = 1e3;
             return updateLock(file, options);
           }
-          const isMtimeOurs = lock3.mtime.getTime() === stat.mtime.getTime();
+          const isMtimeOurs = lock3.mtime.getTime() === stat2.mtime.getTime();
           if (!isMtimeOurs) {
             return setLockAsCompromised(
               file,
@@ -1486,11 +1486,11 @@ var require_lockfile = __commonJS({
         if (err) {
           return callback(err);
         }
-        options.fs.stat(getLockFile(file2, options), (err2, stat) => {
+        options.fs.stat(getLockFile(file2, options), (err2, stat2) => {
           if (err2) {
             return err2.code === "ENOENT" ? callback(null, false) : callback(err2);
           }
-          return callback(null, !isLockStale(stat, options));
+          return callback(null, !isLockStale(stat2, options));
         });
       });
     }
@@ -12956,7 +12956,8 @@ var LocalFeatureRuntime = class {
   async checked(name, args, cwd, transient = false) {
     const result = await this.command(name, args, cwd);
     if (result.code !== 0 || result.truncated) {
-      const message = `${name} ${args[0]} failed: ${result.stderr || result.stdout}`;
+      const sub = args.slice(0, name === "gh" ? 2 : 1).join(" ");
+      const message = `${name} ${sub} failed: ${result.stderr || result.stdout}`;
       throw transient ? new TransientFailure(message) : new Error(message);
     }
     return result.stdout.trim();
@@ -13906,6 +13907,10 @@ var autonomyCommand = {
   run: withUsageGuard("autonomy", run4)
 };
 
+// src/cli/subcommands/statusline.ts
+import { readdir as readdir3, rm as rm5, stat } from "node:fs/promises";
+import { join as join18 } from "node:path";
+
 // src/shared/stdin.ts
 async function readStdin(stream = process.stdin) {
   const chunks = [];
@@ -13978,6 +13983,21 @@ function rateLimitsOf(payload) {
   }
   return rl;
 }
+var STALE_TEMP = /^\.usage-cache\.json\.\d+\.[0-9a-f]+\.tmp$/;
+async function removeStaleTemps(dataDir, now) {
+  try {
+    for (const name of await readdir3(dataDir)) {
+      if (!STALE_TEMP.test(name)) {
+        continue;
+      }
+      const file = join18(dataDir, name);
+      if (now * 1e3 - (await stat(file)).mtimeMs > 6e4) {
+        await rm5(file, { force: true });
+      }
+    }
+  } catch {
+  }
+}
 async function writeCache(rateLimits, deps) {
   let dataDir;
   try {
@@ -13987,6 +14007,7 @@ async function writeCache(rateLimits, deps) {
     return "usage-cache skipped: CLAUDE_PLUGIN_DATA unresolvable";
   }
   const now = (deps.now ?? nowEpoch)();
+  await removeStaleTemps(dataDir, now);
   const cache = { ...rateLimits, captured_at: now };
   try {
     await atomicWriteFile(usageCachePath(dataDir), stringifyJson(cache));

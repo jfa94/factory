@@ -430,6 +430,12 @@ describe('feature runtime external evidence', () => {
         expect(result.passed).toBe(false)
         expect(result.details).toContain('E2E: timed out after 60 min')
     })
+    it('names the full subcommand when a git or gh command fails', async () => {
+        const fail = vi.fn().mockResolvedValue({stdout: '', stderr: 'boom', code: 1, signal: null, truncated: false})
+        const runtime = new LocalFeatureRuntime(defaultConfig(), setup().usage, fail)
+        await expect(runtime.checked('gh', ['pr', 'merge', '7'], '/repo')).rejects.toThrow('gh pr merge failed: boom')
+        await expect(runtime.checked('git', ['push', 'origin'], '/repo')).rejects.toThrow('git push failed: boom')
+    })
     it('runs gate tools with the configured gate environment', async () => {
         const config = defaultConfig()
         config.quality.gateEnv = {DATABASE_URL: 'postgres://gate'}

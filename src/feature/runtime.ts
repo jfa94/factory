@@ -56,7 +56,8 @@ export class LocalFeatureRuntime implements FeatureRuntime {
     async checked(name: string, args: readonly string[], cwd: string, transient = false): Promise<string> {
         const result = await this.command(name, args, cwd)
         if (result.code !== 0 || result.truncated) {
-            const message = `${name} ${args[0]} failed: ${result.stderr || result.stdout}`
+            const sub = args.slice(0, name === 'gh' ? 2 : 1).join(' ')
+            const message = `${name} ${sub} failed: ${result.stderr || result.stdout}`
             throw transient ? new TransientFailure(message) : new Error(message)
         }
         return result.stdout.trim()

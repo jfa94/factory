@@ -7,7 +7,7 @@
  * stdout). The end-to-end invariant: a cache it writes from a real payload must
  * read back through {@link StatuslineUsageSignal} as `{ kind: "available" }`.
  */
-import {mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync} from 'node:fs'
+import {mkdtempSync, rmSync, existsSync, readFileSync, utimesSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach, beforeEach, describe, expect, it} from 'vitest'
@@ -73,6 +73,28 @@ describe('runStatusline (cache writer)', () => {
     afterEach(() => {
         rmSync(dataDir, {recursive: true, force: true})
         delete process.env.FACTORY_ORIGINAL_STATUSLINE
+    })
+
+    it('removes temp files of the cache older than a minute and keeps fresh ones', async () => {
+        const now = Math.floor(Date.now() / 1000)
+        const stale = join(dataDir, '.usage-cache.json.123.abcdef.tmp')
+        const fresh = join(dataDir, '.usage-cache.json.456.012345.tmp')
+        const other = join(dataDir, '.other.json.123.abcdef.tmp')
+        for (const f of [stale, fresh, other]) {
+            writeFileSync(f, '{}')
+        }
+        utimesSync(stale, now - 120, now - 120)
+        utimesSync(other, now - 120, now - 120)
+        utimesSync(fresh, now - 10, now - 10)
+        await runStatusline([], {
+            dataDirOptions: {dataDir},
+            now: () => now,
+            readStdin: () => Promise.resolve(ccPayload()),
+        })
+        expect(existsSync(stale)).toBe(false)
+        expect(existsSync(fresh)).toBe(true)
+        expect(existsSync(other)).toBe(true)
+        expect(existsSync(usageCachePath(dataDir))).toBe(true)
     })
 
     it('writes a usage-cache.json the reader returns as available', async () => {
