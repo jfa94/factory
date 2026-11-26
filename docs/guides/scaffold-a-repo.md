@@ -123,22 +123,26 @@ This is idempotent. It:
 - probes branch protection on the base branch and **refuses loudly** unless it is
   enabled, has strict "require branches to be up to date", and requires every
   check in `git.developRequiredStatusChecks` plus the contract's `requiredChecks`.
+  The probe runs before any file is written, reads classic protection and branch
+  rulesets together, and warns when administrators can bypass the checks.
 
 Scaffold does not create any other branch. Each run creates its own feature branch
 `factory/<issue>-<run-id>` from the base branch at `run create`.
 
 It prints a `ScaffoldReport`: `files_created`, `files_present`, `files_updated`
-(outdated files auto-refreshed — both managed files and seed configs only while
-provably pristine per the committed `.factory/scaffold.lock` hash record; commit the
-lock alongside the seeds), `files_removed` (managed files deleted this run — a stale
+(outdated managed files auto-refreshed while their bytes match the hash in the
+committed `.factory/scaffold.lock`; commit the lock alongside them), `files_removed` (managed files deleted this run — a stale
 `mutation-nightly.yml` is removed when mutation is uncontracted, but only while its
 bytes provably match the lock; a customized one is a `files_conflict` that even
 `--force-managed` will not delete), `protection` (enabled / strict-up-to-date / required checks /
 provisioned), and `settings` (created / changed, plus a nested `local` with the same
-shape for `.claude/settings.local.json`). A CUSTOMIZED seed config is
-project-owned — reported under `files_present`, never overwritten (even a richer
-superset of the shipped baseline is recognized as current, not drift); delete it and
-re-scaffold to re-adopt the latest baseline.
+shape for `.claude/settings.local.json`). Seed configs are write-once: once present
+they are project-owned, reported under `files_present` and never overwritten; delete one
+and re-scaffold to adopt the latest baseline.
+
+Run `factory scaffold --dry-run` first to see what a real run would create, update
+(with a diff) or remove, and whether protection would pass, be provisioned or refuse.
+Nothing is written.
 
 ## 2. Handle a `files_conflict` refusal
 

@@ -13,8 +13,9 @@
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs on internal derived paths (run/spec/state/repo/data dirs), never external input; runtime write-danger is covered by the TCB write-deny hook */
 import {existsSync, readdirSync, statSync} from 'node:fs'
-import {mkdir, readFile, writeFile} from 'node:fs/promises'
-import {dirname, join} from 'node:path'
+import {readFile} from 'node:fs/promises'
+import {join} from 'node:path'
+import {diskWriter, type ScaffoldWriter} from './scaffold-writer.js'
 import {isMutableSrc} from '../../verifier/deterministic/scope.js'
 import {
     GATE_CONTRACT_REL,
@@ -350,7 +351,10 @@ function withSeed(contract: GateContract, seed: ContractSeed | undefined): GateC
  * valid → untouched (project-owned); present + invalid → refuse loud (fix or
  * delete and re-scaffold — never silently regenerate a committed contract).
  */
-export async function ensureGateContract(opts: ResolveGatesOptions): Promise<GateContractResult> {
+export async function ensureGateContract(
+    opts: ResolveGatesOptions,
+    writer: ScaffoldWriter = diskWriter
+): Promise<GateContractResult> {
     const load = await loadGateContract(opts.targetRoot)
     if (load.state === 'invalid') {
         throw invalidContractError(load.error)
@@ -360,12 +364,11 @@ export async function ensureGateContract(opts: ResolveGatesOptions): Promise<Gat
         const seeded = Object.keys(missingSeed(load.contract, opts.seed))
         const contract = withSeed(load.contract, opts.seed)
         if (seeded.length > 0) {
-            await writeFile(dest, JSON.stringify(contract, null, 2) + '\n', 'utf8')
+            await writer.write(dest, JSON.stringify(contract, null, 2) + '\n')
         }
         return {status: 'present', seeded, stack: contract.stack, contract}
     }
     const contract = await resolveGateContract(opts)
-    await mkdir(dirname(dest), {recursive: true})
-    await writeFile(dest, JSON.stringify(contract, null, 2) + '\n', 'utf8')
+    await writer.write(dest, JSON.stringify(contract, null, 2) + '\n')
     return {status: 'created', seeded: [], stack: contract.stack, contract}
 }

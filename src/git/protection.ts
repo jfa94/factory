@@ -38,6 +38,8 @@ export interface ProtectionState {
     enabled: boolean
     requiredStatusChecks: string[]
     strictUpToDate: boolean
+    /** False when administrators may merge past the required checks. */
+    enforceAdmins?: boolean
 }
 
 /** Thrown when protection / required checks / strict-up-to-date are absent. */
@@ -72,6 +74,7 @@ export async function probeProtection(args: ProbeProtectionArgs): Promise<Protec
         enabled: result.enabled,
         requiredStatusChecks: result.requiredStatusChecks,
         strictUpToDate: result.strictUpToDate,
+        ...(result.enforceAdmins === undefined ? {} : {enforceAdmins: result.enforceAdmins}),
     }
 }
 
@@ -104,6 +107,13 @@ export function requireProtectionOrRefuse(
         throw new ProtectionMissingError(branch, reasons)
     }
     return state
+}
+
+/** Administrators can merge past the required checks unless "Do not allow bypassing" is on. Warn only. */
+export function warnAdminBypass(state: ProtectionState, branch: string): void {
+    if (state.enabled && state.enforceAdmins === false) {
+        log.warn(`branch protection on '${branch}' lets administrators bypass the required checks`)
+    }
 }
 
 /** Args to {@link provisionProtection}. */

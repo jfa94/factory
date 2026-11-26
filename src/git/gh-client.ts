@@ -21,6 +21,8 @@ export interface ProtectionApiResult {
     requiredStatusChecks: string[]
     /** `required_status_checks.strict` — branches must be up-to-date before merge. */
     strictUpToDate: boolean
+    /** Classic `enforce_admins.enabled`; absent when no classic protection was read. */
+    enforceAdmins?: boolean
 }
 
 /** Per-call gh options. */
@@ -65,7 +67,21 @@ const GhProtectionSchema = z.object({
     required_status_checks: z
         .object({strict: z.boolean().optional(), contexts: z.array(z.string()).optional()})
         .nullish(),
+    enforce_admins: z.object({enabled: z.boolean()}).nullish(),
 })
+
+/** `gh api …/rules/branches/…` — the rules in force on a branch, from every ruleset. */
+const GhBranchRulesSchema = z.array(
+    z.object({
+        type: z.string(),
+        parameters: z
+            .object({
+                strict_required_status_checks_policy: z.boolean().optional(),
+                required_status_checks: z.array(z.object({context: z.string()})).optional(),
+            })
+            .optional(),
+    })
+)
 
 /**
  * Parse a `gh --json` payload, FAILING LOUD on truncation. A clipped payload is
@@ -100,7 +116,54 @@ export class DefaultGhClient implements GhClient {
         return cwd != null && cwd.length > 0 ? {cwd} : {}
     }
 
+    /** Classic protection and branch rulesets, unioned: either source can require the checks. */
     async repoProtection(owner: string, repo: string, branch: string, opts?: GhOpts): Promise<ProtectionApiResult> {
+        const classic = await this.classicProtection(owner, repo, branch, opts)
+        const rules = await this.rulesetChecks(owner, repo, branch, opts)
+        if (rules === undefined) {
+            return classic
+        }
+        return {
+            ...classic,
+            enabled: true,
+            requiredStatusChecks: [...new Set([...classic.requiredStatusChecks, ...rules.contexts])],
+            strictUpToDate: classic.strictUpToDate || rules.strict,
+        }
+    }
+
+    /** Required-status-check rules from rulesets; undefined when none apply. */
+    private async rulesetChecks(
+        owner: string,
+        repo: string,
+        branch: string,
+        opts?: GhOpts
+    ): Promise<{contexts: string[]; strict: boolean} | undefined> {
+        const path = `repos/${owner}/${repo}/rules/branches/${encodeURIComponent(branch)}`
+        const r = await this.runner(['api', path], this.execOpts(opts))
+        if (r.code !== 0) {
+            if (/404|Not Found/i.test(r.stderr)) {
+                return undefined
+            }
+            throw ghApiFailure(path, r)
+        }
+        const checks = parseGhJson(r, GhBranchRulesSchema, path).filter(
+            (rule) => rule.type === 'required_status_checks'
+        )
+        if (checks.length === 0) {
+            return undefined
+        }
+        return {
+            contexts: checks.flatMap((rule) => (rule.parameters?.required_status_checks ?? []).map((c) => c.context)),
+            strict: checks.some((rule) => rule.parameters?.strict_required_status_checks_policy === true),
+        }
+    }
+
+    private async classicProtection(
+        owner: string,
+        repo: string,
+        branch: string,
+        opts?: GhOpts
+    ): Promise<ProtectionApiResult> {
         const path = `repos/${owner}/${repo}/branches/${branch}/protection`
         const r = await this.runner(['api', path], this.execOpts(opts))
         // A 404 (no protection) is the ANSWER, not an error: gh exits non-zero. Only
@@ -120,10 +183,12 @@ export class DefaultGhClient implements GhClient {
         }
         const raw = GhProtectionSchema.parse(parseJson(r.stdout, path))
         const rsc = raw.required_status_checks ?? null
+        const enforceAdmins = raw.enforce_admins?.enabled
         return {
             enabled: true,
             requiredStatusChecks: rsc?.contexts ?? [],
             strictUpToDate: rsc?.strict === true,
+            ...(enforceAdmins === undefined ? {} : {enforceAdmins}),
         }
     }
 

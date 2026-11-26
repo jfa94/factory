@@ -1,43 +1,41 @@
 /**
- * The SCAFFOLD LOCK — `.factory/scaffold.lock` (Decision 15, pristine-refresh).
+ * The SCAFFOLD LOCK — `.factory/scaffold.lock`.
  *
- * Records the sha256 of each SEED file's content AS SCAFFOLD WROTE IT, so a
- * re-scaffold can prove a seed is PRISTINE (byte-identical to what scaffold last
- * wrote) and safely auto-replace it when the shipped template moves. A seed whose
- * on-disk bytes no longer match its recorded hash — or that has no entry at all
- * (customized, or scaffolded before the lock existed) — stays PROJECT-OWNED and
- * is never touched. Entries are written ONLY when scaffold itself writes the
- * file; a stale entry is kept (harmless — the hash simply never matches again,
- * and reverting the file to the exact scaffold-written bytes re-adopts it).
+ * Records the sha256 of each MANAGED file (the CI net) as scaffold last rendered
+ * it, so a re-scaffold can prove a managed file is pristine before auto-updating
+ * it, and the plugin version that wrote it. Seeds are write-once (Decision 25)
+ * and are not tracked; a `seeds` key from rc.15 and earlier is read and dropped.
  *
- * The file is COMMITTED (alongside `.factory/gates.json`) so pristine tracking
- * travels with the repo. It is TCB-protected (`scaffold-lock` rule): a producer
- * that could forge an entry hashing the repo's CUSTOMIZED gate config would
- * schedule it for silent reversion to the weaker plugin baseline on the
- * operator's next scaffold.
+ * The file is COMMITTED (alongside `.factory/gates.json`) and TCB-protected
+ * (`scaffold-lock` rule): a forged managed hash would let scaffold overwrite a
+ * customized workflow without a files_conflict.
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs on internal derived paths, never external input */
 import {createHash} from 'node:crypto'
-import {mkdir, readFile, writeFile} from 'node:fs/promises'
+import {readFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
-import {dirname, join} from 'node:path'
+import {join} from 'node:path'
 
 export const SCAFFOLD_LOCK_REL = '.factory/scaffold.lock'
 
 export interface ScaffoldLock {
     readonly version: 1
-    /** template rel path → sha256 hex of the content scaffold wrote. */
-    readonly seeds: Record<string, string>
     /**
      * MANAGED files (the CI net): rel path → sha256 of the content scaffold last
-     * RENDERED and either wrote or safely adopted byte-for-byte (S10) — the hash
-     * identifies content scaffold vouches for, not proof scaffold performed the
-     * write. Lets a re-scaffold prove a managed file is pristine before
-     * auto-updating it; a mismatch (or a legacy lock with no entry) is a
-     * files_conflict — never a silent clobber. Additive to lock version 1: old
-     * engines ignore the key and degrade safely.
+     * RENDERED and either wrote or safely adopted byte-for-byte. A mismatch (or no
+     * entry) is a files_conflict — never a silent clobber.
      */
     readonly managed: Record<string, string>
+    /** The plugin version of the scaffold that last wrote the lock. */
+    readonly plugin_version?: string
+}
+
+/** A loaded lock: `legacySeeds` marks an rc.15-shaped lock to rewrite without its `seeds` key. */
+export interface LoadedScaffoldLock {
+    readonly lock: ScaffoldLock
+    readonly existed: boolean
+    readonly invalid: boolean
+    readonly legacySeeds: boolean
 }
 
 export function sha256Hex(text: string): string {
@@ -45,51 +43,49 @@ export function sha256Hex(text: string): string {
 }
 
 /**
- * Load the target repo's scaffold lock. A missing, unparsable, or wrong-shape V1
- * lock degrades to an EMPTY one (every seed then reads as "customized" — fail
- * safe: nothing gets overwritten on bad data); `invalid` flags an
- * existing-but-garbage lock so the caller rewrites it valid. The ONE throw: a
- * well-formed lock declaring a version this engine does not support (written by
- * a newer plugin) refuses loudly — silently reading it as v1, or rewriting it,
- * would destroy data whose shape this engine cannot know.
+ * Load the target repo's scaffold lock. A missing lock, or one that is not a JSON
+ * object, degrades to an EMPTY one (every managed file then reads as customized —
+ * fail safe); `invalid` flags an existing-but-garbage lock so the caller rewrites
+ * it. The ONE throw: a lock declaring a version this engine does not support.
  */
-export async function loadScaffoldLock(
-    targetRoot: string
-): Promise<{lock: ScaffoldLock; existed: boolean; invalid: boolean}> {
+export async function loadScaffoldLock(targetRoot: string): Promise<LoadedScaffoldLock> {
     const path = join(targetRoot, SCAFFOLD_LOCK_REL)
-    const empty: ScaffoldLock = {version: 1, seeds: {}, managed: {}}
+    const empty: ScaffoldLock = {version: 1, managed: {}}
     if (!existsSync(path)) {
-        return {lock: empty, existed: false, invalid: false}
+        return {lock: empty, existed: false, invalid: false, legacySeeds: false}
     }
+    let parsed: unknown
     try {
-        const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
-        const version = typeof parsed === 'object' && parsed !== null ? (parsed as {version?: unknown}).version : null
-        if (version !== null && version !== undefined && version !== 1) {
-            throw new UnsupportedLockVersionError(version)
-        }
-        const seeds = typeof parsed === 'object' && parsed !== null ? (parsed as {seeds?: unknown}).seeds : null
-        if (typeof seeds !== 'object' || seeds === null) {
-            return {lock: empty, existed: true, invalid: true}
-        }
-        const readMap = (value: unknown): Record<string, string> => {
-            const valid: Record<string, string> = {}
-            if (typeof value === 'object' && value !== null) {
-                for (const [rel, hash] of Object.entries(value)) {
-                    if (typeof hash === 'string') {
-                        valid[rel] = hash
-                    }
-                }
-            }
-            return valid
-        }
-        const managed = (parsed as {managed?: unknown}).managed
-        return {lock: {version: 1, seeds: readMap(seeds), managed: readMap(managed)}, existed: true, invalid: false}
-    } catch (err) {
-        if (err instanceof UnsupportedLockVersionError) {
-            throw err
-        }
-        return {lock: empty, existed: true, invalid: true}
+        parsed = JSON.parse(await readFile(path, 'utf8'))
+    } catch {
+        return {lock: empty, existed: true, invalid: true, legacySeeds: false}
     }
+    // A null version is malformed v1 content (degrade), not a newer engine's lock.
+    if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed) ||
+        ('version' in parsed && parsed.version === null)
+    ) {
+        return {lock: empty, existed: true, invalid: true, legacySeeds: false}
+    }
+    const raw = parsed as {version?: unknown; managed?: unknown; seeds?: unknown; plugin_version?: unknown}
+    if (raw.version !== undefined && raw.version !== 1) {
+        throw new UnsupportedLockVersionError(raw.version)
+    }
+    const managed: Record<string, string> = {}
+    if (typeof raw.managed === 'object' && raw.managed !== null) {
+        for (const [rel, hash] of Object.entries(raw.managed)) {
+            if (typeof hash === 'string') {
+                managed[rel] = hash
+            }
+        }
+    }
+    const lock: ScaffoldLock =
+        typeof raw.plugin_version === 'string'
+            ? {version: 1, managed, plugin_version: raw.plugin_version}
+            : {version: 1, managed}
+    return {lock, existed: true, invalid: false, legacySeeds: raw.seeds !== undefined}
 }
 
 /** A well-formed lock declaring an unsupported version — refuse rather than relabel/rewrite it. */
@@ -104,20 +100,11 @@ export class UnsupportedLockVersionError extends Error {
     }
 }
 
-/** Write the lock (stable key order + trailing newline for a quiet git diff). */
-export async function saveScaffoldLock(targetRoot: string, lock: ScaffoldLock): Promise<void> {
-    const path = join(targetRoot, SCAFFOLD_LOCK_REL)
-    const sorted = (map: Record<string, string>): Record<string, string> => {
-        const out: Record<string, string> = {}
-        for (const [rel, hash] of Object.entries(map).sort(([a], [b]) => a.localeCompare(b))) {
-            out[rel] = hash
-        }
-        return out
+/** Serialize the lock (stable key order + trailing newline for a quiet git diff). */
+export function renderScaffoldLock(lock: ScaffoldLock): string {
+    const managed: Record<string, string> = {}
+    for (const [rel, hash] of Object.entries(lock.managed).sort(([a], [b]) => a.localeCompare(b))) {
+        managed[rel] = hash
     }
-    await mkdir(dirname(path), {recursive: true})
-    await writeFile(
-        path,
-        JSON.stringify({version: 1, seeds: sorted(lock.seeds), managed: sorted(lock.managed)}, null, 2) + '\n',
-        'utf8'
-    )
+    return JSON.stringify({version: 1, managed, plugin_version: lock.plugin_version}, null, 2) + '\n'
 }

@@ -529,8 +529,8 @@ var require_graceful_fs = __commonJS({
       fs2.createReadStream = createReadStream;
       fs2.createWriteStream = createWriteStream;
       var fs$readFile = fs2.readFile;
-      fs2.readFile = readFile12;
-      function readFile12(path3, options, cb) {
+      fs2.readFile = readFile13;
+      function readFile13(path3, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$readFile(path3, options, cb);
@@ -546,8 +546,8 @@ var require_graceful_fs = __commonJS({
         }
       }
       var fs$writeFile = fs2.writeFile;
-      fs2.writeFile = writeFile5;
-      function writeFile5(path3, data, options, cb) {
+      fs2.writeFile = writeFile2;
+      function writeFile2(path3, data, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$writeFile(path3, data, options, cb);
@@ -6698,10 +6698,10 @@ var configureCommand = {
 };
 
 // src/cli/subcommands/scaffold.ts
-import { mkdir as mkdir8, readFile as readFile8, rm as rm3, unlink as unlink3, writeFile as writeFile4 } from "node:fs/promises";
-import { existsSync as existsSync8 } from "node:fs";
+import { readFile as readFile9 } from "node:fs/promises";
+import { existsSync as existsSync9 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname5, join as join9, relative } from "node:path";
+import { dirname as dirname3, join as join9, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/git/protection.ts
@@ -6730,7 +6730,8 @@ async function probeProtection(args) {
   return {
     enabled: result.enabled,
     requiredStatusChecks: result.requiredStatusChecks,
-    strictUpToDate: result.strictUpToDate
+    strictUpToDate: result.strictUpToDate,
+    ...result.enforceAdmins === void 0 ? {} : { enforceAdmins: result.enforceAdmins }
   };
 }
 function requireProtectionOrRefuse(state, requiredChecks, branch) {
@@ -6750,6 +6751,11 @@ function requireProtectionOrRefuse(state, requiredChecks, branch) {
     throw new ProtectionMissingError(branch, reasons);
   }
   return state;
+}
+function warnAdminBypass(state, branch) {
+  if (state.enabled && state.enforceAdmins === false) {
+    log4.warn(`branch protection on '${branch}' lets administrators bypass the required checks`);
+  }
 }
 async function provisionProtection(args) {
   const branch = args.branch;
@@ -6787,6 +6793,51 @@ async function provisionStableProtection(args) {
   return probeProtection({ ...args, branch });
 }
 
+// src/cli/subcommands/scaffold-writer.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { readFile as readFile2, unlink as unlink2 } from "node:fs/promises";
+import { relative } from "node:path";
+var diskWriter = {
+  write: (path3, content) => atomicWriteFile(path3, content),
+  remove: (path3) => unlink2(path3)
+};
+var RecordingWriter = class {
+  planned = /* @__PURE__ */ new Map();
+  write(path3, content) {
+    this.planned.set(path3, content);
+    return Promise.resolve();
+  }
+  remove(path3) {
+    this.planned.set(path3, null);
+    return Promise.resolve();
+  }
+};
+async function describePlan(targetRoot, writer) {
+  const lines = [];
+  for (const [path3, content] of [...writer.planned].sort(([a], [b]) => a.localeCompare(b))) {
+    const rel = relative(targetRoot, path3);
+    const change = await classify(path3, content);
+    lines.push(`${change} ${rel}`);
+    if (change === "update" && content !== null) {
+      const diff = await exec("git", ["diff", "--no-index", "--", path3, "-"], { input: content, cwd: targetRoot });
+      if (diff.code !== 0 && diff.code !== 1) {
+        throw new Error(`scaffold --dry-run: git diff failed for ${rel}: ${diff.stderr.trim()}`);
+      }
+      lines.push(diff.stdout.trimEnd());
+    }
+  }
+  return lines.join("\n");
+}
+async function classify(path3, content) {
+  if (!existsSync4(path3)) {
+    return content === null ? "unchanged" : "create";
+  }
+  if (content === null) {
+    return "remove";
+  }
+  return await readFile2(path3, "utf8") === content ? "unchanged" : "update";
+}
+
 // src/shared/gate-config-names.ts
 var STRYKER_CONFIG_BASENAMES = [
   "stryker.conf.json",
@@ -6808,10 +6859,10 @@ var STRYKER_CONFIG_BASENAMES = [
 ];
 
 // src/shared/package-manager.ts
-import { existsSync as existsSync4 } from "node:fs";
+import { existsSync as existsSync5 } from "node:fs";
 import { join as join3 } from "node:path";
 function detectPackageManager(root) {
-  return existsSync4(join3(root, "pnpm-lock.yaml")) ? "pnpm" : "npm";
+  return existsSync5(join3(root, "pnpm-lock.yaml")) ? "pnpm" : "npm";
 }
 
 // src/git/exec-tools.ts
@@ -6933,8 +6984,18 @@ async function deriveRepo(gitClient, remote, cwd) {
 // src/git/gh-client.ts
 var log5 = createLogger("gh");
 var GhProtectionSchema = external_exports.object({
-  required_status_checks: external_exports.object({ strict: external_exports.boolean().optional(), contexts: external_exports.array(external_exports.string()).optional() }).nullish()
+  required_status_checks: external_exports.object({ strict: external_exports.boolean().optional(), contexts: external_exports.array(external_exports.string()).optional() }).nullish(),
+  enforce_admins: external_exports.object({ enabled: external_exports.boolean() }).nullish()
 });
+var GhBranchRulesSchema = external_exports.array(
+  external_exports.object({
+    type: external_exports.string(),
+    parameters: external_exports.object({
+      strict_required_status_checks_policy: external_exports.boolean().optional(),
+      required_status_checks: external_exports.array(external_exports.object({ context: external_exports.string() })).optional()
+    }).optional()
+  })
+);
 function parseGhJson(result, schema, where) {
   if (result.truncated) {
     throw new Error(
@@ -6956,7 +7017,42 @@ var DefaultGhClient = class {
     const cwd = opts?.cwd;
     return cwd != null && cwd.length > 0 ? { cwd } : {};
   }
+  /** Classic protection and branch rulesets, unioned: either source can require the checks. */
   async repoProtection(owner, repo, branch, opts) {
+    const classic = await this.classicProtection(owner, repo, branch, opts);
+    const rules = await this.rulesetChecks(owner, repo, branch, opts);
+    if (rules === void 0) {
+      return classic;
+    }
+    return {
+      ...classic,
+      enabled: true,
+      requiredStatusChecks: [.../* @__PURE__ */ new Set([...classic.requiredStatusChecks, ...rules.contexts])],
+      strictUpToDate: classic.strictUpToDate || rules.strict
+    };
+  }
+  /** Required-status-check rules from rulesets; undefined when none apply. */
+  async rulesetChecks(owner, repo, branch, opts) {
+    const path3 = `repos/${owner}/${repo}/rules/branches/${encodeURIComponent(branch)}`;
+    const r = await this.runner(["api", path3], this.execOpts(opts));
+    if (r.code !== 0) {
+      if (/404|Not Found/i.test(r.stderr)) {
+        return void 0;
+      }
+      throw ghApiFailure(path3, r);
+    }
+    const checks = parseGhJson(r, GhBranchRulesSchema, path3).filter(
+      (rule) => rule.type === "required_status_checks"
+    );
+    if (checks.length === 0) {
+      return void 0;
+    }
+    return {
+      contexts: checks.flatMap((rule) => (rule.parameters?.required_status_checks ?? []).map((c) => c.context)),
+      strict: checks.some((rule) => rule.parameters?.strict_required_status_checks_policy === true)
+    };
+  }
+  async classicProtection(owner, repo, branch, opts) {
     const path3 = `repos/${owner}/${repo}/branches/${branch}/protection`;
     const r = await this.runner(["api", path3], this.execOpts(opts));
     if (r.code !== 0) {
@@ -6974,10 +7070,12 @@ var DefaultGhClient = class {
     }
     const raw = GhProtectionSchema.parse(parseJson(r.stdout, path3));
     const rsc = raw.required_status_checks ?? null;
+    const enforceAdmins = raw.enforce_admins?.enabled;
     return {
       enabled: true,
       requiredStatusChecks: rsc?.contexts ?? [],
-      strictUpToDate: rsc?.strict === true
+      strictUpToDate: rsc?.strict === true,
+      ...enforceAdmins === void 0 ? {} : { enforceAdmins }
     };
   }
   async strengthenStatusChecks(owner, repo, branch, contexts, opts) {
@@ -7111,7 +7209,7 @@ function injectGateEnvIntoWorkflow(text, gateEnv) {
 }
 
 // src/verifier/deterministic/gate-contract.ts
-import { readFile as readFile2 } from "node:fs/promises";
+import { readFile as readFile3 } from "node:fs/promises";
 import { join as join4 } from "node:path";
 
 // src/shared/command-allowlist.ts
@@ -7318,7 +7416,7 @@ var GateContractSchema = external_exports.object({
 async function loadGateContract(rootAbs) {
   let raw;
   try {
-    raw = await readFile2(join4(rootAbs, GATE_CONTRACT_REL), "utf8");
+    raw = await readFile3(join4(rootAbs, GATE_CONTRACT_REL), "utf8");
   } catch (err) {
     if (isEnoent(err)) {
       return { state: "absent" };
@@ -7685,7 +7783,7 @@ function resolveNodeRuntimeDeclarations(declarations) {
 }
 
 // src/feature/store.ts
-import { access as access2, mkdir as mkdir4, readFile as readFile3, readdir, rename as rename2, rm, writeFile } from "node:fs/promises";
+import { access as access2, mkdir as mkdir4, readFile as readFile4, readdir, rename as rename2, rm, writeFile } from "node:fs/promises";
 import { join as join5 } from "node:path";
 
 // src/feature/schema.ts
@@ -8451,7 +8549,7 @@ var FeatureStore = class {
   async read(id) {
     let raw;
     try {
-      raw = JSON.parse(await readFile3(join5(this.dir(id), "state.json"), "utf8"));
+      raw = JSON.parse(await readFile4(join5(this.dir(id), "state.json"), "utf8"));
     } catch (error) {
       if (isEnoent(error)) {
         throw new Error(
@@ -8594,7 +8692,7 @@ var FeatureStore = class {
     const present = [];
     for (const [role, path3] of Object.entries(this.stagedPaths(id, attempt))) {
       try {
-        if ((await readFile3(path3, "utf8")).trim() !== "") {
+        if ((await readFile4(path3, "utf8")).trim() !== "") {
           present.push(role);
         }
       } catch (error) {
@@ -8616,7 +8714,7 @@ var FeatureStore = class {
     const invalid = {};
     for (const [role, path3] of Object.entries(this.stagedPaths(id, attempt))) {
       try {
-        const text = await readFile3(path3, "utf8");
+        const text = await readFile4(path3, "utf8");
         if (text.trim() === "") {
           missing.push(role);
           continue;
@@ -8705,8 +8803,8 @@ function renderLedger(run4, live = {}) {
 }
 
 // src/cli/subcommands/target-settings.ts
-import { mkdir as mkdir5, readFile as readFile4 } from "node:fs/promises";
-import { existsSync as existsSync5 } from "node:fs";
+import { readFile as readFile5 } from "node:fs/promises";
+import { existsSync as existsSync6 } from "node:fs";
 import { join as join6 } from "node:path";
 var log7 = createLogger("cli:target-settings");
 var FACTORY_TARGET_BASE_ALLOWLIST = [
@@ -8830,10 +8928,10 @@ async function readUserSettings(home) {
   }
 }
 async function readExistingSettings(path3) {
-  if (!existsSync5(path3)) {
+  if (!existsSync6(path3)) {
     return {};
   }
-  const raw = await readFile4(path3, "utf8");
+  const raw = await readFile5(path3, "utf8");
   const parsed = raw.trim().length > 0 ? JSON.parse(raw) : {};
   if (isObject(parsed)) {
     return parsed;
@@ -8844,11 +8942,12 @@ async function readExistingSettings(path3) {
   return {};
 }
 async function ensureTargetSettings(opts) {
+  const writer = opts.writer ?? diskWriter;
   const dir = join6(opts.targetRoot, ".claude");
   const path3 = join6(dir, "settings.json");
   const localPath = join6(dir, "settings.local.json");
-  const created = !existsSync5(path3);
-  const localCreated = !existsSync5(localPath);
+  const created = !existsSync6(path3);
+  const localCreated = !existsSync6(localPath);
   const [existing, existingLocal, user] = await Promise.all([
     readExistingSettings(path3),
     readExistingSettings(localPath),
@@ -8873,14 +8972,11 @@ async function ensureTargetSettings(opts) {
   });
   const localSettings = statusLine.settings;
   const localChanged = permissions.changed || statusLine.changed;
-  if (created || changed || localCreated || localChanged) {
-    await mkdir5(dir, { recursive: true });
-  }
   if (created || changed) {
-    await atomicWriteFile(path3, stringifyJson(settings));
+    await writer.write(path3, stringifyJson(settings));
   }
   if (localCreated || localChanged) {
-    await atomicWriteFile(localPath, stringifyJson(localSettings));
+    await writer.write(localPath, stringifyJson(localSettings));
   }
   return {
     settings,
@@ -8892,9 +8988,9 @@ async function ensureTargetSettings(opts) {
 }
 
 // src/cli/subcommands/scaffold-gates.ts
-import { existsSync as existsSync6, readdirSync, statSync } from "node:fs";
-import { mkdir as mkdir6, readFile as readFile6, writeFile as writeFile2 } from "node:fs/promises";
-import { dirname as dirname3, join as join7 } from "node:path";
+import { existsSync as existsSync7, readdirSync, statSync } from "node:fs";
+import { readFile as readFile7 } from "node:fs/promises";
+import { join as join7 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
 function hasTestSuffix(file) {
@@ -8970,7 +9066,7 @@ function skip(gate, reason) {
 // src/verifier/deterministic/tools.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { readFileSync as readFileSync4 } from "node:fs";
-import { access as access3, mkdtemp, readFile as readFile5, rm as rm2, symlink, unlink as unlink2 } from "node:fs/promises";
+import { access as access3, mkdtemp, readFile as readFile6, rm as rm2, symlink, unlink as unlink3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path2 from "node:path";
 
@@ -9257,7 +9353,7 @@ var DefaultStrykerTool = class _DefaultStrykerTool {
   async run(mutate, opts) {
     const reportPath = path2.join(opts.cwd, _DefaultStrykerTool.REPORT_PATH);
     try {
-      await unlink2(reportPath);
+      await unlink3(reportPath);
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
         const message = error instanceof Error ? error.message : String(error);
@@ -9281,7 +9377,7 @@ var DefaultStrykerTool = class _DefaultStrykerTool {
     );
     let raw;
     try {
-      raw = await readFile5(reportPath, "utf8");
+      raw = await readFile6(reportPath, "utf8");
     } catch {
       return { proc, report: { report: "absent" } };
     }
@@ -9384,7 +9480,7 @@ var DefaultCoverageTool = class _DefaultCoverageTool {
     }
     let raw;
     try {
-      raw = await readFile5(summaryPath, "utf8");
+      raw = await readFile6(summaryPath, "utf8");
     } catch {
       return { kind: "summary-missing" };
     }
@@ -9654,7 +9750,7 @@ var lintStrategy = {
 
 // src/cli/subcommands/scaffold-gates.ts
 function detectStack(targetRoot) {
-  const has = (f) => existsSync6(join7(targetRoot, f));
+  const has = (f) => existsSync7(join7(targetRoot, f));
   const hasPkg = has("package.json");
   const hasDeno = has("deno.json") || has("deno.jsonc");
   const hasNodeLock = has("pnpm-lock.yaml") || has("package-lock.json") || has("yarn.lock") || has("bun.lockb");
@@ -9670,7 +9766,7 @@ function detectStack(targetRoot) {
   return "custom";
 }
 async function readPackageJson(targetRoot) {
-  const raw = await readFile6(join7(targetRoot, "package.json"), "utf8");
+  const raw = await readFile7(join7(targetRoot, "package.json"), "utf8");
   try {
     return JSON.parse(raw);
   } catch (err) {
@@ -9684,9 +9780,9 @@ function stripJsoncComments(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 async function denoHasBuildTask(targetRoot) {
-  const jsonc = existsSync6(join7(targetRoot, "deno.jsonc"));
+  const jsonc = existsSync7(join7(targetRoot, "deno.jsonc"));
   const file = jsonc ? "deno.jsonc" : "deno.json";
-  const raw = await readFile6(join7(targetRoot, file), "utf8");
+  const raw = await readFile7(join7(targetRoot, file), "utf8");
   let parsed;
   try {
     parsed = JSON.parse(jsonc ? stripJsoncComments(raw) : raw);
@@ -9714,7 +9810,7 @@ var MUTATION_ROOT_CANDIDATES = [
 ];
 function hasMutableTs(targetRoot, root) {
   const abs = join7(targetRoot, root);
-  if (!existsSync6(abs) || !statSync(abs).isDirectory()) {
+  if (!existsSync7(abs) || !statSync(abs).isDirectory()) {
     return false;
   }
   const entries = readdirSync(abs, { recursive: true, encoding: "utf8" });
@@ -9733,7 +9829,7 @@ async function resolveNpm(opts) {
   if (!hasDep(pkg, "vitest")) {
     floor.push("test gate: no vitest dependency \u2014 install vitest");
   }
-  if (!existsSync6(join7(opts.targetRoot, "tsconfig.json"))) {
+  if (!existsSync7(join7(opts.targetRoot, "tsconfig.json"))) {
     floor.push("type gate: no tsconfig.json \u2014 add one");
   }
   if (pkg.scripts?.build === void 0) {
@@ -9743,7 +9839,7 @@ async function resolveNpm(opts) {
     throw new Error(`scaffold: gate contract below floor for stack 'npm':
   - ${floor.join("\n  - ")}`);
   }
-  const strykerResolvable = hasDep(pkg, "@stryker-mutator/core") || existsSync6(join7(opts.targetRoot, "node_modules", ".bin", "stryker"));
+  const strykerResolvable = hasDep(pkg, "@stryker-mutator/core") || existsSync7(join7(opts.targetRoot, "node_modules", ".bin", "stryker"));
   let mutation;
   if (opts.waiveMutation) {
     mutation = no("waived via --waive mutation");
@@ -9772,12 +9868,12 @@ async function resolveNpm(opts) {
     );
   }
   const eslintConfig = ESLINT_CONFIGS.some(
-    (c) => existsSync6(join7(opts.targetRoot, c)) || opts.projectedSeedFiles?.includes(c) === true
+    (c) => existsSync7(join7(opts.targetRoot, c)) || opts.projectedSeedFiles?.includes(c) === true
   );
   let lint;
   if (!eslintConfig) {
     lint = no("no eslint config");
-  } else if (hasDep(pkg, "eslint") || existsSync6(join7(opts.targetRoot, "node_modules", ".bin", "eslint"))) {
+  } else if (hasDep(pkg, "eslint") || existsSync7(join7(opts.targetRoot, "node_modules", ".bin", "eslint"))) {
     lint = yes;
   } else {
     lint = no("eslint config present but eslint not installed \u2014 install eslint and re-scaffold");
@@ -9853,7 +9949,7 @@ function withSeed(contract2, seed) {
   }
   return merged.data;
 }
-async function ensureGateContract(opts) {
+async function ensureGateContract(opts, writer = diskWriter) {
   const load = await loadGateContract(opts.targetRoot);
   if (load.state === "invalid") {
     throw invalidContractError(load.error);
@@ -9863,60 +9959,53 @@ async function ensureGateContract(opts) {
     const seeded = Object.keys(missingSeed(load.contract, opts.seed));
     const contract3 = withSeed(load.contract, opts.seed);
     if (seeded.length > 0) {
-      await writeFile2(dest, JSON.stringify(contract3, null, 2) + "\n", "utf8");
+      await writer.write(dest, JSON.stringify(contract3, null, 2) + "\n");
     }
     return { status: "present", seeded, stack: contract3.stack, contract: contract3 };
   }
   const contract2 = await resolveGateContract(opts);
-  await mkdir6(dirname3(dest), { recursive: true });
-  await writeFile2(dest, JSON.stringify(contract2, null, 2) + "\n", "utf8");
+  await writer.write(dest, JSON.stringify(contract2, null, 2) + "\n");
   return { status: "created", seeded: [], stack: contract2.stack, contract: contract2 };
 }
 
 // src/cli/subcommands/scaffold-lock.ts
 import { createHash as createHash2 } from "node:crypto";
-import { mkdir as mkdir7, readFile as readFile7, writeFile as writeFile3 } from "node:fs/promises";
-import { existsSync as existsSync7 } from "node:fs";
-import { dirname as dirname4, join as join8 } from "node:path";
+import { readFile as readFile8 } from "node:fs/promises";
+import { existsSync as existsSync8 } from "node:fs";
+import { join as join8 } from "node:path";
 var SCAFFOLD_LOCK_REL = ".factory/scaffold.lock";
 function sha256Hex(text) {
   return createHash2("sha256").update(text, "utf8").digest("hex");
 }
 async function loadScaffoldLock(targetRoot) {
   const path3 = join8(targetRoot, SCAFFOLD_LOCK_REL);
-  const empty = { version: 1, seeds: {}, managed: {} };
-  if (!existsSync7(path3)) {
-    return { lock: empty, existed: false, invalid: false };
+  const empty = { version: 1, managed: {} };
+  if (!existsSync8(path3)) {
+    return { lock: empty, existed: false, invalid: false, legacySeeds: false };
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(await readFile7(path3, "utf8"));
-    const version = typeof parsed === "object" && parsed !== null ? parsed.version : null;
-    if (version !== null && version !== void 0 && version !== 1) {
-      throw new UnsupportedLockVersionError(version);
-    }
-    const seeds = typeof parsed === "object" && parsed !== null ? parsed.seeds : null;
-    if (typeof seeds !== "object" || seeds === null) {
-      return { lock: empty, existed: true, invalid: true };
-    }
-    const readMap = (value) => {
-      const valid = {};
-      if (typeof value === "object" && value !== null) {
-        for (const [rel, hash] of Object.entries(value)) {
-          if (typeof hash === "string") {
-            valid[rel] = hash;
-          }
-        }
-      }
-      return valid;
-    };
-    const managed = parsed.managed;
-    return { lock: { version: 1, seeds: readMap(seeds), managed: readMap(managed) }, existed: true, invalid: false };
-  } catch (err) {
-    if (err instanceof UnsupportedLockVersionError) {
-      throw err;
-    }
-    return { lock: empty, existed: true, invalid: true };
+    parsed = JSON.parse(await readFile8(path3, "utf8"));
+  } catch {
+    return { lock: empty, existed: true, invalid: true, legacySeeds: false };
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || "version" in parsed && parsed.version === null) {
+    return { lock: empty, existed: true, invalid: true, legacySeeds: false };
+  }
+  const raw = parsed;
+  if (raw.version !== void 0 && raw.version !== 1) {
+    throw new UnsupportedLockVersionError(raw.version);
+  }
+  const managed = {};
+  if (typeof raw.managed === "object" && raw.managed !== null) {
+    for (const [rel, hash] of Object.entries(raw.managed)) {
+      if (typeof hash === "string") {
+        managed[rel] = hash;
+      }
+    }
+  }
+  const lock2 = typeof raw.plugin_version === "string" ? { version: 1, managed, plugin_version: raw.plugin_version } : { version: 1, managed };
+  return { lock: lock2, existed: true, invalid: false, legacySeeds: raw.seeds !== void 0 };
 }
 var UnsupportedLockVersionError = class extends Error {
   constructor(version) {
@@ -9926,21 +10015,12 @@ var UnsupportedLockVersionError = class extends Error {
     this.name = "UnsupportedLockVersionError";
   }
 };
-async function saveScaffoldLock(targetRoot, lock2) {
-  const path3 = join8(targetRoot, SCAFFOLD_LOCK_REL);
-  const sorted = (map) => {
-    const out = {};
-    for (const [rel, hash] of Object.entries(map).sort(([a], [b]) => a.localeCompare(b))) {
-      out[rel] = hash;
-    }
-    return out;
-  };
-  await mkdir7(dirname4(path3), { recursive: true });
-  await writeFile3(
-    path3,
-    JSON.stringify({ version: 1, seeds: sorted(lock2.seeds), managed: sorted(lock2.managed) }, null, 2) + "\n",
-    "utf8"
-  );
+function renderScaffoldLock(lock2) {
+  const managed = {};
+  for (const [rel, hash] of Object.entries(lock2.managed).sort(([a], [b]) => a.localeCompare(b))) {
+    managed[rel] = hash;
+  }
+  return JSON.stringify({ version: 1, managed, plugin_version: lock2.plugin_version }, null, 2) + "\n";
 }
 
 // src/cli/subcommands/scaffold.ts
@@ -9948,7 +10028,7 @@ var log8 = createLogger("scaffold");
 var HELP2 = `factory scaffold \u2014 prepare a repo for Factory v2
 
 Usage:
-  factory scaffold [--repo <owner/name>] [--provision] [--waive mutation|coverage] [--force-managed]
+  factory scaffold [--repo <owner/name>] [--provision] [--waive mutation|coverage] [--force-managed] [--dry-run]
 
 Writes the committed gate contract and CI workflows for the base branch: git.baseBranch,
 else develop when origin has it, else origin's default branch. Requires stable strict branch protection with the configured required
@@ -9962,6 +10042,8 @@ Options:
   --waive coverage     Explicitly waive coverage in a new gate contract.
   --force-managed      Re-adopt customized managed files. Never deletes a
                        customized stale workflow.
+  --dry-run            Write nothing and change no protection; print each file
+                       scaffold would create, update or remove, with diffs.
 
 Commit .factory/gates.json, .factory/scaffold.lock and generated workflows before
 creating a run. Existing valid contracts and customized seed configs are preserved.
@@ -9998,13 +10080,13 @@ var GITIGNORE_ENTRIES = [
   "reports/mutation/"
 ];
 function resolveTemplatesDir() {
-  let dir = dirname5(fileURLToPath(import.meta.url));
+  let dir = dirname3(fileURLToPath(import.meta.url));
   for (let i = 0; i < 6; i++) {
     const candidate = join9(dir, "templates");
-    if (existsSync8(join9(candidate, ".github", "workflows", "quality-gate.yml"))) {
+    if (existsSync9(join9(candidate, ".github", "workflows", "quality-gate.yml"))) {
       return candidate;
     }
-    const parent = dirname5(dir);
+    const parent = dirname3(dir);
     if (parent === dir) {
       break;
     }
@@ -10013,12 +10095,7 @@ function resolveTemplatesDir() {
   throw new Error("scaffold: could not locate the plugin templates/ directory");
 }
 var QUALITY_GATE_REL = ".github/workflows/quality-gate.yml";
-var LEGACY_E2E_EXAMPLE_HASHES = [
-  "2fcc468328b2070bd07ede3e524bf1bf33ec2957d2d0e9bef29302251a24356d",
-  "629824a48477223cfcef02bcb6c850aa9622d73d41c93bc3b76486831a98770e"
-];
 var MUTATION_NIGHTLY_REL = ".github/workflows/mutation-nightly.yml";
-var LEGACY_SHARD_TEST_REL = ".github/scripts/shard-mutation-scope.test.mjs";
 var STRYKER_SEED_REL = ".stryker.config.json";
 var CI_NET_RELS = [
   QUALITY_GATE_REL,
@@ -10036,93 +10113,52 @@ var TEMPLATE_MANIFEST = [
   { rel: "eslint.config.mjs", policy: "seed", nodeOnly: true },
   // e2e (Decision 39) — seed only; @playwright/test must already be a devDependency
   // (scaffold never installs packages) and the config's webServer.command is a TODO
-  // the project fills in. testDir here MUST match the engine's fixed E2E_TEST_DIR ("e2e") —
-  // and must STAY "./e2e" in any template edit: pristine auto-refresh propagates
-  // template changes into already-scaffolded repos, and the TCB's e2e write rule
-  // covers only the literal `e2e/` directory.
+  // the project fills in. testDir here matches the contract's default e2e dir ("e2e").
   { rel: "playwright.config.ts", policy: "seed", nodeOnly: true },
-  {
-    rel: "e2e/example.spec.ts",
-    policy: "seed",
-    nodeOnly: true,
-    legacySeedHashes: LEGACY_E2E_EXAMPLE_HASHES
-  }
+  { rel: "e2e/example.spec.ts", policy: "seed", nodeOnly: true }
 ];
-async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, transform) {
+async function applyTemplate(entry, ctx, transform) {
   const segs = entry.rel.split("/");
-  const src = join9(templatesDir, ...segs);
-  const dest = join9(targetRoot, ...segs);
-  if (!existsSync8(src)) {
+  const src = join9(ctx.templatesDir, ...segs);
+  const dest = join9(ctx.targetRoot, ...segs);
+  if (!existsSync9(src)) {
     log8.warn(`template missing, skipping: ${src}`);
     return;
   }
   const render = async () => {
-    const text = await readFile8(src, "utf8");
+    const text = await readFile9(src, "utf8");
     return transform ? transform(text) : text;
   };
-  if (!existsSync8(dest)) {
+  if (!existsSync9(dest)) {
     const rendered2 = await render();
-    await mkdir8(dirname5(dest), { recursive: true });
-    await writeFile4(dest, rendered2, "utf8");
-    if (lock2) {
-      const map = entry.policy === "seed" ? lock2.seeds : lock2.managed;
-      map[entry.rel] = sha256Hex(rendered2);
-      lock2.dirty = true;
+    await ctx.writer.write(dest, rendered2);
+    if (entry.policy === "managed") {
+      ctx.lock.managed[entry.rel] = sha256Hex(rendered2);
+      ctx.lock.dirty = true;
     }
-    lists.created.push(entry.rel);
+    ctx.lists.created.push(entry.rel);
     return;
   }
   if (entry.policy === "seed") {
-    const recorded = lock2?.seeds[entry.rel];
-    const destText2 = await readFile8(dest, "utf8");
-    const destHash = sha256Hex(destText2);
-    if (recorded !== void 0) {
-      if (destHash === recorded) {
-        const rendered2 = await render();
-        if (rendered2 === destText2) {
-          lists.present.push(entry.rel);
-          return;
-        }
-        await writeFile4(dest, rendered2, "utf8");
-        if (lock2) {
-          lock2.seeds[entry.rel] = sha256Hex(rendered2);
-          lock2.dirty = true;
-        }
-        lists.updated.push(entry.rel);
-        return;
-      }
-    }
-    if (lock2 !== void 0 && entry.legacySeedHashes?.includes(destHash) === true) {
-      const rendered2 = await render();
-      if (rendered2 !== destText2) {
-        await writeFile4(dest, rendered2, "utf8");
-        lists.updated.push(entry.rel);
-      } else {
-        lists.present.push(entry.rel);
-      }
-      lock2.seeds[entry.rel] = sha256Hex(rendered2);
-      lock2.dirty = true;
-      return;
-    }
-    lists.present.push(entry.rel);
+    ctx.lists.present.push(entry.rel);
     return;
   }
-  const [rendered, destText] = await Promise.all([render(), readFile8(dest, "utf8")]);
+  const [rendered, destText] = await Promise.all([render(), readFile9(dest, "utf8")]);
   const renderedHash = sha256Hex(rendered);
-  if (lock2 && lock2.managed[entry.rel] !== renderedHash) {
-    lock2.managed[entry.rel] = renderedHash;
-    lock2.dirty = true;
+  if (ctx.lock.managed[entry.rel] !== renderedHash) {
+    ctx.lock.managed[entry.rel] = renderedHash;
+    ctx.lock.dirty = true;
   }
   if (rendered === destText) {
-    lists.present.push(entry.rel);
+    ctx.lists.present.push(entry.rel);
     return;
   }
-  await writeFile4(dest, rendered, "utf8");
-  lists.updated.push(entry.rel);
+  await ctx.writer.write(dest, rendered);
+  ctx.lists.updated.push(entry.rel);
 }
 async function readWorkflowFacts(targetRoot) {
   const pnpm = detectPackageManager(targetRoot) === "pnpm";
-  const raw = await readFile8(join9(targetRoot, "package.json"), "utf8");
+  const raw = await readFile9(join9(targetRoot, "package.json"), "utf8");
   let pkg;
   try {
     pkg = JSON.parse(raw);
@@ -10130,11 +10166,11 @@ async function readWorkflowFacts(targetRoot) {
     throw new Error(`scaffold: package.json is not valid JSON: ${err.message}`);
   }
   const declarations = {};
-  if (existsSync8(join9(targetRoot, NODE_VERSION_FILE))) {
-    declarations.nodeVersion = await readFile8(join9(targetRoot, NODE_VERSION_FILE), "utf8");
+  if (existsSync9(join9(targetRoot, NODE_VERSION_FILE))) {
+    declarations.nodeVersion = await readFile9(join9(targetRoot, NODE_VERSION_FILE), "utf8");
   }
-  if (existsSync8(join9(targetRoot, NVMRC_FILE))) {
-    declarations.nvmrc = await readFile8(join9(targetRoot, NVMRC_FILE), "utf8");
+  if (existsSync9(join9(targetRoot, NVMRC_FILE))) {
+    declarations.nvmrc = await readFile9(join9(targetRoot, NVMRC_FILE), "utf8");
   }
   if (typeof pkg.engines === "object" && pkg.engines !== null && Object.hasOwn(pkg.engines, "node")) {
     declarations.enginesNode = pkg.engines.node;
@@ -10154,21 +10190,21 @@ async function readWorkflowFacts(targetRoot) {
   declarations.packageJsonRuntimeShadows = packageJsonRuntimeShadows;
   return {
     packageManager: pnpm ? "pnpm" : "npm",
-    hasLockfile: pnpm || existsSync8(join9(targetRoot, "package-lock.json")),
+    hasLockfile: pnpm || existsSync9(join9(targetRoot, "package-lock.json")),
     scripts: pkg.scripts ?? {},
     hasNextDep: pkg.dependencies?.next !== void 0 || pkg.devDependencies?.next !== void 0,
     nodeRuntime: resolveNodeRuntimeDeclarations(declarations)
   };
 }
-async function ensureIgnoreFile(root, filename, entries, lists) {
+async function ensureIgnoreFile(root, filename, entries, lists, writer) {
   const path3 = join9(root, filename);
-  const rel = relative(root, path3);
-  if (!existsSync8(path3)) {
-    await writeFile4(path3, entries.join("\n") + "\n", "utf8");
+  const rel = relative2(root, path3);
+  if (!existsSync9(path3)) {
+    await writer.write(path3, entries.join("\n") + "\n");
     lists.created.push(rel);
     return;
   }
-  const current = await readFile8(path3, "utf8");
+  const current = await readFile9(path3, "utf8");
   const lines = current.split("\n");
   const missing = [];
   let header;
@@ -10191,11 +10227,11 @@ async function ensureIgnoreFile(root, filename, entries, lists) {
     return;
   }
   const sep2 = current.endsWith("\n") ? "" : "\n";
-  await writeFile4(path3, current + sep2 + missing.join("\n") + "\n", "utf8");
+  await writer.write(path3, current + sep2 + missing.join("\n") + "\n");
   lists.present.push(rel);
 }
-async function ensureGitignore(root, lists) {
-  await ensureIgnoreFile(root, ".gitignore", GITIGNORE_ENTRIES, lists);
+async function ensureGitignore(root, lists, writer) {
+  await ensureIgnoreFile(root, ".gitignore", GITIGNORE_ENTRIES, lists, writer);
 }
 var PRETTIERIGNORE_ENTRIES = [
   "# factory plugin: generated bundle (esbuild output, not hand-formatted)",
@@ -10205,8 +10241,8 @@ var PRETTIERIGNORE_ENTRIES = [
   MUTATION_NIGHTLY_REL,
   ".factory/"
 ];
-async function ensurePrettierignore(root, lists) {
-  await ensureIgnoreFile(root, ".prettierignore", PRETTIERIGNORE_ENTRIES, lists);
+async function ensurePrettierignore(root, lists, writer) {
+  await ensureIgnoreFile(root, ".prettierignore", PRETTIERIGNORE_ENTRIES, lists, writer);
 }
 function contractSeed(config) {
   return {
@@ -10230,7 +10266,7 @@ function managedTransform(rel, contract2, facts, baseBranch) {
   }
   return void 0;
 }
-async function preflightManagedFiles(opts, lock2, contract2) {
+async function preflightManagedFiles(opts, lock2, contract2, lockInvalid) {
   if (contract2.stack !== "npm") {
     return void 0;
   }
@@ -10246,10 +10282,10 @@ async function preflightManagedFiles(opts, lock2, contract2) {
     const dest = join9(opts.targetRoot, ...segs);
     const src = join9(opts.templatesDir, ...segs);
     if (entry.rel === MUTATION_NIGHTLY_REL && !contract2.gates.mutation.contracted) {
-      if (!existsSync8(dest)) {
+      if (!existsSync9(dest)) {
         continue;
       }
-      const destHash = sha256Hex(await readFile8(dest, "utf8"));
+      const destHash = sha256Hex(await readFile9(dest, "utf8"));
       if (destHash === lock2.managed[entry.rel]) {
         staleNightlyHash = destHash;
       } else {
@@ -10257,12 +10293,12 @@ async function preflightManagedFiles(opts, lock2, contract2) {
       }
       continue;
     }
-    if (!existsSync8(dest) || !existsSync8(src)) {
+    if (!existsSync9(dest) || !existsSync9(src)) {
       continue;
     }
-    const destText = await readFile8(dest, "utf8");
+    const destText = await readFile9(dest, "utf8");
     const transform = managedTransform(entry.rel, contract2, facts, opts.baseBranch);
-    const text = await readFile8(src, "utf8");
+    const text = await readFile9(src, "utf8");
     const rendered = transform ? transform(text) : text;
     if (destText === rendered) {
       continue;
@@ -10287,44 +10323,88 @@ async function preflightManagedFiles(opts, lock2, contract2) {
   }
   const allConflicts = nightlyConflict ? [...conflicts, MUTATION_NIGHTLY_REL] : conflicts;
   throw new UsageError(
-    `files_conflict: managed file(s) differ from both the shipped template and the recorded scaffold hash: ${allConflicts.join(", ")}. Nothing was written (no seeds, gate contract, lock, or protection changes). Managed files are plugin-authored by contract \u2014 restore them (git checkout) or pass --force-managed to overwrite them with the plugin template and re-record their hashes.` + (nightlyConflict ? ` ${nightlyNote}` : "")
+    `files_conflict: managed file(s) differ from both the shipped template and the recorded scaffold hash: ${allConflicts.join(", ")}. Nothing was written (no seeds, gate contract, lock, or protection changes). Managed files are plugin-authored by contract \u2014 restore them (git checkout) or pass --force-managed to overwrite them with the plugin template and re-record their hashes.` + (nightlyConflict ? ` ${nightlyNote}` : "") + (lockInvalid ? ` ${SCAFFOLD_LOCK_REL} is unreadable, so every managed file reads as customized; restore the lock from git or pass --force-managed.` : "")
   );
 }
-async function removeStaleNightly(targetRoot, expectedHash, lists, lock2) {
+async function removeStaleNightly(targetRoot, expectedHash, lists, lock2, writer = diskWriter) {
   const dest = join9(targetRoot, ...MUTATION_NIGHTLY_REL.split("/"));
-  const current = sha256Hex(await readFile8(dest, "utf8"));
+  const current = sha256Hex(await readFile9(dest, "utf8"));
   if (current !== expectedHash) {
     throw new Error(
       `scaffold: ${MUTATION_NIGHTLY_REL} changed since preflight \u2014 not deleting; re-run factory scaffold`
     );
   }
-  await unlink3(dest);
+  await writer.remove(dest);
   Reflect.deleteProperty(lock2.managed, MUTATION_NIGHTLY_REL);
   lock2.dirty = true;
   lists.removed.push(MUTATION_NIGHTLY_REL);
 }
+async function refuseUnsupportedPackageManager(targetRoot) {
+  const has = (f) => existsSync9(join9(targetRoot, f));
+  const unsupported = ["yarn.lock", "bun.lockb", "bun.lock"].filter(has);
+  if (unsupported.length > 0 && !has("pnpm-lock.yaml") && !has("package-lock.json")) {
+    throw new UsageError(
+      `unsupported package manager: found ${unsupported.join(", ")}; Factory supports npm and pnpm only`
+    );
+  }
+  if (detectPackageManager(targetRoot) !== "pnpm") {
+    return;
+  }
+  const pkg = JSON.parse(await readFile9(join9(targetRoot, "package.json"), "utf8"));
+  if (typeof pkg.packageManager !== "string" || !pkg.packageManager.startsWith("pnpm@")) {
+    throw new UsageError(
+      'pnpm-lock.yaml found but package.json has no "packageManager": "pnpm@<version>" field; the CI setup needs it to install pnpm. Add it (`corepack use pnpm@<version>` writes it) and re-run.'
+    );
+  }
+}
 async function runScaffold(opts) {
   const lists = { created: [], present: [], updated: [], removed: [] };
-  const isNodePackage = existsSync8(join9(opts.targetRoot, "package.json"));
-  const pkg = isNodePackage ? JSON.parse(await readFile8(join9(opts.targetRoot, "package.json"), "utf8")) : void 0;
+  const writer = opts.writer ?? diskWriter;
+  const dryRun = opts.writer instanceof RecordingWriter;
+  const isNodePackage = existsSync9(join9(opts.targetRoot, "package.json"));
+  const pkg = isNodePackage ? JSON.parse(await readFile9(join9(opts.targetRoot, "package.json"), "utf8")) : void 0;
   const hasPlaywright = pkg?.dependencies?.["@playwright/test"] !== void 0 || pkg?.devDependencies?.["@playwright/test"] !== void 0;
   const lockLoad = await loadScaffoldLock(opts.targetRoot);
+  const previousVersion = lockLoad.lock.plugin_version;
+  if (lockLoad.existed && previousVersion !== opts.pluginVersion) {
+    log8.info(
+      `${SCAFFOLD_LOCK_REL} was written by plugin ${previousVersion ?? "(unknown)"}; this is ${opts.pluginVersion ?? "(unknown)"}`
+    );
+  }
   const lock2 = {
-    seeds: { ...lockLoad.lock.seeds },
     managed: { ...lockLoad.lock.managed },
-    dirty: lockLoad.invalid
+    dirty: lockLoad.invalid || lockLoad.legacySeeds || lockLoad.existed && previousVersion !== opts.pluginVersion
   };
+  const ctx = { templatesDir: opts.templatesDir, targetRoot: opts.targetRoot, lists, lock: lock2, writer };
   const projectedSeedFiles = TEMPLATE_MANIFEST.filter(
-    (e) => e.policy === "seed" && (e.nodeOnly !== true || isNodePackage) && existsSync8(join9(opts.templatesDir, ...e.rel.split("/"))) && !existsSync8(join9(opts.targetRoot, ...e.rel.split("/")))
+    (e) => e.policy === "seed" && (e.nodeOnly !== true || isNodePackage) && existsSync9(join9(opts.templatesDir, ...e.rel.split("/"))) && !existsSync9(join9(opts.targetRoot, ...e.rel.split("/")))
   ).map((e) => e.rel);
-  const preflightContract = await preflightGateContract({
+  const contractOptions = {
     targetRoot: opts.targetRoot,
     seed: contractSeed(opts.config),
     waiveMutation: opts.waiveMutation === true,
     waiveCoverage: opts.waiveCoverage === true,
     projectedSeedFiles
-  });
-  const staleNightlyHash = await preflightManagedFiles(opts, lock2, preflightContract);
+  };
+  const preflightContract = await preflightGateContract(contractOptions);
+  if (isNodePackage && preflightContract.stack === "npm") {
+    await refuseUnsupportedPackageManager(opts.targetRoot);
+  }
+  const staleNightlyHash = await preflightManagedFiles(opts, lock2, preflightContract, lockLoad.invalid);
+  const branch = opts.baseBranch;
+  const required = effectiveProfiles(opts.config.git, requiredCheckExtras(preflightContract)).run;
+  let state = await probeProtection({ ghClient: opts.ghClient, owner: opts.owner, repo: opts.repo, branch });
+  let protectionRefusal;
+  if (dryRun) {
+    try {
+      requireProtectionOrRefuse(state, required, branch);
+    } catch (err) {
+      protectionRefusal = err.message;
+    }
+  } else if (!opts.provision) {
+    requireProtectionOrRefuse(state, required, branch);
+  }
+  warnAdminBypass(state, branch);
   let lockReported = false;
   const reportLock = (saved) => {
     if (lockReported) {
@@ -10347,8 +10427,8 @@ async function runScaffold(opts) {
     if (!lock2.dirty) {
       return;
     }
-    const toSave = { version: 1, seeds: lock2.seeds, managed: lock2.managed };
-    await saveScaffoldLock(opts.targetRoot, toSave);
+    const toSave = opts.pluginVersion === void 0 ? { version: 1, managed: lock2.managed } : { version: 1, managed: lock2.managed, plugin_version: opts.pluginVersion };
+    await writer.write(join9(opts.targetRoot, SCAFFOLD_LOCK_REL), renderScaffoldLock(toSave));
     lock2.dirty = false;
     reportLock(true);
   };
@@ -10363,16 +10443,11 @@ async function runScaffold(opts) {
     if (entry.nodeOnly === true && !isNodePackage) {
       continue;
     }
-    await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock2);
+    await applyTemplate(entry, ctx);
   }
   await persistLock();
   reportLock(false);
-  const gates = await ensureGateContract({
-    targetRoot: opts.targetRoot,
-    seed: contractSeed(opts.config),
-    waiveMutation: opts.waiveMutation === true,
-    waiveCoverage: opts.waiveCoverage === true
-  });
+  const gates = await ensureGateContract(contractOptions, writer);
   if (gates.seeded.length > 0) {
     lists.updated.push(GATE_CONTRACT_REL);
     log8.info(
@@ -10387,7 +10462,7 @@ async function runScaffold(opts) {
     lists.present.push(GATE_CONTRACT_REL);
   }
   if (isNodePackage) {
-    const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync8(join9(opts.targetRoot, b)));
+    const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync9(join9(opts.targetRoot, b)));
     const others = present.filter((b) => b !== STRYKER_SEED_REL);
     if (others.length > 0) {
       log8.warn(
@@ -10397,23 +10472,13 @@ async function runScaffold(opts) {
       const roots = mutationRoots(gates.contract);
       const includes = roots.map((r) => `"${r}/**/*.ts"`).join(",\n        ");
       const entry = nonNull(TEMPLATE_MANIFEST.find((e) => e.rel === STRYKER_SEED_REL));
-      await applyTemplate(
-        entry,
-        opts.templatesDir,
-        opts.targetRoot,
-        lists,
-        lock2,
-        (text) => text.replace('"src/**/*.ts"', includes)
-      );
-      await persistLock();
+      await applyTemplate(entry, ctx, (text) => text.replace('"src/**/*.ts"', includes));
     }
   }
   if (gates.contract.stack === "npm") {
     const facts = await readWorkflowFacts(opts.targetRoot);
-    const legacyShardTest = join9(opts.targetRoot, ...LEGACY_SHARD_TEST_REL.split("/"));
-    if (existsSync8(legacyShardTest)) {
-      await rm3(legacyShardTest);
-      lists.updated.push(LEGACY_SHARD_TEST_REL);
+    if (!facts.hasLockfile) {
+      log8.info("no committed lockfile: the CI audit step is off until one is committed");
     }
     for (const entry of TEMPLATE_MANIFEST) {
       if (!CI_NET_RELS.includes(entry.rel)) {
@@ -10422,20 +10487,19 @@ async function runScaffold(opts) {
       if (entry.rel === MUTATION_NIGHTLY_REL && !gates.contract.gates.mutation.contracted) {
         continue;
       }
-      const transform = managedTransform(entry.rel, gates.contract, facts, opts.baseBranch);
-      await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock2, transform);
+      await applyTemplate(entry, ctx, managedTransform(entry.rel, gates.contract, facts, opts.baseBranch));
     }
     await persistLock();
     if (!gates.contract.gates.mutation.contracted && staleNightlyHash !== void 0) {
-      await removeStaleNightly(opts.targetRoot, staleNightlyHash, lists, lock2);
+      await removeStaleNightly(opts.targetRoot, staleNightlyHash, lists, lock2, writer);
     }
-    await persistLock();
-    await ensurePrettierignore(opts.targetRoot, lists);
+    await ensurePrettierignore(opts.targetRoot, lists, writer);
   } else {
     log8.info(
       `skipping the CI net (${CI_NET_RELS.join(", ")}) \u2014 the quality-gate workflow renders for npm-stack repos only; stack '${gates.stack}' relies on the local GateRunner`
     );
   }
+  await persistLock();
   if (lists.updated.length > 0) {
     log8.info(`auto-updated ${lists.updated.length} outdated scaffold file(s): ${lists.updated.join(", ")}`);
   }
@@ -10447,24 +10511,22 @@ async function runScaffold(opts) {
       "property-based testing: fast-check not installed \u2014 consider 'npm i -D fast-check' so the test-writer can write property tests (advisory only)"
     );
   }
-  await ensureGitignore(opts.targetRoot, lists);
+  await ensureGitignore(opts.targetRoot, lists, writer);
   const settings = await ensureTargetSettings({
     targetRoot: opts.targetRoot,
     dataDirRules: opts.dataDirRules,
     packageManager: detectPackageManager(opts.targetRoot),
-    pluginRoot: dirname5(opts.templatesDir),
-    home: opts.home
+    pluginRoot: dirname3(opts.templatesDir),
+    home: opts.home,
+    writer
   });
-  const settingsRel = relative(opts.targetRoot, settings.path);
+  const settingsRel = relative2(opts.targetRoot, settings.path);
   if (settings.created) {
     lists.created.push(settingsRel);
   } else {
     lists.present.push(settingsRel);
   }
-  const branch = opts.baseBranch;
-  const required = effectiveProfiles(opts.config.git, requiredCheckExtras(gates.contract)).run;
-  let state = await probeProtection({ ghClient: opts.ghClient, owner: opts.owner, repo: opts.repo, branch });
-  if (opts.provision) {
+  if (opts.provision && !dryRun) {
     state = await provisionStableProtection({
       ghClient: opts.ghClient,
       owner: opts.owner,
@@ -10473,9 +10535,8 @@ async function runScaffold(opts) {
       requiredChecks: required,
       provision: true
     });
+    requireProtectionOrRefuse(state, required, branch);
   }
-  requireProtectionOrRefuse(state, required, branch);
-  const provisioned = opts.provision;
   return {
     repo: `${opts.owner}/${opts.repo}`,
     files_created: lists.created,
@@ -10486,7 +10547,8 @@ async function runScaffold(opts) {
       enabled: state.enabled,
       strict_up_to_date: state.strictUpToDate,
       required_status_checks: state.requiredStatusChecks,
-      provisioned
+      provisioned: opts.provision && !dryRun,
+      ...protectionRefusal === void 0 ? {} : { refusal: protectionRefusal }
     },
     settings: {
       created: settings.created,
@@ -10507,8 +10569,8 @@ async function resolveScaffoldRepo(args, overrides = {}) {
 }
 async function run2(argv) {
   const args = parseArgs(argv, {
-    booleans: ["provision", "force-managed"],
-    allowed: ["repo", "provision", "waive", "force-managed"]
+    booleans: ["provision", "force-managed", "dry-run"],
+    allowed: ["repo", "provision", "waive", "force-managed", "dry-run", "help", "h"]
   });
   if (args.flag("help") === true) {
     return emitHelp(HELP2);
@@ -10522,9 +10584,13 @@ async function run2(argv) {
   const { owner, repo } = await resolveScaffoldRepo(args);
   const dataDir = resolveDataDir();
   const config = loadConfig();
+  const templatesDir = resolveTemplatesDir();
+  const recorder = args.flag("dry-run") === true ? new RecordingWriter() : void 0;
   const report = await runScaffold({
     targetRoot: process.cwd(),
-    templatesDir: resolveTemplatesDir(),
+    templatesDir,
+    pluginVersion: await readPluginVersion(dirname3(templatesDir)),
+    ...recorder === void 0 ? {} : { writer: recorder },
     owner,
     repo,
     config,
@@ -10539,8 +10605,31 @@ async function run2(argv) {
     waiveCoverage: waived.includes("coverage"),
     forceManaged: args.flag("force-managed") === true
   });
-  emitJson(report);
+  if (recorder === void 0) {
+    emitJson(report);
+    return EXIT.OK;
+  }
+  const plan = await describePlan(process.cwd(), recorder);
+  emitLine(plan === "" ? "nothing to write" : plan);
+  const refusal = report.protection.refusal;
+  if (refusal === void 0) {
+    emitLine(`protection on '${report.repo}': sufficient`);
+  } else if (args.flag("provision") === true) {
+    emitLine(`protection: --provision would create or strengthen it:
+${refusal}`);
+  } else {
+    emitLine(`protection: a real run would refuse:
+${refusal}`);
+  }
   return EXIT.OK;
+}
+async function readPluginVersion(pluginRoot) {
+  const path3 = join9(pluginRoot, ".claude-plugin", "plugin.json");
+  const raw = JSON.parse(await readFile9(path3, "utf8"));
+  if (typeof raw.version !== "string") {
+    throw new Error(`${path3} has no version string`);
+  }
+  return raw.version;
 }
 async function hasActiveFeatureRun(dataDir, repo) {
   return (await new FeatureStore(dataDir).list()).some((run4) => run4.repo === repo && !terminal(run4));
@@ -10612,7 +10701,7 @@ function specBuildDir(root, repo, issueNumber) {
 }
 
 // src/quota/usage-source.ts
-import { existsSync as existsSync9, readFileSync as readFileSync5 } from "node:fs";
+import { existsSync as existsSync10, readFileSync as readFileSync5 } from "node:fs";
 import { join as join11 } from "node:path";
 var log9 = createLogger("quota:usage");
 var STALE_CEILING_SECONDS = 3600;
@@ -10709,7 +10798,7 @@ var StatuslineUsageSignal = class {
       return unavailable("usage-cache-missing");
     }
     const file = usageCachePath(dataDir);
-    if (!existsSync9(file)) {
+    if (!existsSync10(file)) {
       log9.warn(`usage-cache.json not found at ${file}; emitting unavailable sentinel`);
       return unavailable("usage-cache-missing");
     }
@@ -10810,7 +10899,7 @@ function evaluate(reading, config, nowEpoch2) {
 }
 
 // src/spec/store.ts
-import { readFile as readFile9, readdir as readdir2, rm as rm4 } from "node:fs/promises";
+import { readFile as readFile10, readdir as readdir2, rm as rm3 } from "node:fs/promises";
 import { join as join12 } from "node:path";
 var log10 = createLogger("spec:store");
 var SPEC_MD_FILE = "spec.md";
@@ -10902,7 +10991,7 @@ var SpecStore = class {
       return false;
     }
     for (const specId of matches) {
-      await rm4(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
+      await rm3(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
     }
     log10.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
     return true;
@@ -10910,7 +10999,7 @@ var SpecStore = class {
   /** Read + validate the request for a known `(repo, spec_id)`. */
   async read(repo, specId) {
     const dir = specDir(this.dataDir, repo, specId);
-    const tasksRaw = await readFile9(join12(dir, TASKS_FILE), "utf8");
+    const tasksRaw = await readFile10(join12(dir, TASKS_FILE), "utf8");
     const tasks = parseSpecTasks(parseJson(tasksRaw, join12(dir, TASKS_FILE)));
     const meta = await this.readMeta(dir);
     return parseSpecManifest({
@@ -10958,7 +11047,7 @@ var SpecStore = class {
     };
   }
   async readMeta(dir) {
-    const raw = await readFile9(join12(dir, META_FILE), "utf8");
+    const raw = await readFile10(join12(dir, META_FILE), "utf8");
     const parsed = parseJson(raw, join12(dir, META_FILE));
     const meta = parsed !== null && typeof parsed === "object" ? parsed : {};
     const issueNumber = typeof meta.issue_number === "number" ? meta.issue_number : 0;
@@ -11057,8 +11146,8 @@ var RealGhClient = class {
 };
 
 // src/spec/build.ts
-import { dirname as dirname6, join as join13 } from "node:path";
-import { readFile as readFile10, rm as rm5 } from "node:fs/promises";
+import { dirname as dirname4, join as join13 } from "node:path";
+import { readFile as readFile11, rm as rm4 } from "node:fs/promises";
 
 // src/spec/review.ts
 var REVIEW_DIMENSION_COUNT = 6;
@@ -11149,9 +11238,9 @@ var BRIEF_TASK = {
 };
 async function dispatch(spawn2, repo, task, resultPath) {
   const { context, ...pin } = spawn2;
-  const briefPath = join13(dirname6(resultPath), `${spawn2.role}.brief.md`);
+  const briefPath = join13(dirname4(resultPath), `${spawn2.role}.brief.md`);
   const shape = spawn2.role === "spec-reviewer" ? "ReviewVerdict" : "GenerateResult";
-  await rm5(resultPath, { force: true });
+  await rm4(resultPath, { force: true });
   await atomicWriteFile(
     briefPath,
     [
@@ -11291,7 +11380,7 @@ var MissingOutputError = class extends Error {
 };
 async function readResult(path3) {
   try {
-    return await readFile10(path3, "utf8");
+    return await readFile11(path3, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
       return void 0;
@@ -11621,7 +11710,7 @@ var specCommand = {
 };
 
 // src/feature/cli.ts
-import { readFile as readFile11, realpath as realpath2 } from "node:fs/promises";
+import { readFile as readFile12, realpath as realpath2 } from "node:fs/promises";
 import { join as join17 } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -13341,7 +13430,7 @@ var GateRunner = class {
 
 // src/feature/test-evidence.ts
 import { stripVTControlCharacters } from "node:util";
-import { dirname as dirname7, isAbsolute, normalize, relative as relative2, resolve as resolve2 } from "node:path";
+import { dirname as dirname5, isAbsolute, normalize, relative as relative3, resolve as resolve2 } from "node:path";
 var LOAD_FAILURE = /^Error: (?:Cannot find (?:module|package) '([^']+)' imported from '([^']+)'\.?|Failed to resolve import "([^"]+)" from "([^"]+)"\. Does the file exist\?)$/gm;
 function failedTestFiles(proc) {
   const output = stripVTControlCharacters(`${proc.stdout}
@@ -13456,7 +13545,7 @@ function declaredModule(failure, root, files, aliases) {
       return void 0;
     }
     const importer = resolve2(root, failure.importer);
-    targets = [relative2(root, resolve2(dirname7(importer), failure.specifier))];
+    targets = [relative3(root, resolve2(dirname5(importer), failure.specifier))];
   } else {
     targets = aliases ? aliasTargets(failure.specifier, aliases).map((target) => normalize(target)) : [];
   }
@@ -14213,6 +14302,7 @@ async function assertFeatureEnvironment(spec, repo, config, baseBranch, gh = new
   }
   const protection = await gh.repoProtection(owner, name, baseBranch);
   requireProtectionOrRefuse(protection, effectiveProfiles(config.git, requiredCheckExtras(contract2)).run, baseBranch);
+  warnAdminBypass(protection, baseBranch);
 }
 
 // src/feature/cli.ts
@@ -14351,7 +14441,7 @@ function featureCommand(name) {
           throw new Error("generate and review a fresh v2 spec first");
         }
         let spec = validateFeatureSpec(
-          JSON.parse(await readFile11(join17(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
+          JSON.parse(await readFile12(join17(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
         );
         const currentPrd = await new RealGhClient({ bodyMaxBytes: config.spec.prdBodyMaxBytes }).fetchPrd(issue, {
           repo
@@ -14488,7 +14578,7 @@ async function busy(fn) {
 }
 
 // src/cli/subcommands/statusline.ts
-import { readdir as readdir3, rm as rm6, stat } from "node:fs/promises";
+import { readdir as readdir3, rm as rm5, stat } from "node:fs/promises";
 import { join as join18 } from "node:path";
 
 // src/shared/stdin.ts
@@ -14572,7 +14662,7 @@ async function removeStaleTemps(dataDir, now) {
       }
       const file = join18(dataDir, name);
       if (now * 1e3 - (await stat(file)).mtimeMs > 6e4) {
-        await rm6(file, { force: true });
+        await rm5(file, { force: true });
       }
     }
   } catch {

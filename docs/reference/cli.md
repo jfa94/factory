@@ -21,7 +21,7 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 | `factory state --run <id> [--ledger]`                                                                        | Print run state as JSON, or the Markdown audit ledger.                      |
 | `factory state --list`                                                                                       | List readable v2 runs.                                                      |
 | `factory debug create --base <ref> [--ignore-quota]`                                                         | Review and repair a clean committed diff; ends ready for review.            |
-| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed]`                              | Write the gate contract and managed workflows; check branch protection.     |
+| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed] [--dry-run]`                    | Write the gate contract and managed workflows; check branch protection.     |
 | `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`                                          | Inspect or edit the global config overlay.                                  |
 | `factory statusline`                                                                                         | Statusline writer: caches piped rate limits and shows feature progress.     |
 | `factory wait --seconds <n>`                                                                                 | Sleep n seconds (1–3600), then exit 0; the runner's `wait` timer.           |
@@ -177,11 +177,12 @@ creates a single TDD-exempt task covering the changed files, uses ship mode
 | `--provision`                | Create or strengthen strict protection on the base branch (external write).   |
 | `--waive mutation\|coverage` | Record the gate as waived in a new gate contract instead of refusing.         |
 | `--force-managed`            | Re-adopt customized managed files. Never deletes a customized stale workflow. |
+| `--dry-run`                  | Print planned creates, updates (with diffs), removes and the protection result; write nothing. |
 
 Scaffold renders the PR trigger and the manual mutation checkout from the resolved
 base branch. Mutation runs on every PR targeting that branch. Playwright configs
 and example tests are seeded only when the target declares `@playwright/test`.
-Protection is never downgraded. The workflow's extra branches and gate env come
+Protection is checked before any write and never downgraded; ruleset-required checks count. Seeds are write-once. The workflow's extra branches and gate env come
 from the contract's `branches` and `env`. When a retired install-wide key
 (`quality.gateEnv`, `quality.setupCommand`, `quality.securityCommand`,
 `quality.mutationScoreTarget`, `git.qualityGateExtraBranches`) is still set and the

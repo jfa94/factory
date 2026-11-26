@@ -5,11 +5,11 @@
  * exercised without touching the host repo or the network.
  */
 import {describe, it, expect, beforeEach, afterEach} from 'vitest'
-import {mkdtemp, rm, readFile, writeFile, mkdir, cp} from 'node:fs/promises'
+import {mkdtemp, rm, readFile, readdir, writeFile, mkdir, cp} from 'node:fs/promises'
 import {captureStream} from '../test-helpers.js'
 import {existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {dirname, join} from 'node:path'
+import {dirname, join, relative} from 'node:path'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 
@@ -22,6 +22,7 @@ import {
     hasActiveFeatureRun,
 } from './scaffold.js'
 import {sha256Hex} from './scaffold-lock.js'
+import {describePlan, RecordingWriter} from './scaffold-writer.js'
 import {parseArgs} from '../args.js'
 import {EXIT} from '../../shared/exit-codes.js'
 import {defaultConfig} from '../../config/index.js'
@@ -98,6 +99,40 @@ async function seedNpmFixture(dir: string): Promise<void> {
     // doesn't trip the no-roots loud refusal.
     await mkdir(join(dir, 'src'), {recursive: true})
     await writeFile(join(dir, 'src', 'main.ts'), 'export const one = 1\n', 'utf8')
+}
+
+async function setPackageManager(dir: string, value: string): Promise<void> {
+    const path = join(dir, 'package.json')
+    const pkg = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
+    await writeFile(path, JSON.stringify({...pkg, packageManager: value}) + '\n', 'utf8')
+}
+
+/** Path → sha256 of every file under `dir`, for "nothing was written" assertions. */
+async function treeHashes(dir: string): Promise<Record<string, string>> {
+    const out: Record<string, string> = {}
+    for (const entry of await readdir(dir, {recursive: true, withFileTypes: true})) {
+        if (entry.isFile()) {
+            const path = join(entry.parentPath, entry.name)
+            out[path.slice(dir.length + 1)] = sha256Hex(await readFile(path, 'utf8'))
+        }
+    }
+    return out
+}
+
+function scaffoldOptions(extra: Partial<Parameters<typeof runScaffold>[0]> = {}): Parameters<typeof runScaffold>[0] {
+    return {
+        targetRoot: root,
+        templatesDir,
+        owner: 'acme',
+        repo: 'widgets',
+        config: cfg,
+        baseBranch: BASE,
+        dataDirRules: DATA_DIR_RULES,
+        home: TEST_HOME,
+        ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
+        provision: false,
+        ...extra,
+    }
 }
 
 beforeEach(async () => {
@@ -241,6 +276,7 @@ describe('runScaffold', () => {
 
     it('E1: leaves an existing committed allow-list alone and tailors local rules to pnpm', async () => {
         await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n", 'utf8')
+        await setPackageManager(root, 'pnpm@10.0.0')
         await mkdir(join(root, '.claude'), {recursive: true})
         await writeFile(
             join(root, '.claude', 'settings.json'),
@@ -512,6 +548,7 @@ describe('runScaffold', () => {
     })
 
     it('REFUSES loudly when develop protection is missing and --provision is off', async () => {
+        const before = await treeHashes(root)
         await expect(
             runScaffold({
                 targetRoot: root,
@@ -526,6 +563,22 @@ describe('runScaffold', () => {
                 provision: false,
             })
         ).rejects.toThrow(/refuses to start|protection/i)
+        // The probe runs before any write.
+        expect(await treeHashes(root)).toEqual(before)
+    })
+
+    it('warns when administrators can bypass the required checks', async () => {
+        const cap = captureStream(process.stderr)
+        try {
+            await runScaffold(
+                scaffoldOptions({
+                    ghClient: new FakeGhClient({protection: {[BASE]: {...PROTECTED, enforceAdmins: false}}}),
+                })
+            )
+        } finally {
+            cap.restore()
+        }
+        expect(cap.read()).toMatch(/lets administrators bypass the required checks/)
     })
 
     describe('v2 stable develop protection', () => {
@@ -623,18 +676,6 @@ describe('runScaffold', () => {
         ...cfg,
         quality: {...cfg.quality, gateEnv: {NEXT_PUBLIC_SUPABASE_URL: 'http://localhost:54321'}},
     }
-
-    it('replaces the legacy Vitest-discoverable Node test name', async () => {
-        const scriptsDir = join(root, '.github', 'scripts')
-        await mkdir(scriptsDir, {recursive: true})
-        await writeFile(join(scriptsDir, 'shard-mutation-scope.test.mjs'), 'legacy managed bytes\n', 'utf8')
-
-        const report = await runScaffold(baseArgs())
-
-        expect(existsSync(join(scriptsDir, 'shard-mutation-scope.test.mjs'))).toBe(false)
-        expect(existsSync(join(scriptsDir, 'shard-mutation-scope.node-test.mjs'))).toBe(true)
-        expect(report.files_updated).toContain('.github/scripts/shard-mutation-scope.test.mjs')
-    })
 
     it('renders the configured gateEnv into the WRITTEN managed quality-gate.yml (CI parity)', async () => {
         await runScaffold(baseArgs(GATEENV_CFG))
@@ -781,10 +822,9 @@ describe('runScaffold', () => {
         })
     })
 
-    describe('scaffold lock — pristine seed auto-refresh (Decision 15)', () => {
+    describe('scaffold lock — write-once seeds (Decision 25)', () => {
         const lockPath = () => join(root, '.factory', 'scaffold.lock')
-        const readLock = async () =>
-            JSON.parse(await readFile(lockPath(), 'utf8')) as {version: number; seeds: Record<string, string>}
+        const readLock = async () => JSON.parse(await readFile(lockPath(), 'utf8')) as Record<string, unknown>
 
         /** A private mutable copy of the real templates dir, for "the plugin shipped a newer template" cases. */
         async function copyTemplates(): Promise<string> {
@@ -793,119 +833,65 @@ describe('runScaffold', () => {
             return dir
         }
 
-        it('first scaffold records a hash per applied seed, matching the on-disk bytes', async () => {
-            const report = await runScaffold(baseArgs())
+        it('first scaffold writes a lock with managed hashes, no seeds, and the plugin version', async () => {
+            const report = await runScaffold({...baseArgs(), pluginVersion: '9.9.9'})
             expect(report.files_created).toContain('.factory/scaffold.lock')
             const lock = await readLock()
-            expect(Object.keys(lock.seeds).sort()).toEqual([
-                '.dependency-cruiser.cjs',
-                '.stryker.config.json',
-                'e2e/example.spec.ts',
-                'eslint.config.mjs',
-                'playwright.config.ts',
-            ])
-            for (const [rel, hash] of Object.entries(lock.seeds)) {
-                const onDisk = await readFile(join(root, ...rel.split('/')), 'utf8')
-                expect(sha256Hex(onDisk)).toBe(hash)
-            }
+            expect(lock).not.toHaveProperty('seeds')
+            expect(lock.plugin_version).toBe('9.9.9')
+            expect(Object.keys(lock.managed as object)).toContain('.github/workflows/quality-gate.yml')
         })
 
-        it('auto-replaces a PRISTINE seed when the shipped template moves — propagation path', async () => {
+        it('a present seed is never rewritten when the shipped template moves, with or without a lock entry', async () => {
             await runScaffold(baseArgs())
-            const mutated = await copyTemplates()
-            try {
-                const newTemplate = '{ "mutate": ["src/**/*.ts"], "thresholds": { "break": 80 } }\n'
-                await writeFile(join(mutated, '.stryker.config.json'), newTemplate, 'utf8')
-
-                const report = await runScaffold({...baseArgs(), templatesDir: mutated})
-                expect(report.files_updated).toContain('.stryker.config.json')
-                expect(await readFile(join(root, '.stryker.config.json'), 'utf8')).toBe(newTemplate)
-                // The lock now records the NEW content — a third run is quiet.
-                expect((await readLock()).seeds['.stryker.config.json']).toBe(sha256Hex(newTemplate))
-                const third = await runScaffold({...baseArgs(), templatesDir: mutated})
-                expect(third.files_updated).toEqual([])
-            } finally {
-                await rm(mutated, {recursive: true, force: true})
-            }
-        })
-
-        it('never touches a CUSTOMIZED seed even when the template moves; stale entry retained', async () => {
-            await runScaffold(baseArgs())
-            const customized = '{ "thresholds": { "break": 95 } }\n'
-            await writeFile(join(root, '.stryker.config.json'), customized, 'utf8')
-            const staleHash = (await readLock()).seeds['.stryker.config.json']
-
+            const seeded = await readFile(join(root, '.stryker.config.json'), 'utf8')
+            // An rc.15 lock still records the seed's hash: it no longer makes the seed refreshable.
+            const lock = await readLock()
+            await writeFile(
+                lockPath(),
+                JSON.stringify({...lock, seeds: {'.stryker.config.json': sha256Hex(seeded)}}) + '\n',
+                'utf8'
+            )
             const mutated = await copyTemplates()
             try {
                 await writeFile(join(mutated, '.stryker.config.json'), '{ "new": true }\n', 'utf8')
                 const report = await runScaffold({...baseArgs(), templatesDir: mutated})
                 expect(report.files_updated).not.toContain('.stryker.config.json')
                 expect(report.files_present).toContain('.stryker.config.json')
-                expect(await readFile(join(root, '.stryker.config.json'), 'utf8')).toBe(customized)
-                // The stale entry is KEPT: reverting the file to the exact
-                // scaffold-written bytes re-adopts it into pristine tracking.
-                expect((await readLock()).seeds['.stryker.config.json']).toBe(staleHash)
+                expect(await readFile(join(root, '.stryker.config.json'), 'utf8')).toBe(seeded)
             } finally {
                 await rm(mutated, {recursive: true, force: true})
             }
         })
 
-        it('cold start: a pre-lock seed is project-owned — untouched, no entry recorded', async () => {
-            // The repo was scaffolded before the lock existed: seed present, no lock.
-            const preExisting = '{ "thresholds": { "break": 90 } }\n'
-            await writeFile(join(root, '.stryker.config.json'), preExisting, 'utf8')
-
-            const report = await runScaffold(baseArgs())
-            expect(report.files_present).toContain('.stryker.config.json')
-            expect(await readFile(join(root, '.stryker.config.json'), 'utf8')).toBe(preExisting)
-            // Other seeds were freshly created and ARE recorded; this one is not.
-            expect((await readLock()).seeds).not.toHaveProperty('.stryker.config.json')
-            expect((await readLock()).seeds).toHaveProperty('eslint.config.mjs')
+        it('an rc.15 lock with seeds loads and is rewritten without them', async () => {
+            await runScaffold(baseArgs())
+            const lock = await readLock()
+            await writeFile(lockPath(), JSON.stringify({...lock, seeds: {'eslint.config.mjs': 'a'.repeat(64)}}), 'utf8')
+            await runScaffold(baseArgs())
+            const rewritten = await readLock()
+            expect(rewritten).not.toHaveProperty('seeds')
+            expect(rewritten.managed).toEqual(lock.managed)
         })
 
-        it.each(['e2e-example-v1.10.txt', 'e2e-example-v1.19.txt'])(
-            'migrates the exact legacy e2e template %s once',
-            async (fixture) => {
-                const legacy = await readFile(join(import.meta.dirname, 'fixtures', fixture), 'utf8')
-                await mkdir(join(root, 'e2e'), {recursive: true})
-                await writeFile(join(root, 'e2e', 'example.spec.ts'), legacy, 'utf8')
-
-                const report = await runScaffold(baseArgs())
-                expect(report.files_updated).toContain('e2e/example.spec.ts')
-                const migrated = await readFile(join(root, 'e2e', 'example.spec.ts'), 'utf8')
-                expect(migrated).not.toContain('playwright/no-skipped-test')
-                expect((await readLock()).seeds['e2e/example.spec.ts']).toBe(sha256Hex(migrated))
-
-                const stable = await runScaffold(baseArgs())
-                expect(stable.files_updated).not.toContain('e2e/example.spec.ts')
-            }
-        )
-
-        it('does not migrate a customized legacy e2e template', async () => {
-            const legacy = await readFile(join(import.meta.dirname, 'fixtures', 'e2e-example-v1.10.txt'), 'utf8')
-            await mkdir(join(root, 'e2e'), {recursive: true})
-            await writeFile(join(root, 'e2e', 'example.spec.ts'), `${legacy}// project-owned\n`, 'utf8')
-
-            const report = await runScaffold(baseArgs())
-            expect(report.files_present).toContain('e2e/example.spec.ts')
-            expect(report.files_updated).not.toContain('e2e/example.spec.ts')
-            expect((await readLock()).seeds).not.toHaveProperty('e2e/example.spec.ts')
+        it('restamps the plugin version when a different plugin wrote the lock', async () => {
+            await runScaffold({...baseArgs(), pluginVersion: '1.0.0'})
+            await runScaffold({...baseArgs(), pluginVersion: '2.0.0'})
+            expect((await readLock()).plugin_version).toBe('2.0.0')
         })
 
-        it('a GARBAGE lock fails safe (seeds read as customized) and is rewritten valid', async () => {
+        it('a GARBAGE lock is rewritten valid and leaves seeds untouched', async () => {
             await runScaffold(baseArgs())
             await writeFile(lockPath(), 'not json{{{', 'utf8')
-
             const mutated = await copyTemplates()
             try {
                 await writeFile(join(mutated, '.stryker.config.json'), '{ "new": true }\n', 'utf8')
-                const report = await runScaffold({...baseArgs(), templatesDir: mutated})
-                // No hashes → nothing is provably pristine → nothing overwritten.
-                expect(report.files_updated).toEqual([])
-                // The garbage was repaired to a valid (empty) lock.
+                // Managed files read as customized against a garbage lock; adopt them explicitly.
+                const report = await runScaffold({...baseArgs(), templatesDir: mutated, forceManaged: true})
+                expect(report.files_updated).not.toContain('.stryker.config.json')
                 const lock = await readLock()
                 expect(lock.version).toBe(1)
-                expect(lock.seeds).toEqual({})
+                expect(lock).not.toHaveProperty('seeds')
             } finally {
                 await rm(mutated, {recursive: true, force: true})
             }
@@ -949,13 +935,11 @@ describe('runScaffold', () => {
             await expect(runScaffold(baseArgs())).resolves.toBeDefined()
         })
 
-        it('delete-and-rescaffold re-adopts a seed into pristine tracking', async () => {
+        it('delete-and-rescaffold writes the seed again', async () => {
             await runScaffold(baseArgs())
             await rm(join(root, '.stryker.config.json'))
             const report = await runScaffold(baseArgs())
             expect(report.files_created).toContain('.stryker.config.json')
-            const onDisk = await readFile(join(root, '.stryker.config.json'), 'utf8')
-            expect((await readLock()).seeds['.stryker.config.json']).toBe(sha256Hex(onDisk))
         })
 
         it('non-node target: no seeds apply → no lock file is written', async () => {
@@ -1054,7 +1038,9 @@ describe('runScaffold', () => {
             const mutated = await copyTemplates()
             try {
                 await writeFile(join(mutated, ...SCRIPT_REL.split('/')), '// v2\n', 'utf8')
-                await expect(runScaffold({...baseArgs(), templatesDir: mutated})).rejects.toThrow(/files_conflict/)
+                await expect(runScaffold({...baseArgs(), templatesDir: mutated})).rejects.toThrow(
+                    /files_conflict[\s\S]*\.factory\/scaffold\.lock is unreadable/
+                )
             } finally {
                 await rm(mutated, {recursive: true, force: true})
             }
@@ -1585,6 +1571,110 @@ describe('dependency-cruiser template content', () => {
         expect(cjs).toContain('components-no-app')
         // The exemption that keeps Next.js server actions a legal cross-layer boundary.
         expect(cjs).toContain('^src/app/actions')
+    })
+})
+
+describe('runScaffold package-manager refusals', () => {
+    it.each(['yarn.lock', 'bun.lockb', 'bun.lock'])('refuses a %s-only repo and writes nothing', async (lockfile) => {
+        await writeFile(join(root, lockfile), '', 'utf8')
+        const before = await treeHashes(root)
+        await expect(runScaffold(scaffoldOptions())).rejects.toThrow(
+            new RegExp(`unsupported package manager: found ${lockfile.replace('.', '\\.')}`)
+        )
+        expect(await treeHashes(root)).toEqual(before)
+    })
+
+    it('scaffolds as npm when package-lock.json sits beside yarn.lock', async () => {
+        await writeFile(join(root, 'yarn.lock'), '', 'utf8')
+        await writeFile(join(root, 'package-lock.json'), '{}\n', 'utf8')
+        expect((await runScaffold(scaffoldOptions())).stack).toBe('npm')
+    })
+
+    it.each([undefined, 'npm@10.0.0'])('refuses pnpm without a pnpm packageManager (%s)', async (value) => {
+        await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n", 'utf8')
+        if (value !== undefined) {
+            await setPackageManager(root, value)
+        }
+        const before = await treeHashes(root)
+        await expect(runScaffold(scaffoldOptions())).rejects.toThrow(
+            /no "packageManager": "pnpm@<version>"[\s\S]*corepack use/
+        )
+        expect(await treeHashes(root)).toEqual(before)
+    })
+})
+
+describe('runScaffold --dry-run', () => {
+    /** Paths whose bytes differ between two tree snapshots (added, changed or removed). */
+    function changed(before: Record<string, string>, after: Record<string, string>): string[] {
+        const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+        return [...keys].filter((k) => before[k] !== after[k]).sort()
+    }
+
+    /** The planned paths the real run would change on disk. */
+    async function plannedChanges(recorder: RecordingWriter): Promise<string[]> {
+        const out: string[] = []
+        for (const [path, content] of recorder.planned) {
+            const onDisk = existsSync(path) ? await readFile(path, 'utf8') : null
+            if (onDisk !== content) {
+                out.push(relative(root, path))
+            }
+        }
+        return out.sort()
+    }
+
+    it('writes nothing on a fresh repo and plans exactly what the real run writes', async () => {
+        const before = await treeHashes(root)
+        const recorder = new RecordingWriter()
+        await runScaffold(scaffoldOptions({writer: recorder, pluginVersion: '9.9.9'}))
+        expect(await treeHashes(root)).toEqual(before)
+        const planned = await plannedChanges(recorder)
+        expect(await describePlan(root, recorder)).toMatch(/^create \.factory\/gates\.json$/m)
+
+        await runScaffold(scaffoldOptions({pluginVersion: '9.9.9'}))
+        const after = await treeHashes(root)
+        expect(planned).toEqual(changed(before, after))
+        for (const [path, content] of recorder.planned) {
+            expect(await readFile(path, 'utf8')).toBe(content)
+        }
+    })
+
+    it('on a scaffolded repo, lists only the moved managed file with a diff and writes nothing', async () => {
+        await runScaffold(scaffoldOptions())
+        const mutated = await mkdtemp(join(tmpdir(), 'factory-templates-'))
+        try {
+            await cp(templatesDir, mutated, {recursive: true})
+            const rel = '.github/scripts/shard-mutation-scope.mjs'
+            await writeFile(join(mutated, ...rel.split('/')), '// v2 shard helper\n', 'utf8')
+            const before = await treeHashes(root)
+            const recorder = new RecordingWriter()
+            await runScaffold(scaffoldOptions({templatesDir: mutated, writer: recorder}))
+            expect(await treeHashes(root)).toEqual(before)
+            // The statusline command follows the (copied) plugin root, so the local settings move too.
+            expect(await plannedChanges(recorder)).toEqual([
+                '.claude/settings.local.json',
+                '.factory/scaffold.lock',
+                rel,
+            ])
+            const plan = await describePlan(root, recorder)
+            expect(plan).toMatch(new RegExp(`^update ${rel.replaceAll('.', '\\.')}$`, 'm'))
+            expect(plan).toContain('+// v2 shard helper')
+            // A file whose bytes already match is never written, so it is not in the plan.
+            expect(plan).not.toMatch(/^\w+ \.github\/workflows\/quality-gate\.yml$/m)
+        } finally {
+            await rm(mutated, {recursive: true, force: true})
+        }
+    })
+
+    it('reports insufficient protection instead of refusing, and never provisions', async () => {
+        const gh = new FakeGhClient()
+        const before = await treeHashes(root)
+        const report = await runScaffold(
+            scaffoldOptions({ghClient: gh, provision: true, writer: new RecordingWriter()})
+        )
+        expect(report.protection.refusal).toMatch(/no branch protection is configured/)
+        expect(report.protection.provisioned).toBe(false)
+        expect(gh.protectionPuts).toEqual([])
+        expect(await treeHashes(root)).toEqual(before)
     })
 })
 

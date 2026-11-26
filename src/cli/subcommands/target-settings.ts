@@ -31,14 +31,14 @@
  * and nothing wider; a human approves anything the pipeline didn't anticipate.
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs seam: paths are internal derived run/spec/state/repo paths, never external input; runtime write-danger is covered by the TCB write-deny hook */
-import {mkdir, readFile} from 'node:fs/promises'
+import {readFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {join} from 'node:path'
 
-import {atomicWriteFile} from '../../shared/atomic-write.js'
 import {stringifyJson} from '../../shared/json.js'
 import {createLogger} from '../../shared/logging.js'
 import {tildeShorten} from '../../shared/paths.js'
+import {diskWriter, type ScaffoldWriter} from './scaffold-writer.js'
 
 const log = createLogger('cli:target-settings')
 
@@ -384,7 +384,9 @@ export async function ensureTargetSettings(opts: {
     readonly packageManager: 'pnpm' | 'npm'
     readonly pluginRoot: string
     readonly home: string
+    readonly writer?: ScaffoldWriter
 }): Promise<EnsureResult> {
+    const writer = opts.writer ?? diskWriter
     const dir = join(opts.targetRoot, '.claude')
     const path = join(dir, 'settings.json')
     const localPath = join(dir, 'settings.local.json')
@@ -418,14 +420,11 @@ export async function ensureTargetSettings(opts: {
 
     // Write when creating OR when the merge altered something. A no-op merge of an
     // existing file leaves the file byte-for-byte untouched (idempotent on disk).
-    if (created || changed || localCreated || localChanged) {
-        await mkdir(dir, {recursive: true})
-    }
     if (created || changed) {
-        await atomicWriteFile(path, stringifyJson(settings))
+        await writer.write(path, stringifyJson(settings))
     }
     if (localCreated || localChanged) {
-        await atomicWriteFile(localPath, stringifyJson(localSettings))
+        await writer.write(localPath, stringifyJson(localSettings))
     }
 
     return {

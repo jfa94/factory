@@ -35,10 +35,10 @@ describe('gh truncation safety (reuses ExecResult.truncated seam)', () => {
     })
 
     it('repoProtection reads strict + contexts on a 200', async () => {
-        const runner: GhRunner = () =>
-            Promise.resolve(
-                result({stdout: JSON.stringify({required_status_checks: {strict: true, contexts: ['Quality']}})})
-            )
+        const runner = protectionRunner(
+            result({stdout: JSON.stringify({required_status_checks: {strict: true, contexts: ['Quality']}})}),
+            result({stdout: '[]'})
+        )
         await expect(new DefaultGhClient(runner).repoProtection('o', 'r', 'develop')).resolves.toEqual({
             enabled: true,
             requiredStatusChecks: ['Quality'],
@@ -50,6 +50,73 @@ describe('gh truncation safety (reuses ExecResult.truncated seam)', () => {
         const runner: GhRunner = () => Promise.resolve(result({stdout: '{"required_', truncated: true}))
         await expect(new DefaultGhClient(runner).repoProtection('o', 'r', 'develop')).rejects.toThrow(/truncated/i)
     })
+
+    it('repoProtection carries enforce_admins from classic protection', async () => {
+        const runner = protectionRunner(
+            result({
+                stdout: JSON.stringify({
+                    required_status_checks: {strict: true, contexts: ['Quality']},
+                    enforce_admins: {enabled: false},
+                }),
+            }),
+            result({stdout: '[]'})
+        )
+        const state = await new DefaultGhClient(runner).repoProtection('o', 'r', 'develop')
+        expect(state.enforceAdmins).toBe(false)
+    })
+
+    it('repoProtection reads a ruleset-only branch as protected', async () => {
+        const runner = protectionRunner(result({code: 1, stderr: 'HTTP 404: Branch not protected'}), RULESET_200)
+        await expect(new DefaultGhClient(runner).repoProtection('o', 'r', 'canary')).resolves.toEqual({
+            enabled: true,
+            requiredStatusChecks: ['thank you, next', 'Vercel Security Review'],
+            strictUpToDate: false,
+        })
+    })
+
+    it('repoProtection unions classic protection and rulesets', async () => {
+        const runner = protectionRunner(
+            result({stdout: JSON.stringify({required_status_checks: {strict: true, contexts: ['Quality']}})}),
+            RULESET_200
+        )
+        const state = await new DefaultGhClient(runner).repoProtection('o', 'r', 'canary')
+        expect(state.requiredStatusChecks).toEqual(['Quality', 'thank you, next', 'Vercel Security Review'])
+        expect(state.strictUpToDate).toBe(true)
+    })
+
+    it('repoProtection throws when the ruleset read fails', async () => {
+        const runner = protectionRunner(
+            result({stdout: JSON.stringify({required_status_checks: {strict: true, contexts: ['Quality']}})}),
+            result({code: 1, stderr: 'HTTP 401: Bad credentials'})
+        )
+        await expect(new DefaultGhClient(runner).repoProtection('o', 'r', 'develop')).rejects.toThrow(/401/)
+    })
+})
+
+/** Classic protection reply first, then the `rules/branches` reply. */
+function protectionRunner(classic: ExecResult, rules: ExecResult): GhRunner {
+    return (args) => Promise.resolve(args.some((a) => a.includes('/rules/branches/')) ? rules : classic)
+}
+
+// Captured from `gh api repos/vercel/next.js/rules/branches/canary` (2026-11-26), trimmed to two rules and two contexts.
+const RULESET_200 = result({
+    stdout: JSON.stringify([
+        {type: 'deletion', ruleset_source_type: 'Organization', ruleset_source: 'vercel', ruleset_id: 16241782},
+        {
+            parameters: {
+                do_not_enforce_on_create: false,
+                required_status_checks: [
+                    {context: 'thank you, next', integration_id: 15368},
+                    {context: 'Vercel Security Review', integration_id: 8329},
+                ],
+                strict_required_status_checks_policy: false,
+            },
+            ruleset_id: 15507172,
+            ruleset_source: 'vercel/next.js',
+            ruleset_source_type: 'Repository',
+            type: 'required_status_checks',
+        },
+    ]),
 })
 
 describe('putProtection (the --provision PUT body)', () => {

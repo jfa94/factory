@@ -520,6 +520,19 @@ empty lock, unchanged — unreadable bytes carry nothing to destroy.
 target repo's `docs/factory/` is ordinary documentation. Existing mirror directories in target
 repositories are left for their owners.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - write-once seeds, dry run, protection first).** Seeds
+are write-once: absent means written, present means never touched, whatever the lock says. The
+pristine-refresh path, the legacy seed hashes and the lock's `seeds` map are gone; an older lock
+that still carries `seeds` loads and is rewritten without it. The lock records `plugin_version`,
+and scaffold logs when the recorded version differs from the running one. An unreadable lock is
+named in the `files_conflict` message, since it is why every managed file reads as customized.
+Every write and delete goes through one writer (atomic writes), so `--dry-run` can record the
+plan, print it with diffs and write nothing. The protection probe now runs before the first
+write, so an insufficient branch without `--provision` refuses with the tree untouched; branch
+rulesets' required checks count alongside classic protection; and scaffold and run start warn
+when administrators can bypass the required checks. Yarn and bun lockfiles, and a pnpm lockfile
+without a `packageManager: "pnpm@…"` field, are refused before any write.
+
 ---
 
 ## Decision 16: Asymmetric Auto-Merge Strategy

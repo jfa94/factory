@@ -1,6 +1,6 @@
 import type {Config} from '../config/schema.js'
 import {DefaultGhClient, type GhClient} from '../git/gh-client.js'
-import {effectiveProfiles, requireProtectionOrRefuse} from '../git/protection.js'
+import {effectiveProfiles, requireProtectionOrRefuse, warnAdminBypass} from '../git/protection.js'
 import {GateContractSchema, GATE_CONTRACT_REL, requiredCheckExtras} from '../verifier/deterministic/gate-contract.js'
 import type {FeatureSpec} from './schema.js'
 
@@ -22,4 +22,5 @@ export async function assertFeatureEnvironment(
     }
     const protection = await gh.repoProtection(owner, name, baseBranch)
     requireProtectionOrRefuse(protection, effectiveProfiles(config.git, requiredCheckExtras(contract)).run, baseBranch)
+    warnAdminBypass(protection, baseBranch)
 }

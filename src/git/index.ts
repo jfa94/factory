@@ -27,6 +27,7 @@ export type {ProvisionWorktreeArgs, ProvisionWorktreeFn, ProvisionRunResult} fro
 // branch-protection probe + gate (#2 / Δ A)
 export {
     probeProtection,
+    warnAdminBypass,
     requireProtectionOrRefuse,
     provisionProtection,
     effectiveProfiles,

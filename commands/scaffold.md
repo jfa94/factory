@@ -1,12 +1,15 @@
 ---
 description: 'Prepare a repo for the factory pipeline (run once per project)'
-argument-hint: '[--repo <owner/name>] [--provision]'
+argument-hint: '[--repo <owner/name>] [--provision] [--dry-run]'
 arguments:
     - name: '--repo'
       description: "Target GitHub repo as <owner>/<name> (defaults to the current repo's origin)"
       required: false
     - name: '--provision'
       description: 'Provision stable strict checks while preserving existing protection policy'
+      required: false
+    - name: '--dry-run'
+      description: 'Print the files scaffold would create, update or remove (with diffs) and the protection result; write nothing'
       required: false
 ---
 
@@ -54,11 +57,13 @@ This is idempotent. It:
   value is copied in and reported (commit the contract, then `factory configure --unset` the key);
 - copies `.github/workflows/quality-gate.yml` (the CI net), and — when the target is a Node
   package — `.stryker.config.json` + `.dependency-cruiser.cjs` (gate configs);
-- **refreshes outdated files**: managed CI-net files are overwritten on any drift from the
-  shipped template; seed gate configs are overwritten only while PRISTINE — untouched since
-  scaffold wrote them, proven via the committed `.factory/scaffold.lock` hash record. A
-  customized seed is project-owned and never touched (delete it and re-scaffold to re-adopt
-  the latest baseline). Refreshes land in `files_updated`;
+- **refreshes outdated managed files**: managed CI-net files are overwritten on drift from the
+  shipped template while their bytes match the hash in `.factory/scaffold.lock`. Seed gate
+  configs are **write-once**: written when absent, never touched afterwards (delete one and
+  re-scaffold to adopt the latest baseline). Refreshes land in `files_updated`;
+- **refuses unsupported package managers** before writing: a root `yarn.lock`, `bun.lockb` or
+  `bun.lock` without a pnpm or npm lockfile, and a `pnpm-lock.yaml` whose `package.json` has no
+  `packageManager: "pnpm@…"` field (`corepack use pnpm@<version>` adds it);
 - guarantees the `.gitignore` entries that keep factory state un-committed;
 - emits (or non-destructively MERGES into) the target repo's committed `.claude/settings.json`
   (only `worktree.baseRef:"head"`) and its gitignored `.claude/settings.local.json` (the factory
@@ -71,9 +76,16 @@ This is idempotent. It:
   own (local file first, then the committed file, then `~/.claude/settings.json`), so yours keeps
   showing. Re-run scaffold after a plugin update: the absolute path changes. Re-running is safe:
   other keys are preserved and entries are never duplicated;
-- probes branch protection on the base branch and **refuses loudly if it is missing**.
+- probes branch protection on the base branch **before writing anything** and **refuses
+  loudly if it is insufficient** (without `--provision`, a refusal leaves the tree untouched).
+  Classic protection and branch rulesets both count; their required checks are combined. When
+  administrators can bypass the required checks, scaffold (and every run start) warns.
   (The base branch is a precondition — scaffold does not create it. The feature branch
   is created when the new run first advances.)
+
+`factory scaffold --dry-run` prints `create`, `update`, `remove` or `unchanged` for each file a
+real run would touch, a diff for each update, and whether protection is sufficient, would be
+provisioned, or would refuse. It writes nothing and never provisions.
 
 Protection is stable and strict in v2: all `git.developRequiredStatusChecks` and
 repository-required extras remain required throughout the run lifecycle. Existing
@@ -114,7 +126,7 @@ Report:
 
 - Files created by scaffold vs. already present, plus any outdated files auto-refreshed
   (`files_updated`) and any stale managed files removed (`files_removed`). Remind the user
-  to COMMIT `.factory/scaffold.lock` alongside the seeds.
+  to COMMIT `.factory/scaffold.lock` alongside the managed files.
 - Protection on the base branch: enabled / strict-up-to-date / required checks / whether just
   provisioned. The healthy at-rest shape remains strict with all required checks.
 

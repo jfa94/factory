@@ -20,7 +20,7 @@
  * read them; partial-run reporting lands in WS12.
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs on internal derived paths (run/spec/state/repo/data dirs), never external input; runtime write-danger is covered by the TCB write-deny hook */
-import {mkdir, readFile, rm, unlink, writeFile} from 'node:fs/promises'
+import {readFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {dirname, join, relative} from 'node:path'
@@ -28,8 +28,9 @@ import {fileURLToPath} from 'node:url'
 
 import {EXIT, type ExitCode} from '../../shared/exit-codes.js'
 import {provisionStableProtection} from '../../git/protection.js'
+import {diskWriter, describePlan, RecordingWriter, type ScaffoldWriter} from './scaffold-writer.js'
 import {parseArgs, optionalString} from '../args.js'
-import {emitJson, emitHelp} from '../io.js'
+import {emitJson, emitHelp, emitLine} from '../io.js'
 import {createLogger, nonNull} from '../../shared/index.js'
 import {STRYKER_CONFIG_BASENAMES} from '../../shared/gate-config-names.js'
 import {detectPackageManager} from '../../shared/package-manager.js'
@@ -38,6 +39,7 @@ import {
     DefaultGhClient,
     probeProtection,
     requireProtectionOrRefuse,
+    warnAdminBypass,
     effectiveProfiles,
     resolveRepo,
     splitRepoSlug,
@@ -60,7 +62,7 @@ import {FeatureStore} from '../../feature/store.js'
 import {terminal} from '../../feature/schema.js'
 import {ensureTargetSettings, buildTargetDataDirRules, type TargetDataDirRules} from './target-settings.js'
 import {ensureGateContract, preflightGateContract, recommendFastCheck, type ContractSeed} from './scaffold-gates.js'
-import {loadScaffoldLock, saveScaffoldLock, sha256Hex, SCAFFOLD_LOCK_REL, type ScaffoldLock} from './scaffold-lock.js'
+import {loadScaffoldLock, renderScaffoldLock, sha256Hex, SCAFFOLD_LOCK_REL, type ScaffoldLock} from './scaffold-lock.js'
 import {GATE_CONTRACT_REL, mutationRoots, requiredCheckExtras} from '../../verifier/deterministic/gate-contract.js'
 import type {GateContract, GateContractStack} from '../../verifier/deterministic/gate-contract.js'
 import {UsageError} from '../../shared/usage-error.js'
@@ -71,7 +73,7 @@ const log = createLogger('scaffold')
 const HELP = `factory scaffold — prepare a repo for Factory v2
 
 Usage:
-  factory scaffold [--repo <owner/name>] [--provision] [--waive mutation|coverage] [--force-managed]
+  factory scaffold [--repo <owner/name>] [--provision] [--waive mutation|coverage] [--force-managed] [--dry-run]
 
 Writes the committed gate contract and CI workflows for the base branch: git.baseBranch,
 else develop when origin has it, else origin's default branch. Requires stable strict branch protection with the configured required
@@ -85,6 +87,8 @@ Options:
   --waive coverage     Explicitly waive coverage in a new gate contract.
   --force-managed      Re-adopt customized managed files. Never deletes a
                        customized stale workflow.
+  --dry-run            Write nothing and change no protection; print each file
+                       scaffold would create, update or remove, with diffs.
 
 Commit .factory/gates.json, .factory/scaffold.lock and generated workflows before
 creating a run. Existing valid contracts and customized seed configs are preserved.
@@ -172,6 +176,10 @@ export interface ScaffoldOptions {
     readonly waiveCoverage?: boolean
     /** --force-managed: re-adopt conflicted managed files (overwrite + re-record hashes). */
     readonly forceManaged?: boolean
+    /** Every write and delete goes through this; a {@link RecordingWriter} makes the run a dry run. */
+    readonly writer?: ScaffoldWriter
+    /** The running plugin's version, stamped into the scaffold lock. */
+    readonly pluginVersion?: string
 }
 
 /** Machine-readable scaffold report (emitted as JSON). */
@@ -199,6 +207,8 @@ export interface ScaffoldReport {
         readonly strict_up_to_date: boolean
         readonly required_status_checks: string[]
         readonly provisioned: boolean
+        /** Dry run only: why a real run without --provision would refuse. */
+        readonly refusal?: string
     }
     /**
      * E1 (F-perm): the target `.claude/settings.json` (committed) +
@@ -247,14 +257,8 @@ export function resolveTemplatesDir(): string {
  *     bytes match the lock's recorded managed hash (pristine) or the new render.
  *     A customized managed file is a files_conflict refusal — zero writes —
  *     unless `--force-managed` explicitly re-adopts it.
- *   - `seed` — PROJECT-OWNED once touched by the project. Copied verbatim when
- *     ABSENT (a load-safe baseline). Once present, a seed is auto-refreshed ONLY
- *     while provably PRISTINE — its bytes still sha256-match the `.factory/scaffold.lock`
- *     entry recorded when scaffold wrote it (Decision 15). Any customization (or a
- *     missing lock entry: cold start, garbage lock) makes it project-owned forever:
- *     reported `present`, never overwritten — a repo that has grown its own richer
- *     config (e.g. an eslint.config.mjs that imports plugins) is recognized as
- *     current, not stale. Delete the file and re-scaffold to re-adopt the baseline.
+ *   - `seed` — write-once (Decision 25): copied when ABSENT, never touched once
+ *     present. Delete the file and re-scaffold to take a newer baseline.
  */
 type TemplatePolicy = 'managed' | 'seed'
 
@@ -264,8 +268,6 @@ interface TemplateEntry {
     readonly policy: TemplatePolicy
     /** Only scaffold this file when the target is a Node package (has package.json). */
     readonly nodeOnly?: boolean
-    /** Exact historical factory-authored SEED hashes safe to upgrade without a lock entry. */
-    readonly legacySeedHashes?: readonly string[]
 }
 
 /**
@@ -276,21 +278,8 @@ interface TemplateEntry {
 /** The managed CI workflow — also the render/injection target (the only transformed file). */
 const QUALITY_GATE_REL = '.github/workflows/quality-gate.yml'
 
-/**
- * Broken pre-lock e2e seeds shipped by factory v1.10.0–v1.27.0. Both contain an
- * eslint-disable for a Playwright rule the scaffold never installed/configured.
- * Whole-file hashes make the migration safe: any customization stays project-owned.
- */
-const LEGACY_E2E_EXAMPLE_HASHES: readonly string[] = [
-    '2fcc468328b2070bd07ede3e524bf1bf33ec2957d2d0e9bef29302251a24356d',
-    '629824a48477223cfcef02bcb6c850aa9622d73d41c93bc3b76486831a98770e',
-]
-
 /** The manual full-surface workflow — rendered only when mutation is contracted. */
 const MUTATION_NIGHTLY_REL = '.github/workflows/mutation-nightly.yml'
-
-/** Pre-v1.46.1 Node test name, which broad Vitest discovery mistakes for a Vitest suite. */
-const LEGACY_SHARD_TEST_REL = '.github/scripts/shard-mutation-scope.test.mjs'
 
 /** The stryker seed — deferred to pass 2a: its `mutate` globs render from the contract's roots. */
 const STRYKER_SEED_REL = '.stryker.config.json'
@@ -313,17 +302,9 @@ const TEMPLATE_MANIFEST: readonly TemplateEntry[] = [
     {rel: 'eslint.config.mjs', policy: 'seed', nodeOnly: true},
     // e2e (Decision 39) — seed only; @playwright/test must already be a devDependency
     // (scaffold never installs packages) and the config's webServer.command is a TODO
-    // the project fills in. testDir here MUST match the engine's fixed E2E_TEST_DIR ("e2e") —
-    // and must STAY "./e2e" in any template edit: pristine auto-refresh propagates
-    // template changes into already-scaffolded repos, and the TCB's e2e write rule
-    // covers only the literal `e2e/` directory.
+    // the project fills in. testDir here matches the contract's default e2e dir ("e2e").
     {rel: 'playwright.config.ts', policy: 'seed', nodeOnly: true},
-    {
-        rel: 'e2e/example.spec.ts',
-        policy: 'seed',
-        nodeOnly: true,
-        legacySeedHashes: LEGACY_E2E_EXAMPLE_HASHES,
-    },
+    {rel: 'e2e/example.spec.ts', policy: 'seed', nodeOnly: true},
 ]
 
 /** Mutable file buckets a scaffold run accumulates, surfaced in the report. */
@@ -334,39 +315,41 @@ interface FileLists {
     readonly removed: string[]
 }
 
-/** Mutable scaffold-lock state threaded through the seed + managed passes (see scaffold-lock.ts). */
+/** Mutable scaffold-lock state threaded through the managed passes (see scaffold-lock.ts). */
 interface LockState {
-    readonly seeds: Record<string, string>
     readonly managed: Record<string, string>
     dirty: boolean
 }
 
+/** What every template application needs; one per scaffold run. */
+interface ApplyContext {
+    readonly templatesDir: string
+    readonly targetRoot: string
+    readonly lists: FileLists
+    readonly lock: LockState
+    readonly writer: ScaffoldWriter
+}
+
 /**
  * Apply one {@link TemplateEntry}, landing it in exactly one bucket:
- *   - absent           → write the rendered template in (`created`; seeds record
- *                        their content hash into the scaffold lock)
- *   - present + seed    → PRISTINE (bytes still match the lock hash): refresh on
- *                        template drift (`updated`), else `present`. Customized /
- *                        no lock entry: project-owned `present`, never overwritten
+ *   - absent           → write the rendered template (`created`; managed files
+ *                        record their hash into the scaffold lock)
+ *   - present + seed    → write-once (Decision 25): project-owned, never touched
  *   - present + managed → refresh on drift vs the rendered template (`updated`),
  *                        else `present`
  *
- * `transform` renders the template text before write/compare (managed files only,
- * e.g. injecting the contract's env into `quality-gate.yml`). Because drift is
- * measured against the RENDERED template, an injected managed file stays
- * byte-identical across re-runs — no spurious `updated` flag.
+ * `transform` renders the template text before write/compare. Because drift is
+ * measured against the RENDERED template, a managed file stays byte-identical
+ * across re-runs.
  */
 async function applyTemplate(
     entry: TemplateEntry,
-    templatesDir: string,
-    targetRoot: string,
-    lists: FileLists,
-    lock?: LockState,
+    ctx: ApplyContext,
     transform?: (text: string) => string
 ): Promise<void> {
     const segs = entry.rel.split('/')
-    const src = join(templatesDir, ...segs)
-    const dest = join(targetRoot, ...segs)
+    const src = join(ctx.templatesDir, ...segs)
+    const dest = join(ctx.targetRoot, ...segs)
     if (!existsSync(src)) {
         log.warn(`template missing, skipping: ${src}`)
         return
@@ -377,90 +360,32 @@ async function applyTemplate(
     }
     if (!existsSync(dest)) {
         const rendered = await render()
-        await mkdir(dirname(dest), {recursive: true})
-        await writeFile(dest, rendered, 'utf8')
-        if (lock) {
-            const map = entry.policy === 'seed' ? lock.seeds : lock.managed
-            map[entry.rel] = sha256Hex(rendered)
-            lock.dirty = true
+        await ctx.writer.write(dest, rendered)
+        if (entry.policy === 'managed') {
+            ctx.lock.managed[entry.rel] = sha256Hex(rendered)
+            ctx.lock.dirty = true
         }
-        lists.created.push(entry.rel)
+        ctx.lists.created.push(entry.rel)
         return
     }
-    // A present SEED file auto-refreshes ONLY while provably PRISTINE: its bytes
-    // still sha256-match the scaffold-lock entry recorded when scaffold wrote it.
-    // Everything else — customized bytes, no lock entry (cold start: scaffolded
-    // before the lock existed), garbage lock — is PROJECT-OWNED: reported `present`
-    // and never overwritten. A repo's grown-up config (e.g. an eslint.config.mjs
-    // that imports plugins) is recognized as current, not stale (Decision 15).
-    //
-    // KNOWN, DELIBERATE LIMITATION: a NEW baseline rule added to a shipped SEED
-    // template therefore does NOT propagate to a repo whose copy was customized (or
-    // predates the lock) — that is the price of the project-ownership guarantee.
-    // Such a repo opts into a refreshed baseline by deleting the file and
-    // re-scaffolding (which re-adopts it into the lock). Note git line-ending
-    // rewrites (autocrlf/.gitattributes) change bytes on disk and read as
-    // "customized" — fail safe, never a clobber. Machinery that must stay in
-    // lockstep belongs in the MANAGED tier. See Decision 15.
     if (entry.policy === 'seed') {
-        const recorded = lock?.seeds[entry.rel]
-        const destText = await readFile(dest, 'utf8')
-        const destHash = sha256Hex(destText)
-        if (recorded !== undefined) {
-            if (destHash === recorded) {
-                const rendered = await render()
-                if (rendered === destText) {
-                    lists.present.push(entry.rel)
-                    return
-                }
-                await writeFile(dest, rendered, 'utf8')
-                if (lock) {
-                    lock.seeds[entry.rel] = sha256Hex(rendered)
-                    lock.dirty = true
-                }
-                lists.updated.push(entry.rel)
-                return
-            }
-        }
-        // Narrow migration exception for known pre-lock factory-authored seeds.
-        // Exact whole-file hashes prove provenance without treating arbitrary
-        // missing-lock files as factory-owned. The replacement is immediately
-        // adopted into the lock so every later refresh follows the normal path.
-        if (lock !== undefined && entry.legacySeedHashes?.includes(destHash) === true) {
-            const rendered = await render()
-            if (rendered !== destText) {
-                await writeFile(dest, rendered, 'utf8')
-                lists.updated.push(entry.rel)
-            } else {
-                lists.present.push(entry.rel)
-            }
-            lock.seeds[entry.rel] = sha256Hex(rendered)
-            lock.dirty = true
-            return
-        }
-        // Stale lock entries are KEPT: harmless (the hash never matches again), and
-        // reverting the file to the exact scaffold-written bytes re-adopts it.
-        lists.present.push(entry.rel)
+        ctx.lists.present.push(entry.rel)
         return
     }
-    // MANAGED: the plugin is the sole author — refresh the target when it drifts from
-    // the rendered template so a template fix propagates to already-scaffolded repos.
-    // The S10 preflight has ALREADY proven this overwrite safe (pristine per the
-    // lock's managed hash, byte-equal to a render, or --force-managed re-adoption)
-    // before any write of the run landed; the written hash is recorded so the NEXT
-    // scaffold can prove pristineness again.
+    // MANAGED: the S10 preflight has ALREADY proven this overwrite safe (pristine
+    // per the lock, byte-equal to a render, or --force-managed) before any write.
     const [rendered, destText] = await Promise.all([render(), readFile(dest, 'utf8')])
     const renderedHash = sha256Hex(rendered)
-    if (lock && lock.managed[entry.rel] !== renderedHash) {
-        lock.managed[entry.rel] = renderedHash
-        lock.dirty = true
+    if (ctx.lock.managed[entry.rel] !== renderedHash) {
+        ctx.lock.managed[entry.rel] = renderedHash
+        ctx.lock.dirty = true
     }
     if (rendered === destText) {
-        lists.present.push(entry.rel)
+        ctx.lists.present.push(entry.rel)
         return
     }
-    await writeFile(dest, rendered, 'utf8')
-    lists.updated.push(entry.rel)
+    await ctx.writer.write(dest, rendered)
+    ctx.lists.updated.push(entry.rel)
 }
 
 /** The repo facts (beyond the contract) the workflow render needs (Decision 53). */
@@ -535,12 +460,13 @@ async function ensureIgnoreFile(
     root: string,
     filename: string,
     entries: readonly string[],
-    lists: FileLists
+    lists: FileLists,
+    writer: ScaffoldWriter
 ): Promise<void> {
     const path = join(root, filename)
     const rel = relative(root, path)
     if (!existsSync(path)) {
-        await writeFile(path, entries.join('\n') + '\n', 'utf8')
+        await writer.write(path, entries.join('\n') + '\n')
         lists.created.push(rel)
         return
     }
@@ -567,13 +493,13 @@ async function ensureIgnoreFile(
         return
     }
     const sep = current.endsWith('\n') ? '' : '\n'
-    await writeFile(path, current + sep + missing.join('\n') + '\n', 'utf8')
+    await writer.write(path, current + sep + missing.join('\n') + '\n')
     lists.present.push(rel)
 }
 
 /** Append any missing {@link GITIGNORE_ENTRIES} to the target `.gitignore`. */
-async function ensureGitignore(root: string, lists: FileLists): Promise<void> {
-    await ensureIgnoreFile(root, '.gitignore', GITIGNORE_ENTRIES, lists)
+async function ensureGitignore(root: string, lists: FileLists, writer: ScaffoldWriter): Promise<void> {
+    await ensureIgnoreFile(root, '.gitignore', GITIGNORE_ENTRIES, lists, writer)
 }
 
 /**
@@ -594,8 +520,8 @@ const PRETTIERIGNORE_ENTRIES = [
 ]
 
 /** Append any missing {@link PRETTIERIGNORE_ENTRIES} to the target `.prettierignore`. */
-async function ensurePrettierignore(root: string, lists: FileLists): Promise<void> {
-    await ensureIgnoreFile(root, '.prettierignore', PRETTIERIGNORE_ENTRIES, lists)
+async function ensurePrettierignore(root: string, lists: FileLists, writer: ScaffoldWriter): Promise<void> {
+    await ensureIgnoreFile(root, '.prettierignore', PRETTIERIGNORE_ENTRIES, lists, writer)
 }
 
 /** The retired install-wide config values (Decision 18) that scaffold seeds into the contract. */
@@ -660,7 +586,8 @@ function managedTransform(
 async function preflightManagedFiles(
     opts: ScaffoldOptions,
     lock: LockState,
-    contract: GateContract
+    contract: GateContract,
+    lockInvalid: boolean
 ): Promise<string | undefined> {
     if (contract.stack !== 'npm') {
         return undefined // no CI net is written for non-npm stacks
@@ -728,7 +655,11 @@ async function preflightManagedFiles(
             `lock, or protection changes). Managed files are plugin-authored by contract — restore ` +
             `them (git checkout) or pass --force-managed to overwrite them with the plugin template ` +
             `and re-record their hashes.` +
-            (nightlyConflict ? ` ${nightlyNote}` : '')
+            (nightlyConflict ? ` ${nightlyNote}` : '') +
+            (lockInvalid
+                ? ` ${SCAFFOLD_LOCK_REL} is unreadable, so every managed file reads as customized; ` +
+                  'restore the lock from git or pass --force-managed.'
+                : '')
     )
 }
 
@@ -741,7 +672,8 @@ export async function removeStaleNightly(
     targetRoot: string,
     expectedHash: string,
     lists: FileLists,
-    lock: LockState
+    lock: LockState,
+    writer: ScaffoldWriter = diskWriter
 ): Promise<void> {
     const dest = join(targetRoot, ...MUTATION_NIGHTLY_REL.split('/'))
     const current = sha256Hex(await readFile(dest, 'utf8'))
@@ -750,10 +682,35 @@ export async function removeStaleNightly(
             `scaffold: ${MUTATION_NIGHTLY_REL} changed since preflight — not deleting; re-run factory scaffold`
         )
     }
-    await unlink(dest)
+    await writer.remove(dest)
     Reflect.deleteProperty(lock.managed, MUTATION_NIGHTLY_REL)
     lock.dirty = true
     lists.removed.push(MUTATION_NIGHTLY_REL)
+}
+
+/**
+ * Refuse package managers the CI net cannot set up, before any write: yarn and
+ * bun have no install step, and the pinned pnpm/action-setup needs
+ * `packageManager` to pick a pnpm version.
+ */
+async function refuseUnsupportedPackageManager(targetRoot: string): Promise<void> {
+    const has = (f: string): boolean => existsSync(join(targetRoot, f))
+    const unsupported = ['yarn.lock', 'bun.lockb', 'bun.lock'].filter(has)
+    if (unsupported.length > 0 && !has('pnpm-lock.yaml') && !has('package-lock.json')) {
+        throw new UsageError(
+            `unsupported package manager: found ${unsupported.join(', ')}; Factory supports npm and pnpm only`
+        )
+    }
+    if (detectPackageManager(targetRoot) !== 'pnpm') {
+        return
+    }
+    const pkg = JSON.parse(await readFile(join(targetRoot, 'package.json'), 'utf8')) as {packageManager?: unknown}
+    if (typeof pkg.packageManager !== 'string' || !pkg.packageManager.startsWith('pnpm@')) {
+        throw new UsageError(
+            'pnpm-lock.yaml found but package.json has no "packageManager": "pnpm@<version>" field; ' +
+                'the CI setup needs it to install pnpm. Add it (`corepack use pnpm@<version>` writes it) and re-run.'
+        )
+    }
 }
 
 /**
@@ -767,6 +724,8 @@ export async function removeStaleNightly(
  */
 export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport> {
     const lists: FileLists = {created: [], present: [], updated: [], removed: []}
+    const writer = opts.writer ?? diskWriter
+    const dryRun = opts.writer instanceof RecordingWriter
 
     const isNodePackage = existsSync(join(opts.targetRoot, 'package.json'))
     const pkg = isNodePackage
@@ -778,21 +737,25 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     const hasPlaywright =
         pkg?.dependencies?.['@playwright/test'] !== undefined ||
         pkg?.devDependencies?.['@playwright/test'] !== undefined
-    // May throw (5d): a well-formed lock with an unsupported version refuses
-    // before any write. A garbage V1 lock degrades + is marked dirty so the
-    // first persist rewrites it valid.
+    // May throw: a lock with an unsupported version refuses before any write.
     const lockLoad = await loadScaffoldLock(opts.targetRoot)
-    const lock: LockState = {
-        seeds: {...lockLoad.lock.seeds},
-        managed: {...lockLoad.lock.managed},
-        dirty: lockLoad.invalid,
+    const previousVersion = lockLoad.lock.plugin_version
+    if (lockLoad.existed && previousVersion !== opts.pluginVersion) {
+        log.info(
+            `${SCAFFOLD_LOCK_REL} was written by plugin ${previousVersion ?? '(unknown)'}; ` +
+                `this is ${opts.pluginVersion ?? '(unknown)'}`
+        )
     }
+    const lock: LockState = {
+        managed: {...lockLoad.lock.managed},
+        dirty: lockLoad.invalid || lockLoad.legacySeeds || (lockLoad.existed && previousVersion !== opts.pluginVersion),
+    }
+    const ctx: ApplyContext = {templatesDir: opts.templatesDir, targetRoot: opts.targetRoot, lists, lock, writer}
 
-    // 0a. READ-ONLY contract preflight (5b) — every resolution/refusal error
-    //     (invalid gates.json, below-floor, install-or-waive) propagates HERE,
-    //     before any seed/lock write. Seeds this run will create are projected as
-    //     present so the resolution matches the post-seed authoritative one
-    //     (a to-be-seeded eslint.config.mjs flips the lint gate).
+    // 0a. READ-ONLY preflight: every refusal propagates HERE, before any write.
+    //     Seeds this run will create are projected as present so the contract
+    //     resolves the same before and after they land (a seeded eslint config
+    //     flips the lint gate) — and the dry run resolves it without writing.
     const projectedSeedFiles = TEMPLATE_MANIFEST.filter(
         (e) =>
             e.policy === 'seed' &&
@@ -800,27 +763,37 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             existsSync(join(opts.templatesDir, ...e.rel.split('/'))) &&
             !existsSync(join(opts.targetRoot, ...e.rel.split('/')))
     ).map((e) => e.rel)
-    const preflightContract = await preflightGateContract({
+    const contractOptions = {
         targetRoot: opts.targetRoot,
         seed: contractSeed(opts.config),
         waiveMutation: opts.waiveMutation === true,
         waiveCoverage: opts.waiveCoverage === true,
         projectedSeedFiles,
-    })
+    }
+    const preflightContract = await preflightGateContract(contractOptions)
+    if (isNodePackage && preflightContract.stack === 'npm') {
+        await refuseUnsupportedPackageManager(opts.targetRoot)
+    }
+    const staleNightlyHash = await preflightManagedFiles(opts, lock, preflightContract, lockLoad.invalid)
 
-    // 0b. S10 managed-file preflight — a conflict must abort BEFORE any write.
-    const staleNightlyHash = await preflightManagedFiles(opts, lock, preflightContract)
+    // 0b. Protection, read-only, before any write. Without --provision a shortfall
+    //     refuses here; with it, provisioning runs after the files are written.
+    const branch = opts.baseBranch
+    const required = effectiveProfiles(opts.config.git, requiredCheckExtras(preflightContract)).run
+    let state = await probeProtection({ghClient: opts.ghClient, owner: opts.owner, repo: opts.repo, branch})
+    let protectionRefusal: string | undefined
+    if (dryRun) {
+        try {
+            requireProtectionOrRefuse(state, required, branch)
+        } catch (err) {
+            protectionRefusal = (err as Error).message
+        }
+    } else if (!opts.provision) {
+        requireProtectionOrRefuse(state, required, branch)
+    }
+    warnAdminBypass(state, branch)
 
-    // Persist the lock whenever a pass left it dirty (5a) — keyed on lock.dirty
-    // itself, never inferred from the report file lists (a byte-equal managed
-    // adoption records a hash without landing in created/updated). A lock that
-    // would be empty and never existed is skipped only in the sense that nothing
-    // marks it dirty (no `{seeds:{}}` noise on non-node targets).
     let lockReported = false
-    // First call wins; later calls no-op (closure so TS CFA doesn't over-narrow
-    // the closure-mutated flag). `saved` distinguishes a just-written lock
-    // (created or present, per whether it existed before) from an unchanged
-    // existing lock that still needs to show up in the report as `present`.
     const reportLock = (saved: boolean): void => {
         if (lockReported) {
             return
@@ -842,16 +815,16 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         if (!lock.dirty) {
             return
         }
-        const toSave: ScaffoldLock = {version: 1, seeds: lock.seeds, managed: lock.managed}
-        await saveScaffoldLock(opts.targetRoot, toSave)
+        const toSave: ScaffoldLock =
+            opts.pluginVersion === undefined
+                ? {version: 1, managed: lock.managed}
+                : {version: 1, managed: lock.managed, plugin_version: opts.pluginVersion}
+        await writer.write(join(opts.targetRoot, SCAFFOLD_LOCK_REL), renderScaffoldLock(toSave))
         lock.dirty = false
         reportLock(true)
     }
 
-    // 1. SEED template artifacts (Δ Z): baseline when absent, auto-refreshed only
-    //    while pristine per the scaffold lock; `nodeOnly` configs apply only to a
-    //    Node-package target. Seeds go FIRST so the freshly seeded eslint config
-    //    participates in the npm lint resolution below.
+    // 1. SEED template artifacts: written when absent, never touched once present.
     for (const entry of TEMPLATE_MANIFEST) {
         if (CI_NET_RELS.includes(entry.rel) || entry.rel === STRYKER_SEED_REL) {
             continue // the managed CI net + stryker seed render AFTER the contract (pass 2)
@@ -863,21 +836,13 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         if (entry.nodeOnly === true && !isNodePackage) {
             continue
         }
-        await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock)
+        await applyTemplate(entry, ctx)
     }
     await persistLock()
     reportLock(false)
 
-    // 2. The GATE CONTRACT (S7, Decision 46): resolve the stack + write
-    //    `.factory/gates.json` (seed-like — an existing VALID contract is
-    //    project-owned; an invalid one refuses). Throws loud below the floor
-    //    (test/type/build equivalents uncontractable).
-    const gates = await ensureGateContract({
-        targetRoot: opts.targetRoot,
-        seed: contractSeed(opts.config),
-        waiveMutation: opts.waiveMutation === true,
-        waiveCoverage: opts.waiveCoverage === true,
-    })
+    // 2. The GATE CONTRACT (Decision 46): resolve + write `.factory/gates.json`.
+    const gates = await ensureGateContract(contractOptions, writer)
     if (gates.seeded.length > 0) {
         lists.updated.push(GATE_CONTRACT_REL)
         log.info(
@@ -894,11 +859,8 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     }
 
     // 2a. The stryker SEED, deferred until the contract exists: its `mutate` globs
-    //     render from the contracted mutation roots (A4), and seeding is
-    //     SHADOW-GUARDED (A5): when any OTHER Stryker config basename exists, the
-    //     project already owns mutation config — writing ours could silently shadow
-    //     it (Stryker's discovery is first-existing-wins), so scaffold refuses to
-    //     seed and names the file discovery actually loads.
+    //     render from the contracted mutation roots, and seeding is SHADOW-GUARDED:
+    //     any OTHER Stryker config means the project owns mutation config.
     if (isNodePackage) {
         const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync(join(opts.targetRoot, b)))
         const others = present.filter((b) => b !== STRYKER_SEED_REL)
@@ -912,72 +874,48 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             const roots = mutationRoots(gates.contract)
             const includes = roots.map((r) => `"${r}/**/*.ts"`).join(',\n        ')
             const entry = nonNull(TEMPLATE_MANIFEST.find((e) => e.rel === STRYKER_SEED_REL))
-            await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock, (text) =>
-                text.replace('"src/**/*.ts"', includes)
-            )
-            // A written/refreshed seed recorded a new lock hash — persist it (5a:
-            // keyed on lock.dirty inside the helper, never on the file lists).
-            await persistLock()
+            await applyTemplate(entry, ctx, (text) => text.replace('"src/**/*.ts"', includes))
         }
     }
 
-    // 2b. The managed CI net, RENDERED from the contract (Decision 53): one source
-    //     of truth for the local GateRunner and CI. quality-gate.yml gets the
-    //     per-stack setup + gate steps plus the contract's env. Non-npm
-    //     stacks get no CI net — the render supports npm-stack repos only, and a
-    //     hardcoded workflow would fail at its install step (fail loud, not broken).
+    // 2b. The managed CI net, RENDERED from the contract (Decision 53). Non-npm
+    //     stacks get no CI net — the render supports npm-stack repos only.
     if (gates.contract.stack === 'npm') {
         const facts = await readWorkflowFacts(opts.targetRoot)
-        // This was always plugin-MANAGED. Remove it before installing the renamed
-        // Node test so Vitest's default `*.test.mjs` discovery cannot collect a
-        // dependency-free `node:test` suite and fail with "No test suite found".
-        const legacyShardTest = join(opts.targetRoot, ...LEGACY_SHARD_TEST_REL.split('/'))
-        if (existsSync(legacyShardTest)) {
-            await rm(legacyShardTest)
-            lists.updated.push(LEGACY_SHARD_TEST_REL)
+        if (!facts.hasLockfile) {
+            log.info('no committed lockfile: the CI audit step is off until one is committed')
         }
         for (const entry of TEMPLATE_MANIFEST) {
             if (!CI_NET_RELS.includes(entry.rel)) {
                 continue
             }
-            // The manual full-surface workflow exists only where mutation is
-            // contracted (renderMutationNightly returns null otherwise).
+            // The manual full-surface workflow exists only where mutation is contracted.
             if (entry.rel === MUTATION_NIGHTLY_REL && !gates.contract.gates.mutation.contracted) {
                 continue
             }
-            const transform = managedTransform(entry.rel, gates.contract, facts, opts.baseBranch)
-            await applyTemplate(entry, opts.templatesDir, opts.targetRoot, lists, lock, transform)
+            await applyTemplate(entry, ctx, managedTransform(entry.rel, gates.contract, facts, opts.baseBranch))
         }
-        // Persist the CI-net hashes now, before the stale-nightly removal below can
-        // throw — persistLock() is dirty-keyed and idempotent, so a throw there can
-        // no longer strand these already-written files' hashes (they're durable).
+        // Persist the CI-net hashes before the stale-nightly removal below can throw.
         await persistLock()
-        // 5c: mutation uncontracted + a preflight-proven-pristine stale nightly →
-        // delete it (re-proving the bytes immediately before the unlink).
         if (!gates.contract.gates.mutation.contracted && staleNightlyHash !== undefined) {
-            await removeStaleNightly(opts.targetRoot, staleNightlyHash, lists, lock)
+            await removeStaleNightly(opts.targetRoot, staleNightlyHash, lists, lock, writer)
         }
-        // Persist the nightly removal, if any (no-op when nothing changed above).
-        await persistLock()
-        // The shard script above is an esbuild bundle in the plugin's own style —
-        // exclude it from the target's prettier pass the same way the plugin repo does.
-        await ensurePrettierignore(opts.targetRoot, lists)
+        // The shard script is an esbuild bundle — exclude it from the target's prettier pass.
+        await ensurePrettierignore(opts.targetRoot, lists, writer)
     } else {
         log.info(
             `skipping the CI net (${CI_NET_RELS.join(', ')}) — the quality-gate workflow renders for ` +
                 `npm-stack repos only; stack '${gates.stack}' relies on the local GateRunner`
         )
     }
-    // Surface auto-updated files (managed CI net on drift + pristine seeds on
-    // template change) — these are the propagation path, worth a loud line.
+    await persistLock()
     if (lists.updated.length > 0) {
         log.info(`auto-updated ${lists.updated.length} outdated scaffold file(s): ${lists.updated.join(', ')}`)
     }
     if (lists.removed.length > 0) {
         log.info(`removed ${lists.removed.length} stale scaffold file(s): ${lists.removed.join(', ')}`)
     }
-    // S8 PBT advisory (never blocks, never installs): fast-check unlocks the
-    // test-writer's property-based tests.
+    // Advisory only: fast-check unlocks the test-writer's property-based tests.
     if (await recommendFastCheck(opts.targetRoot)) {
         log.info(
             "property-based testing: fast-check not installed — consider 'npm i -D fast-check' " +
@@ -986,29 +924,18 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     }
 
     // 3. .gitignore guard (factory state must never be committed).
-    await ensureGitignore(opts.targetRoot, lists)
+    await ensureGitignore(opts.targetRoot, lists, writer)
 
-    // 3b. E1 (F-perm): emit / idempotently merge TWO target-repo settings files
-    //     (Decision 17, amended): the COMMITTED `.claude/settings.json` (only
-    //     worktree.baseRef:"head"; NO allow rules, NO statusLine) and the GITIGNORED
-    //     `.claude/settings.local.json` (the package-manager-tailored allow-list,
-    //     the TILDE-form data-dir rules, the absolute `additionalDirectories`
-    //     entry, and the Factory statusLine chaining the user's own). Non-destructive:
-    //     a user's other keys in either file are kept; any stale factory-managed
-    //     additionalDirectories entry (a literal
-    //     `${CLAUDE_PLUGIN_DATA}` placeholder, a tilde form, or a previously-baked
-    //     path that moved) is pruned from settings.local.json and replaced.
+    // 3b. The gitignored `.claude/settings.local.json` (allow-list, data-dir rules,
+    //     statusline). A user's other keys are kept.
     const settings = await ensureTargetSettings({
         targetRoot: opts.targetRoot,
         dataDirRules: opts.dataDirRules,
         packageManager: detectPackageManager(opts.targetRoot),
         pluginRoot: dirname(opts.templatesDir),
         home: opts.home,
+        writer,
     })
-    // Surface the committed .claude/settings.json path in the file lists for
-    // transparency (git add/commit visibility). settings.local.json is NOT
-    // listed here — it's gitignored (GITIGNORE_ENTRIES above), never meant to be
-    // committed, so it would be misleading to report it as a trackable file.
     const settingsRel = relative(opts.targetRoot, settings.path)
     if (settings.created) {
         lists.created.push(settingsRel)
@@ -1016,12 +943,8 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         lists.present.push(settingsRel)
     }
 
-    // One stable strict profile. No run-time downgrade and no full replacement
-    // of an existing branch's review/restriction/admin policy.
-    const branch = opts.baseBranch
-    const required = effectiveProfiles(opts.config.git, requiredCheckExtras(gates.contract)).run
-    let state = await probeProtection({ghClient: opts.ghClient, owner: opts.owner, repo: opts.repo, branch})
-    if (opts.provision) {
+    // One stable strict profile; provisioning never downgrades existing policy.
+    if (opts.provision && !dryRun) {
         state = await provisionStableProtection({
             ghClient: opts.ghClient,
             owner: opts.owner,
@@ -1030,9 +953,8 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             requiredChecks: required,
             provision: true,
         })
+        requireProtectionOrRefuse(state, required, branch)
     }
-    requireProtectionOrRefuse(state, required, branch)
-    const provisioned = opts.provision
     return {
         repo: `${opts.owner}/${opts.repo}`,
         files_created: lists.created,
@@ -1043,7 +965,8 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             enabled: state.enabled,
             strict_up_to_date: state.strictUpToDate,
             required_status_checks: state.requiredStatusChecks,
-            provisioned,
+            provisioned: opts.provision && !dryRun,
+            ...(protectionRefusal === undefined ? {} : {refusal: protectionRefusal}),
         },
         settings: {
             created: settings.created,
@@ -1084,8 +1007,8 @@ export async function resolveScaffoldRepo(
 
 async function run(argv: string[]): Promise<ExitCode> {
     const args = parseArgs(argv, {
-        booleans: ['provision', 'force-managed'],
-        allowed: ['repo', 'provision', 'waive', 'force-managed'],
+        booleans: ['provision', 'force-managed', 'dry-run'],
+        allowed: ['repo', 'provision', 'waive', 'force-managed', 'dry-run', 'help', 'h'],
     })
     if (args.flag('help') === true) {
         return emitHelp(HELP)
@@ -1105,9 +1028,13 @@ async function run(argv: string[]): Promise<ExitCode> {
     // is the correct loud failure — there is deliberately no placeholder fallback.
     const dataDir = resolveDataDir()
     const config = loadConfig()
+    const templatesDir = resolveTemplatesDir()
+    const recorder = args.flag('dry-run') === true ? new RecordingWriter() : undefined
     const report = await runScaffold({
         targetRoot: process.cwd(),
-        templatesDir: resolveTemplatesDir(),
+        templatesDir,
+        pluginVersion: await readPluginVersion(dirname(templatesDir)),
+        ...(recorder === undefined ? {} : {writer: recorder}),
         owner,
         repo,
         config,
@@ -1122,8 +1049,31 @@ async function run(argv: string[]): Promise<ExitCode> {
         waiveCoverage: waived.includes('coverage'),
         forceManaged: args.flag('force-managed') === true,
     })
-    emitJson(report)
+    if (recorder === undefined) {
+        emitJson(report)
+        return EXIT.OK
+    }
+    const plan = await describePlan(process.cwd(), recorder)
+    emitLine(plan === '' ? 'nothing to write' : plan)
+    const refusal = report.protection.refusal
+    if (refusal === undefined) {
+        emitLine(`protection on '${report.repo}': sufficient`)
+    } else if (args.flag('provision') === true) {
+        emitLine(`protection: --provision would create or strengthen it:\n${refusal}`)
+    } else {
+        emitLine(`protection: a real run would refuse:\n${refusal}`)
+    }
     return EXIT.OK
+}
+
+/** The running plugin's version from `.claude-plugin/plugin.json` beside the templates. */
+async function readPluginVersion(pluginRoot: string): Promise<string> {
+    const path = join(pluginRoot, '.claude-plugin', 'plugin.json')
+    const raw = JSON.parse(await readFile(path, 'utf8')) as {version?: unknown}
+    if (typeof raw.version !== 'string') {
+        throw new Error(`${path} has no version string`)
+    }
+    return raw.version
 }
 
 /** True iff a non-terminal v2 run exists for `repo` ("owner/name") in the data dir. */
