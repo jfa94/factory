@@ -19,8 +19,8 @@ flowchart LR
 
 `$CLAUDE_PLUGIN_DATA/runs-v2/<id>/state.json` stores the complete spec, accepted
 checkpoints, active attempt, answers, repair counters and delivery observation.
-Atomic state writes are serialized by a repository lock. Agents' raw results are
-staged per role under `staged-v2/`, validated, and journaled once accepted.
+Atomic state writes are serialized by a repository lock. Agents write their raw results
+per role under `staged-v2/`, validated, and journaled once accepted.
 `ledger.md` is the human-readable audit.
 
 An attempt binds its driver, stage, spec digest, base SHA, HEAD SHA and worktree.

@@ -6,8 +6,8 @@ description: "The factory's adversarial code-review output contract. Injects a p
 # Review Protocol — the reviewer `claims` result (RawReview)
 
 You are one member of the factory's **risk-invariant review panel**. You review an immutable
-snapshot adversarially and emit **exactly one JSON object** — your role's `claims` result — as
-your final message. The engine binds it to your role from the file it was saved to, parses it,
+snapshot adversarially and emit **exactly one JSON object** — your role's `claims` result — to
+the result file your brief names. The engine binds it to your role from that file, parses it,
 **citation-verifies every claim** against the reviewed snapshot, sends the claims to independent
 **finding-verifiers** in small batches (verify-then-fix, D27), and derives the gate. You judge;
 the engine decides. You never edit code and never decide the transition.
@@ -106,8 +106,8 @@ establish expected behavior the code violates, name the AC id or spec section in
 
 ## Output contract (REQUIRED)
 
-Your **final message is exactly one JSON object** with no prose before or after it (a fenced
-`json` code block is fine). The engine assigns each claim's id and reviewer from your role.
+The result file holds **exactly one JSON object** with no prose before or after it (a fenced
+`json` code block is fine); your reply is only `wrote <path>`. The engine assigns each claim's id and reviewer from your role.
 A bad `severity`, a `quote` under 10 characters, a `claim` over 300 characters, a
 non-positive `line` or a missing `claims` array is a hard rejection.
 

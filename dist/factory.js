@@ -8456,13 +8456,14 @@ var FeatureStore = class {
     const path3 = this.stagedPaths(id, attempt, [role])[role] ?? "";
     await rename2(path3, path3.replace(/\.json$/, `.rejected-${n}.json`));
   }
-  /** Roles whose staged file exists (parseability not checked). */
+  /** Roles whose staged file holds more than whitespace (parseability not checked). */
   async stagedPresent(id, attempt) {
     const present = [];
     for (const [role, path3] of Object.entries(this.stagedPaths(id, attempt))) {
       try {
-        await access2(path3);
-        present.push(role);
+        if ((await readFile3(path3, "utf8")).trim() !== "") {
+          present.push(role);
+        }
       } catch (error) {
         if (!isEnoent(error)) {
           throw error;
@@ -8472,9 +8473,9 @@ var FeatureStore = class {
     return present;
   }
   /**
-   * Read every role's staged file and merge them into one attempt result. A missing file
-   * reads as "not yet"; an unparseable (including empty) or schema-invalid one is also
-   * named in `invalid`. Reviewer identity is bound from the path; any non-done status wins.
+   * Read every role's staged file and merge them into one attempt result. A missing or
+   * blank file reads as "not yet"; an unparseable or schema-invalid one is also named in
+   * `invalid`. Reviewer identity is bound from the path; any non-done status wins.
    */
   async staged(id, attempt) {
     const parts = [];
@@ -8482,7 +8483,12 @@ var FeatureStore = class {
     const invalid = {};
     for (const [role, path3] of Object.entries(this.stagedPaths(id, attempt))) {
       try {
-        parts.push([role, AgentResultSchema.parse(JSON.parse(unwrapJson(await readFile3(path3, "utf8"))))]);
+        const text = await readFile3(path3, "utf8");
+        if (text.trim() === "") {
+          missing.push(role);
+          continue;
+        }
+        parts.push([role, AgentResultSchema.parse(JSON.parse(unwrapJson(text)))]);
       } catch (error) {
         if (isEnoent(error)) {
           missing.push(role);
@@ -11362,8 +11368,8 @@ ${priorClaims(run4)}`
 );
 var STATUS = "`status` is exactly one of `done`, `already-satisfied` (test-writer or implementer only), `needs-context` (a question in `message`; the spec generator resolves it by making the spec decide), `spec-defect` (the spec contradicts the repository; explain in `message`) or `blocked` (the environment truly prevents the work; explain in `message`; the engine re-issues you before it parks).";
 var json = (value) => fence(JSON.stringify(value, null, 2), "json");
-function contract(role, run4) {
-  const intro = "Your final reply is exactly one JSON object (a markdown fence is tolerated, no other prose). " + STATUS;
+function contract(role, run4, resultPath) {
+  const intro = `Use the Write tool to write your JSON result, exactly one JSON object and nothing else, to \`${resultPath}\`, replacing any file there. Then reply with only \`wrote ${resultPath}\`. ${STATUS}`;
   if (REVIEWER_ROLES.includes(role)) {
     return `${intro} Claims are blocking defects only; return \`"claims": []\` when there are none. Each \`quote\` is at least 10 characters copied exactly from \`file\` within two lines of \`line\`; \`claim\` is at most 300 characters. When a finding is one instance of a pattern, file every instance in the reviewed range in the same round; within at most 10 claims prefer full pattern coverage over weaker unrelated findings.
 
@@ -11510,7 +11516,7 @@ ${json(run4.repaired_spec.tasks)}` : "missing; return blocked"
     ...refutedSection
   ];
 }
-function renderBrief(run4, attempt, role) {
+function renderBrief(run4, attempt, role, resultPath) {
   const producer = PRODUCER_ROLES.includes(role);
   return [
     `# Factory brief: ${role}`,
@@ -11528,7 +11534,7 @@ function renderBrief(run4, attempt, role) {
 ${list(run4.rejections[role])}`
       )
     ] : [],
-    section("Result contract", contract(role, run4))
+    section("Result contract", contract(role, run4, resultPath))
   ].join("\n\n");
 }
 
@@ -12136,10 +12142,16 @@ var FeatureEngine = class {
     const staged = await this.store.stage(run4.run_id, attempt, attempt.roles);
     const prompts = {};
     for (const role of attempt.roles) {
-      const path3 = await this.store.writeBrief(run4.run_id, attempt, role, renderBrief(run4, attempt, role));
+      const resultPath = staged[role] ?? "";
+      const path3 = await this.store.writeBrief(
+        run4.run_id,
+        attempt,
+        role,
+        renderBrief(run4, attempt, role, resultPath)
+      );
       prompts[role] = [
         `Factory pipeline-runner dispatch for ${run4.repo}, as role ${role}.`,
-        `Read your brief at ${path3} and follow it; your final reply is the JSON result it specifies.`
+        `Read your brief at ${path3} and follow it; write the JSON result to the file it names, then reply with only the line it specifies.`
       ].join("\n");
     }
     return {

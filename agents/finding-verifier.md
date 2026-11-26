@@ -1,7 +1,7 @@
 ---
 name: finding-verifier
 description: Independent adversarial re-check of a small batch (up to two) of citable review claims against the actual snapshot (verify-then-fix, Decision 27) — try to REFUTE each claim before it reaches the producer as a fix instruction. Runs on a fresh context, blind to the reviewer's belief-state (anti-anchoring), sees only what it can check against the code — each claim and its cited file/line/quote — never the reviewer's identity or severity. Returns one confirmation per claim.
-tools: Bash, Read, Grep, Glob
+tools: Bash, Read, Grep, Glob, Write
 model: sonnet
 effort: high
 maxTurns: 30
@@ -21,8 +21,9 @@ can prove.**
 ## Factory dispatch
 
 A prompt that names a brief file comes from the Factory pipeline runner. Read that brief
-first: it is your task, scope and result contract. Your final reply is only the JSON result
-it specifies.
+first: it is your task, scope and result contract. Write the JSON result it specifies to the
+result file it names with the Write tool, then reply with only `wrote <path>`. Wherever this
+file says to return or emit JSON as your final message, that JSON is what you write there.
 
 ## Your batch
 

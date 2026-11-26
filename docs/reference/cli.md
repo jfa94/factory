@@ -117,8 +117,10 @@ also carries `run_id`:
 
 In an `execute` action, `prompts[role]` is a two-line prompt naming the role's
 brief file (`<dataDir>/staged-v2/<run>/<attempt>/<role>.brief.md`), and
-`staged[role]` is the path the runner writes that agent's reply to verbatim. The
-next call consumes every staged file. A result that fails validation is renamed to
+`staged[role]` is the path the agent writes its JSON result to; it then replies
+`wrote <path>`. When the file is absent or blank after the agent returns, the
+runner writes the reply there verbatim; it never overwrites a non-empty file. A
+blank file counts as missing. The next call consumes every staged file. A result that fails validation is renamed to
 `<role>.rejected-<n>.json` and the role is re-issued with the reason. A role is
 re-issued at most twice before the run parks; see [state-model.md](./state-model.md#result-validation).
 

@@ -127,9 +127,8 @@ const STATUS =
     '`status` is exactly one of `done`, `already-satisfied` (test-writer or implementer only), `needs-context` (a question in `message`; the spec generator resolves it by making the spec decide), `spec-defect` (the spec contradicts the repository; explain in `message`) or `blocked` (the environment truly prevents the work; explain in `message`; the engine re-issues you before it parks).'
 const json = (value: unknown): string => fence(JSON.stringify(value, null, 2), 'json')
 
-function contract(role: string, run: FeatureRun): string {
-    const intro =
-        'Your final reply is exactly one JSON object (a markdown fence is tolerated, no other prose). ' + STATUS
+function contract(role: string, run: FeatureRun, resultPath: string): string {
+    const intro = `Use the Write tool to write your JSON result, exactly one JSON object and nothing else, to \`${resultPath}\`, replacing any file there. Then reply with only \`wrote ${resultPath}\`. ${STATUS}`
     if (REVIEWER_ROLES.includes(role)) {
         return `${intro} Claims are blocking defects only; return \`"claims": []\` when there are none. Each \`quote\` is at least 10 characters copied exactly from \`file\` within two lines of \`line\`; \`claim\` is at most 300 characters. When a finding is one instance of a pattern, file every instance in the reviewed range in the same round; within at most 10 claims prefer full pattern coverage over weaker unrelated findings.\n\n${json({status: 'done', claims: [{severity: 'important | critical', file: 'src/path.ts', line: 1, quote: 'exact source text', claim: 'what is wrong and its consequence'}]})}`
     }
@@ -271,7 +270,7 @@ function body(run: FeatureRun, attempt: Attempt, role: string): string[] {
     ]
 }
 
-export function renderBrief(run: FeatureRun, attempt: Attempt, role: string): string {
+export function renderBrief(run: FeatureRun, attempt: Attempt, role: string, resultPath: string): string {
     const producer = PRODUCER_ROLES.includes(role)
     return [
         `# Factory brief: ${role}`,
@@ -291,6 +290,6 @@ export function renderBrief(run: FeatureRun, attempt: Attempt, role: string): st
                   ),
               ]
             : []),
-        section('Result contract', contract(role, run)),
+        section('Result contract', contract(role, run, resultPath)),
     ].join('\n\n')
 }

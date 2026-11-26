@@ -843,9 +843,13 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         const brief = join(dirname(action.staged.implementer ?? ''), 'implementer.brief.md')
         expect(isAbsolute(brief)).toBe(true)
         expect(lines[1]).toBe(
-            `Read your brief at ${brief} and follow it; your final reply is the JSON result it specifies.`
+            `Read your brief at ${brief} and follow it; write the JSON result to the file it names, then reply with only the line it specifies.`
         )
-        expect(await readFile(brief, 'utf8')).toContain('- Role: implementer')
+        const text = await readFile(brief, 'utf8')
+        expect(text).toContain('- Role: implementer')
+        expect(text).toContain(
+            `to \`${action.staged.implementer}\`, replacing any file there. Then reply with only \`wrote ${action.staged.implementer}\`.`
+        )
     })
 
     it('re-issues an already-satisfied implement result whose checkpoint moved (decision 4)', async () => {
@@ -969,7 +973,6 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
     it.each([
         ['half-written', '{"status": "do'],
         ['prose', 'Done, all tests pass.'],
-        ['empty', ''],
     ])('rejects a %s staged file instead of awaiting it (decision 4)', async (_kind, body) => {
         const f = await fixture()
         const action = await f.engine.advance('run', 'driver')
@@ -988,6 +991,20 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(recovered.in_flight).toBeUndefined()
         expect(recovered.rejections).toBeUndefined()
         expect(recovered.audit.at(-2)?.event).toBe('interrupted attempt retired; work retained')
+    })
+
+    it.each(['', '  \n'])('awaits an empty staged file %j: it is not yet a submission', async (body) => {
+        const f = await fixture()
+        const action = await f.engine.advance('run', 'driver')
+        if (action.kind !== 'execute') {
+            throw new Error('missing attempt')
+        }
+        const path = at(Object.values(action.staged), 0)
+        await writeFile(path, body)
+        expect(await f.store.stagedPresent('run', action.attempt)).toEqual([])
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect((await f.store.read('run')).rejections).toBeUndefined()
+        expect(await readFile(path, 'utf8')).toBe(body)
     })
 
     it('parks environment when a dispatched attempt outlives its timeout, and a re-issue restarts the age', async () => {

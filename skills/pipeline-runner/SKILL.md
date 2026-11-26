@@ -73,9 +73,11 @@ slice and feature checks run longer, and a killed call makes no progress.
   producer worktree and immutable review snapshot. Do not create task branches.
   Dispatch producers sequentially. Reviewers are fresh independent agents;
   never share one reviewer's reasoning with another before all reviews finish.
-  The moment an agent returns, write its reply verbatim to `staged[<role>]`
-  (one file per role; the file's existence is the submission).
-  A markdown fence or prose around the object is tolerated; never edit the object.
+  Each agent writes its own result to `staged[<role>]` (one file per role; a
+  non-empty file is the submission) and replies `wrote <path>`. The moment an
+  agent returns, check its file: when it is absent or empty, write the agent's
+  reply verbatim to it; never overwrite a non-empty file. A markdown fence or
+  prose around the object is tolerated; never edit the object.
   If a role's agent type is not offered, the installed plugin is stale: update it
   rather than substituting another agent.
   Never author, discard or change a finding or acceptance decision, and never
@@ -86,8 +88,8 @@ slice and feature checks run longer, and a killed call makes no progress.
   role with the reason in its brief; dispatch it like any other `execute`. A
   role is re-issued at most twice before the run parks. A `blocked` status is
   re-issued the same way; `needs-context` routes to spec repair, not to you.
-- `wait`: if `reason` says an attempt is awaiting roles, write any finished
-  agent's output to its staged path and call again; never dispatch it twice.
+- `wait`: if `reason` says an attempt is awaiting roles, apply the same check to
+  any finished agent's staged path and call again; never dispatch it twice.
   A `retry_after_seconds` of 0 means call again now. Otherwise run
   `factory wait --seconds <n>` with `Bash(run_in_background)` (not a bare
   foreground `sleep` or a shell loop), end the turn, and call `next-action`

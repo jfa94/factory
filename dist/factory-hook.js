@@ -7288,13 +7288,14 @@ var FeatureStore = class {
     const path = this.stagedPaths(id, attempt, [role])[role] ?? "";
     await rename2(path, path.replace(/\.json$/, `.rejected-${n}.json`));
   }
-  /** Roles whose staged file exists (parseability not checked). */
+  /** Roles whose staged file holds more than whitespace (parseability not checked). */
   async stagedPresent(id, attempt) {
     const present = [];
     for (const [role, path] of Object.entries(this.stagedPaths(id, attempt))) {
       try {
-        await access(path);
-        present.push(role);
+        if ((await readFile(path, "utf8")).trim() !== "") {
+          present.push(role);
+        }
       } catch (error) {
         if (!isEnoent(error)) {
           throw error;
@@ -7304,9 +7305,9 @@ var FeatureStore = class {
     return present;
   }
   /**
-   * Read every role's staged file and merge them into one attempt result. A missing file
-   * reads as "not yet"; an unparseable (including empty) or schema-invalid one is also
-   * named in `invalid`. Reviewer identity is bound from the path; any non-done status wins.
+   * Read every role's staged file and merge them into one attempt result. A missing or
+   * blank file reads as "not yet"; an unparseable or schema-invalid one is also named in
+   * `invalid`. Reviewer identity is bound from the path; any non-done status wins.
    */
   async staged(id, attempt) {
     const parts = [];
@@ -7314,7 +7315,12 @@ var FeatureStore = class {
     const invalid = {};
     for (const [role, path] of Object.entries(this.stagedPaths(id, attempt))) {
       try {
-        parts.push([role, AgentResultSchema.parse(JSON.parse(unwrapJson(await readFile(path, "utf8"))))]);
+        const text = await readFile(path, "utf8");
+        if (text.trim() === "") {
+          missing.push(role);
+          continue;
+        }
+        parts.push([role, AgentResultSchema.parse(JSON.parse(unwrapJson(text)))]);
       } catch (error) {
         if (isEnoent(error)) {
           missing.push(role);

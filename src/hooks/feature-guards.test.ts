@@ -142,6 +142,14 @@ describe('feature guard rules', () => {
         expect(decideFeatureGuard(bash('cat a.ts', snapshot), [reviewer]).action).toBe('allow')
     })
 
+    it('lets a reviewer write its own staged result but nothing in its snapshot', () => {
+        const reviewer = run('task-review', snapshot)
+        const write = (file_path: string) => ({tool_name: 'Write', cwd: snapshot, tool_input: {file_path}})
+        const staged = '/data/staged-v2/r/a1/quality-reviewer.json'
+        expect(decideFeatureGuard(write(staged), [reviewer], '/data').action).toBe('allow')
+        expect(decideFeatureGuard(write(`${snapshot}/src/a.ts`), [reviewer], '/data').action).toBe('deny')
+    })
+
     it('denies a subtree write that contains engine state', () => {
         expect(decideFeatureGuard(bash('rm -rf /data'), [run('implement')], '/data').action).toBe('deny')
         expect(decideFeatureGuard(bash('rm -rf /data/staged-v2'), [run('implement')], '/data').action).toBe('allow')

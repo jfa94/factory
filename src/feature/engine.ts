@@ -710,10 +710,16 @@ export class FeatureEngine {
         const staged = await this.store.stage(run.run_id, attempt, attempt.roles)
         const prompts: Record<string, string> = {}
         for (const role of attempt.roles) {
-            const path = await this.store.writeBrief(run.run_id, attempt, role, renderBrief(run, attempt, role))
+            const resultPath = staged[role] ?? ''
+            const path = await this.store.writeBrief(
+                run.run_id,
+                attempt,
+                role,
+                renderBrief(run, attempt, role, resultPath)
+            )
             prompts[role] = [
                 `Factory pipeline-runner dispatch for ${run.repo}, as role ${role}.`,
-                `Read your brief at ${path} and follow it; your final reply is the JSON result it specifies.`,
+                `Read your brief at ${path} and follow it; write the JSON result to the file it names, then reply with only the line it specifies.`,
             ].join('\n')
         }
         return {

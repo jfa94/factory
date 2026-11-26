@@ -674,11 +674,18 @@ describe('feature evidence and recovery protocol', () => {
         expect(Object.keys(action.prompts)).toEqual(action.attempt.roles)
         expect(action.attempt.roles).toContain(role)
         for (const each of action.attempt.roles) {
+            const own = action.staged[each] ?? ''
             const brief = await readBrief(action, each)
             expect(brief).toContain(`- Role: ${each}\n- Stage: ${stage}\n- Worktree: ${action.attempt.worktree}`)
             expect(brief).toContain('## Result contract')
+            expect(brief).toContain(`Then reply with only \`wrote ${own}\`.`)
+            for (const other of action.attempt.roles.filter((r) => r !== each)) {
+                expect(brief).not.toContain(action.staged[other] ?? '')
+            }
+            // The attempt id appears only inside this role's own staged path.
+            const outsidePath = brief.split(own).join('')
             for (const banned of ['Identity', 'attempt_id', 'spec_digest', 'head_sha', action.attempt.id]) {
-                expect(brief).not.toContain(banned)
+                expect(outsidePath).not.toContain(banned)
             }
         }
         const brief = await readBrief(action, role)

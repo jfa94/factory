@@ -6,16 +6,16 @@ the target repository. Schemas are in `src/feature/schema.ts`; persistence is in
 
 ## Layout
 
-| Path                                                       | Contents                                                                     |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `runs-v2/<run-id>/state.json`                              | The run (schema below). Written atomically; schema-validated on every write. |
-| `runs-v2/<run-id>/ledger.md`                               | Readable projection: status, in-flight attempt, checkpoints, answers, audit. |
-| `runs-v2/<run-id>/results/<attempt-id>.json`               | Journal of accepted, merged attempt results.                                 |
-| `staged-v2/<run-id>/<attempt-id>/<role>.brief.md`          | The brief the role's agent reads.                                            |
-| `staged-v2/<run-id>/<attempt-id>/<role>.json`              | The agent's raw reply, written verbatim by the runner.                       |
-| `staged-v2/<run-id>/<attempt-id>/<role>.rejected-<n>.json` | A rejected reply, kept as evidence.                                          |
-| `locks-v2/<digest(repo)>`                                  | Per-repository lock serializing all transitions.                             |
-| `v2/specs/<repo-key>/<spec-id>/`                           | Durable stored specs (`feature.json`).                                       |
+| Path                                                       | Contents                                                                                                               |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `runs-v2/<run-id>/state.json`                              | The run (schema below). Written atomically; schema-validated on every write.                                           |
+| `runs-v2/<run-id>/ledger.md`                               | Readable projection: status, in-flight attempt, checkpoints, answers, audit.                                           |
+| `runs-v2/<run-id>/results/<attempt-id>.json`               | Journal of accepted, merged attempt results.                                                                           |
+| `staged-v2/<run-id>/<attempt-id>/<role>.brief.md`          | The brief the role's agent reads.                                                                                      |
+| `staged-v2/<run-id>/<attempt-id>/<role>.json`              | The agent's raw result, written by the agent (the runner's fallback: its reply). A blank file is not yet a submission. |
+| `staged-v2/<run-id>/<attempt-id>/<role>.rejected-<n>.json` | A rejected reply, kept as evidence.                                                                                    |
+| `locks-v2/<digest(repo)>`                                  | Per-repository lock serializing all transitions.                                                                       |
+| `v2/specs/<repo-key>/<spec-id>/`                           | Durable stored specs (`feature.json`).                                                                                 |
 
 `runs-v2/`, `locks-v2/` and the spec store are engine-owned and write-protected
 from agents (see [hooks.md](./hooks.md)). Staged files sit outside `runs-v2/` so

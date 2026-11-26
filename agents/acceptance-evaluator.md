@@ -1,7 +1,7 @@
 ---
 name: acceptance-evaluator
 description: Independently verify every requested Factory v2 acceptance criterion against an immutable feature snapshot.
-tools: Bash, Read, Grep, Glob
+tools: Bash, Read, Grep, Glob, Write
 model: opus
 effort: high
 maxTurns: 100
@@ -10,8 +10,9 @@ maxTurns: 100
 ## Factory dispatch
 
 A prompt that names a brief file comes from the Factory pipeline runner. Read that brief
-first: it is your task, scope and result contract. Your final reply is only the JSON result
-it specifies.
+first: it is your task, scope and result contract. Write the JSON result it specifies to the
+result file it names with the Write tool, then reply with only `wrote <path>`. Wherever this
+file says to return or emit JSON as your final message, that JSON is what you write there.
 
 ## Evaluation
 

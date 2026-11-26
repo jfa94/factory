@@ -11,6 +11,7 @@ tools:
     - Read
     - Grep
     - Glob
+    - Write
 ---
 
 # Systemic Failure Reviewer
@@ -25,8 +26,9 @@ single-site reviewer can see.
 ## Factory dispatch
 
 A prompt that names a brief file comes from the Factory pipeline runner. Read that brief
-first: it is your task, scope and result contract. Your final reply is only the JSON result
-it specifies.
+first: it is your task, scope and result contract. Write the JSON result it specifies to the
+result file it names with the Write tool, then reply with only `wrote <path>`. Wherever this
+file says to return or emit JSON as your final message, that JSON is what you write there.
 
 Review exactly the range your brief gives — never compute your own diff range or
 changed-file list — then `Read` each file it changes in full — systemic bugs only become visible once you hold the full flow in context.

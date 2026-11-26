@@ -90,6 +90,26 @@ describe('v2 agent result contract', () => {
         }
     })
 
+    it('every dispatched agent can Write and writes its result to the file its brief names', () => {
+        for (const role of DISPATCHED) {
+            const text = read(`agents/${role}.md`)
+            const frontMatter = text.split('\n---')[0] ?? ''
+            const listsWrite =
+                /^tools:.*\bWrite\b/m.test(frontMatter) ||
+                (/^tools:\s*$/m.test(frontMatter) && /^ {4}- Write$/m.test(frontMatter))
+            expect(listsWrite, role).toBe(true)
+            const dispatch = text.replace(/\s+/g, ' ')
+            expect(dispatch, role).toMatch(
+                /write the JSON result (it specifies to the result file it names|there) with the Write tool/i
+            )
+        }
+        for (const role of DISPATCHED.filter((r) => !r.startsWith('spec-'))) {
+            expect(read(`agents/${role}.md`).replace(/\s+/g, ' '), role).toContain(
+                'then reply with only `wrote <path>`'
+            )
+        }
+    })
+
     it('dispatched agents and runner skills carry no identity or retired vocabulary', () => {
         const surfaces = [
             ...DISPATCHED.map((role) => `agents/${role}.md`),
