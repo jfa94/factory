@@ -62,8 +62,17 @@ export class FakeVitest extends FakeProcTool implements VitestTool {
 
 /** Scripted TscTool. */
 export class FakeTsc extends FakeProcTool implements TscTool {
+    constructor(
+        result: ProcResult,
+        private readonly aliases: ProcResult = proc(1)
+    ) {
+        super(result)
+    }
     typecheck(opts: ToolRunOpts): Promise<ProcResult> {
         return Promise.resolve(this.record(opts))
+    }
+    pathAliases(): Promise<ProcResult> {
+        return Promise.resolve(this.aliases)
     }
 }
 

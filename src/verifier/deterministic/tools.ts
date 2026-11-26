@@ -105,6 +105,8 @@ export interface VitestTool {
 /** tsc --noEmit type-check gate. */
 export interface TscTool {
     typecheck(opts: ToolRunOpts): Promise<ProcResult>
+    /** The worktree tsconfig's `paths`, targets made cwd-relative, as JSON on stdout. */
+    pathAliases(opts: ToolRunOpts): Promise<ProcResult>
 }
 
 /** eslint lint gate (dependency-cruiser runs in CI only). */
@@ -402,6 +404,21 @@ export class DefaultVitestTool implements VitestTool {
     }
 }
 
+// `tsc --showConfig` keeps an extended config's `paths` relative to that config, not the root,
+// so the repo's own TypeScript parses the config and reports the base each target resolves from.
+const PATH_ALIASES_SCRIPT = `
+const path = require('node:path')
+const ts = require(require.resolve('typescript', {paths: [process.cwd()]}))
+const host = {...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, ' ')) }}
+const options = ts.getParsedCommandLineOfConfigFile('tsconfig.json', {}, host)?.options ?? {}
+const base = options.baseUrl ?? options.pathsBasePath ?? process.cwd()
+const out = {}
+for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
+    out[pattern] = targets.map((t) => path.relative(process.cwd(), path.resolve(base, t)).split(path.sep).join('/'))
+}
+process.stdout.write(JSON.stringify(out))
+`
+
 /** Default TscTool: local `tsc --noEmit`. */
 export class DefaultTscTool implements TscTool {
     constructor(
@@ -411,6 +428,16 @@ export class DefaultTscTool implements TscTool {
 
     async typecheck(opts: ToolRunOpts): Promise<ProcResult> {
         return toProc(await runTool(this.resolve, 'tsc', ['--noEmit'], opts, this.env))
+    }
+
+    async pathAliases(opts: ToolRunOpts): Promise<ProcResult> {
+        return toProc(
+            await exec(process.execPath, ['-e', PATH_ALIASES_SCRIPT], {
+                cwd: opts.cwd,
+                env: this.env,
+                timeoutMs: 60_000,
+            })
+        )
     }
 }
 

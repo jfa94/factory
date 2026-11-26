@@ -9061,6 +9061,18 @@ var DefaultVitestTool = class {
     return toProc(await runTool(this.resolve, "vitest", args, opts, this.env));
   }
 };
+var PATH_ALIASES_SCRIPT = `
+const path = require('node:path')
+const ts = require(require.resolve('typescript', {paths: [process.cwd()]}))
+const host = {...ts.sys, onUnRecoverableConfigFileDiagnostic(d) { throw new Error(ts.flattenDiagnosticMessageText(d.messageText, ' ')) }}
+const options = ts.getParsedCommandLineOfConfigFile('tsconfig.json', {}, host)?.options ?? {}
+const base = options.baseUrl ?? options.pathsBasePath ?? process.cwd()
+const out = {}
+for (const [pattern, targets] of Object.entries(options.paths ?? {})) {
+    out[pattern] = targets.map((t) => path.relative(process.cwd(), path.resolve(base, t)).split(path.sep).join('/'))
+}
+process.stdout.write(JSON.stringify(out))
+`;
 var DefaultTscTool = class {
   constructor(resolve3 = defaultLocalBinResolver, env = {}) {
     this.resolve = resolve3;
@@ -9068,6 +9080,15 @@ var DefaultTscTool = class {
   }
   async typecheck(opts) {
     return toProc(await runTool(this.resolve, "tsc", ["--noEmit"], opts, this.env));
+  }
+  async pathAliases(opts) {
+    return toProc(
+      await exec(process.execPath, ["-e", PATH_ALIASES_SCRIPT], {
+        cwd: opts.cwd,
+        env: this.env,
+        timeoutMs: 6e4
+      })
+    );
   }
 };
 var DefaultEslintTool = class {
@@ -13249,8 +13270,8 @@ var GateRunner = class {
 
 // src/feature/test-evidence.ts
 import { stripVTControlCharacters } from "node:util";
-import { dirname as dirname7, isAbsolute, relative as relative2, resolve as resolve2 } from "node:path";
-var LOAD_FAILURE = /^Error: (?:Cannot find (?:module|package) '([^']+)' imported from '([^']+)'|Failed to resolve import "([^"]+)" from "([^"]+)"\. Does the file exist\?)$/gm;
+import { dirname as dirname7, isAbsolute, normalize, relative as relative2, resolve as resolve2 } from "node:path";
+var LOAD_FAILURE = /^Error: (?:Cannot find (?:module|package) '([^']+)' imported from '([^']+)'\.?|Failed to resolve import "([^"]+)" from "([^"]+)"\. Does the file exist\?)$/gm;
 function failedTestFiles(proc) {
   const output = stripVTControlCharacters(`${proc.stdout}
 ${proc.stderr}`);
@@ -13323,22 +13344,57 @@ ${proc.stderr}`);
   };
 }
 var EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
-function declaredModule(failure, root, files) {
-  if (!/^\.\.?\//.test(failure.specifier) || failure.importer === "") {
+var PathAliasesSchema = external_exports.record(external_exports.string(), external_exports.array(external_exports.string()));
+function parsePathAliases(proc) {
+  if (proc.code !== 0) {
     return void 0;
   }
-  const importer = resolve2(root, failure.importer);
-  const target = relative2(root, resolve2(dirname7(importer), failure.specifier));
-  if (target === "" || target.startsWith("..") || isAbsolute(target)) {
+  try {
+    const parsed = PathAliasesSchema.safeParse(JSON.parse(proc.stdout));
+    return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : void 0;
+  } catch {
     return void 0;
+  }
+}
+function aliasTargets(specifier, aliases) {
+  const exact = Object.hasOwn(aliases, specifier) && !specifier.includes("*") ? aliases[specifier] : void 0;
+  if (exact) {
+    return exact;
+  }
+  let best;
+  for (const [pattern, targets] of Object.entries(aliases)) {
+    const parts = pattern.split("*");
+    const [prefix = "", suffix = ""] = parts;
+    if (parts.length === 2 && specifier.length >= prefix.length + suffix.length && specifier.startsWith(prefix) && specifier.endsWith(suffix) && (best === void 0 || prefix.length > best.prefix.length)) {
+      best = { prefix, match: specifier.slice(prefix.length, specifier.length - suffix.length), targets };
+    }
+  }
+  return best ? best.targets.map((target) => target.replace("*", best.match)) : [];
+}
+function moduleCandidates(target) {
+  if (target === "" || target.startsWith("..") || isAbsolute(target)) {
+    return [];
   }
   const stem = target.replace(/\.(?:ts|tsx|js|jsx|mjs|cjs)$/, "");
-  const candidates = /* @__PURE__ */ new Set([target, ...EXTENSIONS.flatMap((ext) => [`${stem}${ext}`, `${target}/index${ext}`])]);
+  return [target, ...EXTENSIONS.flatMap((ext) => [`${stem}${ext}`, `${target}/index${ext}`])];
+}
+function declaredModule(failure, root, files, aliases) {
+  let targets;
+  if (/^\.\.?\//.test(failure.specifier)) {
+    if (failure.importer === "") {
+      return void 0;
+    }
+    const importer = resolve2(root, failure.importer);
+    targets = [relative2(root, resolve2(dirname7(importer), failure.specifier))];
+  } else {
+    targets = aliases ? aliasTargets(failure.specifier, aliases).map((target) => normalize(target)) : [];
+  }
+  const candidates = new Set(targets.flatMap(moduleCandidates));
   return files.map((file) => file.replace(/^\.\//, "")).find((file) => candidates.has(file) && !isTestPath(file));
 }
-async function missingDeclaredModules(failures, root, files, existsAtBase) {
+async function missingDeclaredModules(failures, root, files, existsAtBase, aliases) {
   for (const failure of failures) {
-    const path3 = declaredModule(failure, root, files);
+    const path3 = declaredModule(failure, root, files, aliases);
     if (path3 === void 0 || await existsAtBase(path3)) {
       return false;
     }
@@ -13686,7 +13742,8 @@ var LocalFeatureRuntime = class {
           "git",
           ["ls-tree", "--name-only", run4.task_base_sha, "--", path3],
           run4.worktree
-        ) !== ""
+        ) !== "",
+        tests.loadFailures.some((failure) => !/^\.\.?\//.test(failure.specifier)) ? parsePathAliases(await tools.tsc.pathAliases({ cwd: run4.worktree })) : void 0
       )) {
         report.red = "missing-declared-module";
       }

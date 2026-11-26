@@ -1,0 +1,9 @@
+
+ RUN  v3.2.6 /private/tmp/vla.4XiA
+
+
+ Test Files  1 failed (1)
+      Tests  no tests
+   Start at  13:42:30
+   Duration  219ms (transform 14ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 43ms)
+

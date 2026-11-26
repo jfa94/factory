@@ -48,6 +48,14 @@ The tests stage expects failing tests. It records one of three RED kinds:
 | `missing-declared-module` | Vitest failed to load a test because an import is missing, and the missing file is declared by the task and absent at the task base.                                                                                                                      |
 | `delegated-to-ci`         | No changed test file is one vitest can run, and at least one carries a test suffix (pgTAP, Go, and similar). Their pass/fail is left to the PR's CI; those files are listed in the check details. Fixtures, notes and `.d.ts` files alone never delegate. |
 
+A `missing-declared-module` import may be relative to the importing file or go through a
+tsconfig `paths` alias. For an alias, the engine asks the repository's own TypeScript for the
+effective `paths` of the worktree's `tsconfig.json` (with `extends` applied, each target
+resolved from `baseUrl` or from the config that declared it). The exact pattern wins, then the
+`*` pattern with the longest prefix. Only tsconfig `paths` count: bundler-only aliases (Vite
+`resolve.alias`) and package `imports` do not. If TypeScript cannot be loaded or the config
+does not parse, an aliased import is not RED.
+
 Any RED kind also requires every commit since the task base to be a tagged
 test-only commit. Exempt tasks skip this requirement.
 

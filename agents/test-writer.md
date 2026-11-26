@@ -86,11 +86,11 @@ literal>")` against a source/migration file). If the artifact under test is **no
    text pin.)
 7. **Prove RED.** The engine runs the suite after you return. It accepts either at least one
    executed test that fails BY ASSERTION, or suites that fail only because they import a
-   not-yet-existing module the task declares: import it by relative path (e.g.
-   `./double.js` for a declared `src/double.ts`), and never create a stub. Every load failure
-   must name a declared, non-test task file absent at the task base. A suite that fails on
-   syntax, a bare package, an undeclared or existing path, or that passes, sends the task
-   back to you with the evidence.
+   not-yet-existing module the task declares: import the declared module the way the
+   repository imports its neighbours (a relative path, or an alias from the tsconfig
+   `paths`), and never create a stub. Every load failure must name a declared, non-test task
+   file absent at the task base. A suite that fails on syntax, a bare package, an undeclared
+   or existing path, or that passes, sends the task back to you with the evidence.
 
 ## Red Flags — STOP and re-read this prompt
 
@@ -102,7 +102,7 @@ literal>")` against a source/migration file). If the artifact under test is **no
 | "No runner exists yet, so I'll pin the migration's source text"   | Forbidden source pin. Assert behavior via a probe, or `needs-context` and defer — see Iron Law 6.           |
 | "This existing test duplicates mine — I'll modify it"             | Don't edit existing tests. Remove your duplicate or add a distinct case.                                    |
 | "I'll wrap the call in try/catch to keep the suite green"         | Forbidden. Let exceptions propagate as test failures.                                                       |
-| "I'll add a stub so the import resolves"                          | That is implementation. Import the declared new module by relative path and let it fail to load.            |
+| "I'll add a stub so the import resolves"                          | That is implementation. Import the declared new module as its neighbours are imported; let it fail to load. |
 | "I'll commit from wherever I am"                                  | Commit in the feature worktree on its current branch, or the work is lost.                                  |
 | "The tests pass logic, eslint style is the implementer's problem" | The implementer can't touch your tests. Run `eslint --fix` before committing or a green task fails on lint. |
 

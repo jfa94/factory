@@ -1,7 +1,8 @@
 import type {ProcResult} from '../verifier/deterministic/tools.js'
 import {isTestPath} from '../verifier/deterministic/scope.js'
 import {stripVTControlCharacters} from 'node:util'
-import {dirname, isAbsolute, relative, resolve} from 'node:path'
+import {dirname, isAbsolute, normalize, relative, resolve} from 'node:path'
+import {z} from 'zod'
 
 /** A test suite that failed to load: the unresolved import and the absolute path of the file importing it. */
 export interface LoadFailure {
@@ -17,9 +18,10 @@ export interface TestEvidence {
 }
 
 // The forms observed for a suite that cannot load (direct or transitive import): Vitest 3 names
-// an absolute importer; Vitest 4 (Vite 8) one relative to the Vitest root. Fixtures: test-evidence.test.ts.
+// an absolute importer (a non-relative specifier adds a final period); Vitest 4 (Vite 8) one relative
+// to the Vitest root. Fixtures: test-evidence.test.ts.
 const LOAD_FAILURE =
-    /^Error: (?:Cannot find (?:module|package) '([^']+)' imported from '([^']+)'|Failed to resolve import "([^"]+)" from "([^"]+)"\. Does the file exist\?)$/gm
+    /^Error: (?:Cannot find (?:module|package) '([^']+)' imported from '([^']+)'\.?|Failed to resolve import "([^"]+)" from "([^"]+)"\. Does the file exist\?)$/gm
 
 /** The test files a Vitest run reports as failed (its `FAIL  <file>` rows), once each in report order. */
 export function failedTestFiles(proc: ProcResult): string[] {
@@ -120,22 +122,81 @@ export function testEvidence(proc: ProcResult): TestEvidence {
 
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']
 
-/**
- * The declared non-test task file a relative load failure names, resolved against the importing
- * file inside `root` (any listed extension, or `/index.<ext>`), or undefined when it names none.
- */
-export function declaredModule(failure: LoadFailure, root: string, files: readonly string[]): string | undefined {
-    if (!/^\.\.?\//.test(failure.specifier) || failure.importer === '') {
+/** tsconfig `paths`: pattern → repo-relative targets. */
+export type PathAliases = Readonly<Record<string, readonly string[]>>
+
+const PathAliasesSchema = z.record(z.string(), z.array(z.string()))
+
+/** The alias table a successful `TscTool.pathAliases` run printed, or undefined for any failure. */
+export function parsePathAliases(proc: ProcResult): PathAliases | undefined {
+    if (proc.code !== 0) {
         return undefined
     }
-    // ponytail: a relative importer is taken as relative to `root`; wrong if Vitest's root is a subdirectory.
-    const importer = resolve(root, failure.importer)
-    const target = relative(root, resolve(dirname(importer), failure.specifier))
-    if (target === '' || target.startsWith('..') || isAbsolute(target)) {
+    try {
+        const parsed = PathAliasesSchema.safeParse(JSON.parse(proc.stdout))
+        return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : undefined
+    } catch {
         return undefined
+    }
+}
+
+/**
+ * The targets a specifier maps to under tsconfig's rules: an exact pattern wins, otherwise the
+ * single-`*` pattern with the longest prefix, its match substituted into each target.
+ */
+export function aliasTargets(specifier: string, aliases: PathAliases): readonly string[] {
+    const exact = Object.hasOwn(aliases, specifier) && !specifier.includes('*') ? aliases[specifier] : undefined
+    if (exact) {
+        return exact
+    }
+    let best: {prefix: string; match: string; targets: readonly string[]} | undefined
+    for (const [pattern, targets] of Object.entries(aliases)) {
+        const parts = pattern.split('*')
+        const [prefix = '', suffix = ''] = parts
+        if (
+            parts.length === 2 &&
+            specifier.length >= prefix.length + suffix.length &&
+            specifier.startsWith(prefix) &&
+            specifier.endsWith(suffix) &&
+            (best === undefined || prefix.length > best.prefix.length)
+        ) {
+            best = {prefix, match: specifier.slice(prefix.length, specifier.length - suffix.length), targets}
+        }
+    }
+    return best ? best.targets.map((target) => target.replace('*', best.match)) : []
+}
+
+function moduleCandidates(target: string): string[] {
+    if (target === '' || target.startsWith('..') || isAbsolute(target)) {
+        return []
     }
     const stem = target.replace(/\.(?:ts|tsx|js|jsx|mjs|cjs)$/, '')
-    const candidates = new Set([target, ...EXTENSIONS.flatMap((ext) => [`${stem}${ext}`, `${target}/index${ext}`])])
+    return [target, ...EXTENSIONS.flatMap((ext) => [`${stem}${ext}`, `${target}/index${ext}`])]
+}
+
+/**
+ * The declared non-test task file a load failure names, or undefined when it names none. A relative
+ * specifier resolves against the importing file inside `root`; any other only through tsconfig
+ * `paths` (not bundler aliases or package `imports`). Any listed extension, or `/index.<ext>`.
+ */
+export function declaredModule(
+    failure: LoadFailure,
+    root: string,
+    files: readonly string[],
+    aliases?: PathAliases
+): string | undefined {
+    let targets: readonly string[]
+    if (/^\.\.?\//.test(failure.specifier)) {
+        if (failure.importer === '') {
+            return undefined
+        }
+        // ponytail: a relative importer is taken as relative to `root`; wrong if Vitest's root is a subdirectory.
+        const importer = resolve(root, failure.importer)
+        targets = [relative(root, resolve(dirname(importer), failure.specifier))]
+    } else {
+        targets = aliases ? aliasTargets(failure.specifier, aliases).map((target) => normalize(target)) : []
+    }
+    const candidates = new Set(targets.flatMap(moduleCandidates))
     return files.map((file) => file.replace(/^\.\//, '')).find((file) => candidates.has(file) && !isTestPath(file))
 }
 
@@ -144,10 +205,11 @@ export async function missingDeclaredModules(
     failures: readonly LoadFailure[],
     root: string,
     files: readonly string[],
-    existsAtBase: (path: string) => Promise<boolean>
+    existsAtBase: (path: string) => Promise<boolean>,
+    aliases?: PathAliases
 ): Promise<boolean> {
     for (const failure of failures) {
-        const path = declaredModule(failure, root, files)
+        const path = declaredModule(failure, root, files, aliases)
         if (path === undefined || (await existsAtBase(path))) {
             return false
         }

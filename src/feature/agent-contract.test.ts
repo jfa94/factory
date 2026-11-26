@@ -169,7 +169,7 @@ describe('v2 agent result contract', () => {
 
     it('test-writer may prove RED by importing a declared new module, never a stub (decision 2)', () => {
         const text = read('agents/test-writer.md')
-        expect(text).toContain('not-yet-existing module the task declares: import it by relative path')
+        expect(text).toContain('import the declared module the way the\n   repository imports its neighbours')
         expect(text).toContain('and never create a stub')
         expect(text).not.toContain('a stub commit parks the run')
     })

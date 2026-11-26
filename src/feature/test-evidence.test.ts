@@ -3,9 +3,11 @@ import fc from 'fast-check'
 import {describe, expect, it} from 'vitest'
 import {isTestPath} from '../verifier/deterministic/scope.js'
 import {
+    aliasTargets,
     declaredModule,
     failedTestFiles,
     missingDeclaredModules,
+    parsePathAliases,
     testEvidence,
     type LoadFailure,
 } from './test-evidence.js'
@@ -152,6 +154,84 @@ describe('declared module resolution (decision 2)', () => {
         expect(
             await missingDeclaredModules([failure('./lib/missing.js')], root, files, () => Promise.resolve(true))
         ).toBe(false)
+    })
+    describe('through tsconfig paths (decision 24)', () => {
+        const aliases = {'@/*': ['src/*'], '@/lib/*': ['src/lib/*', 'shared/*'], '#feature': ['src/feature']}
+        it.each([
+            ['@/lib/missing.js', 'src/lib/missing.ts'],
+            ['@/lib/nothere', 'src/lib/nothere.tsx'],
+            ['#feature', 'src/feature/index.ts'],
+            ['@/c.js', 'src/c.js'],
+        ])('resolves %s to the declared %s', (specifier, path) => {
+            expect(declaredModule(failure(specifier), root, files, aliases)).toBe(path)
+        })
+        it.each([
+            ['no alias table', failure('@/lib/missing.js'), undefined],
+            ['undeclared file', failure('@/lib/other.js'), aliases],
+            ['declared test file', failure('@/a.test.ts'), aliases],
+            ['unmatched package', failure('vitest'), aliases],
+            ['target escaping the root', failure('@/x.js'), {'@/*': ['../src/*']}],
+        ])('refuses a %s', (_name, row, table) => {
+            expect(declaredModule(row, root, [...files, 'src/x.js'], table)).toBeUndefined()
+        })
+        it('is RED only when the aliased declared file is absent at the task base', async () => {
+            expect(
+                await missingDeclaredModules(
+                    [failure('@/lib/missing.js')],
+                    root,
+                    files,
+                    () => Promise.resolve(false),
+                    aliases
+                )
+            ).toBe(true)
+            expect(
+                await missingDeclaredModules(
+                    [failure('@/lib/missing.js')],
+                    root,
+                    files,
+                    () => Promise.resolve(true),
+                    aliases
+                )
+            ).toBe(false)
+            expect(
+                await missingDeclaredModules([failure('@/lib/missing.js')], root, files, () => Promise.resolve(false))
+            ).toBe(false)
+        })
+        it('prefers an exact pattern, then the longest prefix', () => {
+            expect(aliasTargets('@/lib/x', aliases)).toEqual(['src/lib/x', 'shared/x'])
+            expect(aliasTargets('@/x', aliases)).toEqual(['src/x'])
+            expect(aliasTargets('#feature', {'#feature': ['a'], '#*': ['b/*']})).toEqual(['a'])
+            expect(aliasTargets('@/x', {'@/*/*': ['nope/*']})).toEqual([])
+        })
+        it('an exact pattern matches only itself; a wildcard substitution round-trips', () => {
+            const token = fc.stringMatching(/^[a-z@#/~.-]{0,8}$/)
+            fc.assert(
+                fc.property(token, token, token, token, (prefix, suffix, match, other) => {
+                    fc.pre(!`${prefix}${suffix}${match}${other}`.includes('*'))
+                    expect(aliasTargets(other, {[prefix]: ['t']})).toEqual(other === prefix ? ['t'] : [])
+                    expect(aliasTargets(`${prefix}${match}${suffix}`, {[`${prefix}*${suffix}`]: ['out/*.ts']})).toEqual(
+                        [`out/${match}.ts`]
+                    )
+                })
+            )
+        })
+        it('reads a captured aliased load failure and resolves it (Vitest 3.2.6, /private/tmp/vla.4XiA)', () => {
+            const evidence = testEvidence(captured('vitest-alias-missing'))
+            expect(evidence.loadFailures).toEqual([
+                {specifier: '@/lib/double.js', importer: '/private/tmp/vla.4XiA/src/a.test.ts'},
+            ])
+            const [row] = evidence.loadFailures ?? []
+            expect(row && declaredModule(row, '/private/tmp/vla.4XiA', ['src/lib/double.ts'], aliases)).toBe(
+                'src/lib/double.ts'
+            )
+        })
+        it('reads only a successful, non-empty alias table', () => {
+            expect(parsePathAliases(proc('{"@/*":["src/*"]}'))).toEqual({'@/*': ['src/*']})
+            expect(parsePathAliases(proc('{}'))).toBeUndefined()
+            expect(parsePathAliases(proc('{"@/*":["src/*"]}', 1))).toBeUndefined()
+            expect(parsePathAliases(proc('not json'))).toBeUndefined()
+            expect(parsePathAliases(proc('{"@/*":"src/*"}'))).toBeUndefined()
+        })
     })
     it('never qualifies a specifier that does not resolve to a declared, absent, non-test file', async () => {
         const segment = fc.stringMatching(/^[a-z.]{1,6}$/)

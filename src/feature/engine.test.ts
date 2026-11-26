@@ -1411,6 +1411,31 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(run.feedback).toEqual([])
     }, 60_000)
 
+    it('goes RED on a declared module imported through a tsconfig alias (decision 24)', async () => {
+        const f = await fixture('no-ship', false)
+        await nativeVitest(f, {
+            'tsconfig.json': JSON.stringify({compilerOptions: {paths: {'@/*': ['./*']}}}),
+            'vitest.config.mjs':
+                "import {fileURLToPath} from 'node:url'\nexport default {resolve: {alias: {'@': fileURLToPath(new URL('.', import.meta.url))}}}\n",
+        })
+        let action = executing(await f.engine.advance('run', 'driver'), 'tests')
+        await commit(
+            action.attempt.worktree,
+            {
+                'double.test.js':
+                    "import {test, expect} from 'vitest'\nimport {double} from '@/double.js'\ntest('doubles', () => expect(double(2)).toBe(4))\n",
+            },
+            '[first] double tests'
+        )
+        action = executing(await submit(f, result(action)), 'implement')
+        expect((await f.store.read('run')).audit.find((row) => row.event === 'red observed')?.details).toMatchObject({
+            kind: 'missing-declared-module',
+        })
+        await commit(action.attempt.worktree, {'double.js': 'export const double = (n) => n * 2\n'}, '[first] double')
+        action = executing(await submit(f, result(action)), 'task-review')
+        expect((await f.store.read('run')).feedback).toEqual([])
+    }, 60_000)
+
     it('delegates a pgTAP-only RED to CI and reaches task-check without parking (decision 7)', async () => {
         const f = await fixture('no-ship', false)
         await nativeVitest(f)

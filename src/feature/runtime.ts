@@ -15,7 +15,13 @@ import {
     type CommitInfo,
     type ProcResult,
 } from '../verifier/deterministic/tools.js'
-import {failedTestFiles, missingDeclaredModules, testEvidence, type TestEvidence} from './test-evidence.js'
+import {
+    failedTestFiles,
+    missingDeclaredModules,
+    parsePathAliases,
+    testEvidence,
+    type TestEvidence,
+} from './test-evidence.js'
 import {diffScopedTestFiles} from '../verifier/deterministic/scope.js'
 import {isDelegableTest} from '../verifier/deterministic/strategies/test.js'
 import {deriveTddVerdict, classifyCommit} from '../verifier/deterministic/tdd-classify.js'
@@ -384,7 +390,10 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                             'git',
                             ['ls-tree', '--name-only', run.task_base_sha, '--', path],
                             run.worktree
-                        )) !== ''
+                        )) !== '',
+                    tests.loadFailures.some((failure) => !/^\.\.?\//.test(failure.specifier))
+                        ? parsePathAliases(await tools.tsc.pathAliases({cwd: run.worktree}))
+                        : undefined
                 ))
             ) {
                 report.red = 'missing-declared-module'

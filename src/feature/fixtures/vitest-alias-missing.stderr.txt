@@ -1,0 +1,17 @@
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/a.test.ts [ src/a.test.ts ]
+Error: Cannot find module '@/lib/double.js' imported from '/private/tmp/vla.4XiA/src/a.test.ts'.
+
+- If you rely on tsconfig.json's "paths" to resolve modules, please install "vite-tsconfig-paths" plugin to handle module resolution.
+- Make sure you don't have relative aliases in your Vitest config. Use absolute paths instead. Read more: https://vitest.dev/guide/common-errors
+ ❯ src/a.test.ts:2:1
+      1| import {test, expect} from 'vitest'
+      2| import {double} from '@/lib/double.js'
+       | ^
+      3| test('doubles', () => expect(double(2)).toBe(4))
+      4| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

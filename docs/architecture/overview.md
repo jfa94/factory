@@ -56,8 +56,8 @@ Accepted work is never reset.
 
 Nonexempt tasks establish a passing baseline, commit meaningful failing assertions,
 then implement. The tests stage is RED in three ways. The first is a failing
-assertion. The second is a load failure whose missing import is a task-declared
-file absent at the task base. The third is tests vitest cannot run (pgTAP, Go),
+assertion. The second is a load failure whose missing import (relative, or through
+a tsconfig `paths` alias) is a task-declared file absent at the task base. The third is tests vitest cannot run (pgTAP, Go),
 which waives RED with an audit row and leaves their pass/fail to the PR's CI.
 GREEN still requires the same tests to pass. TDD is checked on the unsquashed history. The exemption comes from
 the frozen task spec or baseline package manifest, not producer-edited settings.
