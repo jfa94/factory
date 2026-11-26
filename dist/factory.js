@@ -9872,7 +9872,7 @@ async function resolveNpm(opts) {
   );
   let lint;
   if (!eslintConfig) {
-    lint = no("no eslint config");
+    lint = no("no eslint config \u2014 install eslint and typescript-eslint, then re-scaffold to seed one");
   } else if (hasDep(pkg, "eslint") || existsSync7(join7(opts.targetRoot, "node_modules", ".bin", "eslint"))) {
     lint = yes;
   } else {
@@ -10110,12 +10110,11 @@ var TEMPLATE_MANIFEST = [
   { rel: MUTATION_NIGHTLY_REL, policy: "managed" },
   { rel: STRYKER_SEED_REL, policy: "seed", nodeOnly: true },
   { rel: ".dependency-cruiser.cjs", policy: "seed", nodeOnly: true },
-  { rel: "eslint.config.mjs", policy: "seed", nodeOnly: true },
-  // e2e (Decision 39) — seed only; @playwright/test must already be a devDependency
-  // (scaffold never installs packages) and the config's webServer.command is a TODO
-  // the project fills in. testDir here matches the contract's default e2e dir ("e2e").
-  { rel: "playwright.config.ts", policy: "seed", nodeOnly: true },
-  { rel: "e2e/example.spec.ts", policy: "seed", nodeOnly: true }
+  { rel: "eslint.config.mjs", policy: "seed", nodeOnly: true, requires: "typescript-eslint" },
+  // e2e (Decision 39): the config's webServer.command is a TODO the project fills in.
+  // testDir here matches the contract's default e2e dir ("e2e").
+  { rel: "playwright.config.ts", policy: "seed", nodeOnly: true, requires: "@playwright/test" },
+  { rel: "e2e/example.spec.ts", policy: "seed", nodeOnly: true, requires: "@playwright/test" }
 ];
 async function applyTemplate(entry, ctx, transform) {
   const segs = entry.rel.split("/");
@@ -10363,7 +10362,7 @@ async function runScaffold(opts) {
   const dryRun = opts.writer instanceof RecordingWriter;
   const isNodePackage = existsSync9(join9(opts.targetRoot, "package.json"));
   const pkg = isNodePackage ? JSON.parse(await readFile9(join9(opts.targetRoot, "package.json"), "utf8")) : void 0;
-  const hasPlaywright = pkg?.dependencies?.["@playwright/test"] !== void 0 || pkg?.devDependencies?.["@playwright/test"] !== void 0;
+  const declared = (name) => pkg?.dependencies?.[name] !== void 0 || pkg?.devDependencies?.[name] !== void 0;
   const lockLoad = await loadScaffoldLock(opts.targetRoot);
   const previousVersion = lockLoad.lock.plugin_version;
   if (lockLoad.existed && previousVersion !== opts.pluginVersion) {
@@ -10377,7 +10376,7 @@ async function runScaffold(opts) {
   };
   const ctx = { templatesDir: opts.templatesDir, targetRoot: opts.targetRoot, lists, lock: lock2, writer };
   const projectedSeedFiles = TEMPLATE_MANIFEST.filter(
-    (e) => e.policy === "seed" && (e.nodeOnly !== true || isNodePackage) && existsSync9(join9(opts.templatesDir, ...e.rel.split("/"))) && !existsSync9(join9(opts.targetRoot, ...e.rel.split("/")))
+    (e) => e.policy === "seed" && (e.nodeOnly !== true || isNodePackage) && (e.requires === void 0 || declared(e.requires)) && existsSync9(join9(opts.templatesDir, ...e.rel.split("/"))) && !existsSync9(join9(opts.targetRoot, ...e.rel.split("/")))
   ).map((e) => e.rel);
   const contractOptions = {
     targetRoot: opts.targetRoot,
@@ -10436,11 +10435,11 @@ async function runScaffold(opts) {
     if (CI_NET_RELS.includes(entry.rel) || entry.rel === STRYKER_SEED_REL) {
       continue;
     }
-    if (!hasPlaywright && (entry.rel === "playwright.config.ts" || entry.rel === "e2e/example.spec.ts")) {
-      log8.info(`not seeding ${entry.rel}: @playwright/test is not declared; install it before opting into e2e`);
+    if (entry.nodeOnly === true && !isNodePackage) {
       continue;
     }
-    if (entry.nodeOnly === true && !isNodePackage) {
+    if (entry.requires !== void 0 && !declared(entry.requires)) {
+      log8.info(`not seeding ${entry.rel}: ${entry.requires} is not declared; install it and re-scaffold`);
       continue;
     }
     await applyTemplate(entry, ctx);

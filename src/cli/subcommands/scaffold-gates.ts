@@ -223,7 +223,7 @@ async function resolveNpm(opts: ResolveGatesOptions): Promise<GateContract> {
     )
     let lint: GateContractEntry
     if (!eslintConfig) {
-        lint = no('no eslint config')
+        lint = no('no eslint config — install eslint and typescript-eslint, then re-scaffold to seed one')
     } else if (hasDep(pkg, 'eslint') || existsSync(join(opts.targetRoot, 'node_modules', '.bin', 'eslint'))) {
         lint = yes
     } else {

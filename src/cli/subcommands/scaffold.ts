@@ -268,6 +268,8 @@ interface TemplateEntry {
     readonly policy: TemplatePolicy
     /** Only scaffold this file when the target is a Node package (has package.json). */
     readonly nodeOnly?: boolean
+    /** Only seed this file when the target declares this package; scaffold never installs it. */
+    readonly requires?: string
 }
 
 /**
@@ -299,12 +301,11 @@ const TEMPLATE_MANIFEST: readonly TemplateEntry[] = [
     {rel: MUTATION_NIGHTLY_REL, policy: 'managed'},
     {rel: STRYKER_SEED_REL, policy: 'seed', nodeOnly: true},
     {rel: '.dependency-cruiser.cjs', policy: 'seed', nodeOnly: true},
-    {rel: 'eslint.config.mjs', policy: 'seed', nodeOnly: true},
-    // e2e (Decision 39) — seed only; @playwright/test must already be a devDependency
-    // (scaffold never installs packages) and the config's webServer.command is a TODO
-    // the project fills in. testDir here matches the contract's default e2e dir ("e2e").
-    {rel: 'playwright.config.ts', policy: 'seed', nodeOnly: true},
-    {rel: 'e2e/example.spec.ts', policy: 'seed', nodeOnly: true},
+    {rel: 'eslint.config.mjs', policy: 'seed', nodeOnly: true, requires: 'typescript-eslint'},
+    // e2e (Decision 39): the config's webServer.command is a TODO the project fills in.
+    // testDir here matches the contract's default e2e dir ("e2e").
+    {rel: 'playwright.config.ts', policy: 'seed', nodeOnly: true, requires: '@playwright/test'},
+    {rel: 'e2e/example.spec.ts', policy: 'seed', nodeOnly: true, requires: '@playwright/test'},
 ]
 
 /** Mutable file buckets a scaffold run accumulates, surfaced in the report. */
@@ -734,9 +735,8 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
               devDependencies?: Record<string, string>
           })
         : undefined
-    const hasPlaywright =
-        pkg?.dependencies?.['@playwright/test'] !== undefined ||
-        pkg?.devDependencies?.['@playwright/test'] !== undefined
+    const declared = (name: string): boolean =>
+        pkg?.dependencies?.[name] !== undefined || pkg?.devDependencies?.[name] !== undefined
     // May throw: a lock with an unsupported version refuses before any write.
     const lockLoad = await loadScaffoldLock(opts.targetRoot)
     const previousVersion = lockLoad.lock.plugin_version
@@ -760,6 +760,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         (e) =>
             e.policy === 'seed' &&
             (e.nodeOnly !== true || isNodePackage) &&
+            (e.requires === undefined || declared(e.requires)) &&
             existsSync(join(opts.templatesDir, ...e.rel.split('/'))) &&
             !existsSync(join(opts.targetRoot, ...e.rel.split('/')))
     ).map((e) => e.rel)
@@ -829,11 +830,11 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         if (CI_NET_RELS.includes(entry.rel) || entry.rel === STRYKER_SEED_REL) {
             continue // the managed CI net + stryker seed render AFTER the contract (pass 2)
         }
-        if (!hasPlaywright && (entry.rel === 'playwright.config.ts' || entry.rel === 'e2e/example.spec.ts')) {
-            log.info(`not seeding ${entry.rel}: @playwright/test is not declared; install it before opting into e2e`)
+        if (entry.nodeOnly === true && !isNodePackage) {
             continue
         }
-        if (entry.nodeOnly === true && !isNodePackage) {
+        if (entry.requires !== undefined && !declared(entry.requires)) {
+            log.info(`not seeding ${entry.rel}: ${entry.requires} is not declared; install it and re-scaffold`)
             continue
         }
         await applyTemplate(entry, ctx)

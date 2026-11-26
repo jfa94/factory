@@ -30,8 +30,9 @@ fails loud.
 This is idempotent. It:
 
 - seeds the project-owned gate configs (`.stryker.config.json`,
-  `.dependency-cruiser.cjs`, `eslint.config.mjs`) when the target is a Node package,
-  resolves the repo's gate contract (`.factory/gates.json`), then writes the
+  `.dependency-cruiser.cjs`, and `eslint.config.mjs` when `typescript-eslint` is
+  declared; the seed uses its parser without type-aware rules) when the target is a
+  Node package, resolves the repo's gate contract (`.factory/gates.json`), then writes the
   plugin-managed CI net (`.github/workflows/quality-gate.yml`, its
   `.github/scripts/shard-mutation-scope.mjs` helper plus its generated test, and —
   only when mutation is contracted — the manually dispatched full-surface

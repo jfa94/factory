@@ -56,7 +56,9 @@ This is idempotent. It:
   `git.qualityGateExtraBranches` is still set and the contract lacks the matching key, the
   value is copied in and reported (commit the contract, then `factory configure --unset` the key);
 - copies `.github/workflows/quality-gate.yml` (the CI net), and — when the target is a Node
-  package — `.stryker.config.json` + `.dependency-cruiser.cjs` (gate configs);
+  package — `.stryker.config.json` + `.dependency-cruiser.cjs` (gate configs), and a
+  TypeScript-aware `eslint.config.mjs` only when `typescript-eslint` is declared (otherwise
+  lint stays uncontracted with a reason naming `eslint` and `typescript-eslint`);
 - **refreshes outdated managed files**: managed CI-net files are overwritten on drift from the
   shipped template while their bytes match the hash in `.factory/scaffold.lock`. Seed gate
   configs are **write-once**: written when absent, never touched afterwards (delete one and

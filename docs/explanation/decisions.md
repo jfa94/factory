@@ -531,7 +531,9 @@ plan, print it with diffs and write nothing. The protection probe now runs befor
 write, so an insufficient branch without `--provision` refuses with the tree untouched; branch
 rulesets' required checks count alongside classic protection; and scaffold and run start warn
 when administrators can bypass the required checks. Yarn and bun lockfiles, and a pnpm lockfile
-without a `packageManager: "pnpm@…"` field, are refused before any write.
+without a `packageManager: "pnpm@…"` field, are refused before any write. The ESLint seed
+uses the `typescript-eslint` parser (no type-aware rules) and is seeded only when the target
+declares `typescript-eslint`; an existing JS-only seed stays, because seeds are write-once.
 
 ---
 

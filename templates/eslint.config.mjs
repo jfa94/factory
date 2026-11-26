@@ -1,10 +1,8 @@
-// Default ESLint flat config scaffolded by the factory pipeline.
-//
-// Self-contained: it imports NO external plugins, so it can never fail-close the
-// lint gate on a missing dependency. It is a sane BASELINE — the lint gate only
-// runs once eslint is installed (`npm i -D eslint`) and this config is present;
-// until then the gate skips as "not applicable". Extend it for your project
-// (e.g. add `typescript-eslint` for TS-aware rules) as needed.
+// Default ESLint flat config scaffolded by the factory pipeline (seeded only when
+// typescript-eslint is declared). It parses TypeScript without type-aware rules, so
+// it does not depend on the tsconfig layout. Extend it for your project as needed.
+import tseslint from 'typescript-eslint'
+
 export default [
     {
         // .claude/ holds agent worktrees, .stryker-tmp/ mutation sandboxes, .github/scripts/ a generated bundle.
@@ -22,6 +20,7 @@ export default [
     {
         files: ['**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
         languageOptions: {
+            parser: tseslint.parser,
             ecmaVersion: 'latest',
             sourceType: 'module',
         },

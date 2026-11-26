@@ -5,7 +5,7 @@
  * exercised without touching the host repo or the network.
  */
 import {describe, it, expect, beforeEach, afterEach} from 'vitest'
-import {mkdtemp, rm, readFile, readdir, writeFile, mkdir, cp} from 'node:fs/promises'
+import {mkdtemp, rm, readFile, readdir, writeFile, mkdir, cp, symlink} from 'node:fs/promises'
 import {captureStream} from '../test-helpers.js'
 import {existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -78,6 +78,16 @@ let templatesDir: string
  * vitest (test), tsconfig.json (type), scripts.build (build) + stryker (mutation).
  * Without it every runScaffold call would refuse on the 'custom'/below-floor stack.
  */
+/** Declares the ESLint seed's packages and links this repo's node_modules so the seed can load. */
+async function declareTsEslint(dir: string): Promise<void> {
+    const path = join(dir, 'package.json')
+    const pkg = JSON.parse(await readFile(path, 'utf8')) as {devDependencies: Record<string, string>}
+    pkg.devDependencies.eslint = '^9.0.0'
+    pkg.devDependencies['typescript-eslint'] = '^8.0.0'
+    await writeFile(path, JSON.stringify(pkg), 'utf8')
+    await symlink(join(process.cwd(), 'node_modules'), join(dir, 'node_modules'), 'dir')
+}
+
 async function seedNpmFixture(dir: string): Promise<void> {
     await writeFile(
         join(dir, 'package.json'),
@@ -172,6 +182,7 @@ describe('runScaffold', () => {
         expect((await runScaffold(options)).files_updated).toEqual([])
     })
     it('copies the CI template + manages .gitignore, and reports protection on develop', async () => {
+        await declareTsEslint(root)
         const report = await runScaffold({
             targetRoot: root,
             templatesDir,
@@ -353,7 +364,8 @@ describe('runScaffold', () => {
         })
         expect(withPkg.files_created).toContain('.stryker.config.json')
         expect(withPkg.files_created).toContain('.dependency-cruiser.cjs')
-        expect(withPkg.files_created).toContain('eslint.config.mjs')
+        // The ESLint seed imports typescript-eslint, which the fixture does not declare.
+        expect(withPkg.files_created).not.toContain('eslint.config.mjs')
         expect(withPkg.files_created).toContain('playwright.config.ts')
         expect(withPkg.files_created).toContain('e2e/example.spec.ts')
     })
@@ -1103,9 +1115,10 @@ describe('runScaffold', () => {
             expect(contract.gates.mutation).toEqual({contracted: true}) // stryker devDep in fixture
             expect(contract.gates.coverage).toEqual({contracted: true}) // coverage-v8 devDep (S8)
             expect(contract.gates.sast.contracted).toBe(false) // no securityCommand configured
-            // eslint.config.mjs was seeded this run but eslint itself is not a dep.
+            // typescript-eslint is not declared, so no ESLint seed and no config to lint with.
+            expect(report.files_created).not.toContain('eslint.config.mjs')
             expect(contract.gates.lint.contracted).toBe(false)
-            expect(contract.gates.lint.reason).toMatch(/eslint not installed/)
+            expect(contract.gates.lint.reason).toMatch(/install eslint and typescript-eslint/)
         })
 
         it('contracts sast when quality.securityCommand is configured', async () => {
@@ -1158,12 +1171,8 @@ describe('runScaffold', () => {
             expect(existsSync(join(root, '.gitignore'))).toBe(false)
         })
 
-        it('projects the eslint seed into preflight resolution: eslint dep + no config → lint contracted (5b)', async () => {
-            const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as {
-                devDependencies: Record<string, string>
-            }
-            pkg.devDependencies.eslint = '^9.0.0'
-            await writeFile(join(root, 'package.json'), JSON.stringify(pkg), 'utf8')
+        it('projects the eslint seed into preflight resolution: eslint + typescript-eslint, no config → lint contracted', async () => {
+            await declareTsEslint(root)
 
             const report = await runScaffold(baseArgs())
             expect(report.files_created).toContain('eslint.config.mjs')
