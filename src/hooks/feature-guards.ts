@@ -1,7 +1,7 @@
 import {relative, resolve, sep} from 'node:path'
 import {FeatureStore} from '../feature/store.js'
 import {terminal, type FeatureRun} from '../feature/schema.js'
-import {resolveDataDir} from '../config/load.js'
+import {resolveDataDir, resolvePluginRoot} from '../config/load.js'
 import {isTestPath} from '../verifier/deterministic/scope.js'
 import {isNestedShellOrHookBypass} from './shell-bypass.js'
 import {bashWrites, binaryIndex} from './write-protection.js'
@@ -92,7 +92,8 @@ export function decideFeatureGuard(
     input: HookInput | null,
     runs: readonly FeatureRun[],
     dataDir?: string,
-    skipped: readonly string[] = []
+    skipped: readonly string[] = [],
+    pluginRoot?: string
 ): HookDecision {
     if (input === null) {
         return allow()
@@ -116,14 +117,31 @@ export function decideFeatureGuard(
         }
         const command = commandOf(input)
         const writes = bashWrites(command, cwd)
-        const ctx = {repoRoot: run.root, dataDir}
-        const dataMatch = (target: string): boolean =>
-            (writes.subtrees.includes(target)
-                ? subtreeTcbMatches(target, ctx, [run.root], cwd)
-                : [isTcbProtected(target, ctx, cwd)]
-            ).some((match) => match?.rule.category.startsWith('data-') === true)
-        if ([...paths, ...writes.targets].some(dataMatch)) {
-            return deny('Factory: engine state, results, locks and durable specs are read-only to agents')
+        const ctx = {dataDir, pluginRoot}
+        const trees = [run.root, run.worktree, ...(attempt ? [attempt.worktree] : [])]
+        const targets = [...paths, ...writes.targets.map((t) => resolve(cwd, t))]
+        const subtrees = new Set(writes.subtrees.map((t) => resolve(cwd, t)))
+        const isTree = (t: string): boolean => subtrees.has(t)
+        for (const target of targets) {
+            const match = isTree(target)
+                ? subtreeTcbMatches(target, ctx, trees, cwd)[0]
+                : isTcbProtected(target, ctx, cwd)
+            if (match?.rule.category.startsWith('data-') === true) {
+                return deny('Factory: engine state, results, locks and durable specs are read-only to agents')
+            }
+            if (match) {
+                return deny(`Factory: ${match.rule.describe} is protected while a run is active`)
+            }
+            const e2eWriter = attempt?.stage === 'e2e-author' && inside(run.worktree, target)
+            const e2eHit = [run.root, run.worktree].some((root) => {
+                const suite = resolve(root, 'e2e')
+                return inside(suite, target) || (isTree(target) && inside(target, suite))
+            })
+            if (e2eHit && !e2eWriter) {
+                return deny(
+                    'Factory: the committed e2e suite is written only by the e2e-author in the feature worktree'
+                )
+            }
         }
         if (isNestedShellOrHookBypass(command)) {
             return deny('Factory: nested shell or hook bypass is forbidden')
@@ -156,7 +174,7 @@ export async function runFeatureGuard(_argv: string[] = []): Promise<ExitCode> {
         const input = await readHookInput()
         const dataDir = resolveDataDir()
         const {runs, skipped} = await new FeatureStore(dataDir).listWithSkipped()
-        decision = decideFeatureGuard(input, runs, dataDir, skipped)
+        decision = decideFeatureGuard(input, runs, dataDir, skipped, resolvePluginRoot())
     } catch (error) {
         decision = deny(
             `Factory feature state cannot be checked: ${error instanceof Error ? error.message : String(error)}`

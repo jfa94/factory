@@ -35,7 +35,7 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
         return parseHookInput(JSON.stringify({tool_name: tool, tool_input}))
     }
 
-    const deps = () => ({dataDir, repoRoot, cwd: repoRoot, autonomousMode: true})
+    const deps = () => ({dataDir, repoRoot, pluginRoot: repoRoot, cwd: repoRoot, autonomousMode: true})
 
     it('Δ W: Edit to .github/workflows/quality-gate.yml is blocked', () => {
         const p = join(repoRoot, '.github', 'workflows', 'quality-gate.yml')

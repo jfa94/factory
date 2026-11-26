@@ -18,7 +18,7 @@
  *   - gate/CI config at the repo root — `.stryker.config.json` (mutation),
  *                                     `.dependency-cruiser.cjs` (arch), and the
  *                                     scaffold templates that seed them.
- *   - `hooks/**`                    — the guard hooks themselves (an implementer
+ *   - `<plugin>/hooks/**`           — the guard hooks themselves (an implementer
  *                                     that edits a hook disables the boundary).
  *   - the OUT-OF-REPO plugin data dir — `runs/**` (run state, holdouts,
  *                                     reviews), `specs/**` (the durable spec
@@ -31,11 +31,6 @@
  *                                     `runs/<run>/holdouts/**` (Δ Y) and must be
  *                                     neither writable nor (via holdout-guard)
  *                                     readable from an implementer worktree.
- *   - `e2e/**`                      — the committed critical e2e suite (Decision 39).
- *                                     Only the e2e-author agent writes it; an
- *                                     implementer that could edit a committed spec
- *                                     could make its own failing journey pass without
- *                                     fixing the underlying bug.
  *   - `.factory/gates.json`         — the committed gate contract (Decision 46). An
  *                                     implementer that could edit it could contract a
  *                                     gate's command to a no-op and pass every gate.
@@ -185,43 +180,15 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
         test: (p) => GATE_CONFIG_BASENAMES.has(baseName(p)),
     })
 
-    // 3. The guard hooks themselves: `hooks/**`. Anchored to the repoRoot when
-    //    known (so only THIS repo's hooks dir is protected), else component-based.
-    if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-        const hooksDir = anchor(ctx.repoRoot, 'hooks')
+    // 3. This plugin's own guard hooks: `<pluginRoot>/hooks/**`. A target repo's
+    //    `hooks/` directory is ordinary code. The e2e suite rule is stage-dependent
+    //    and lives in feature-guards.
+    if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
+        const hooksDir = anchor(ctx.pluginRoot, 'hooks')
         raw.push({
             category: 'hooks',
-            describe: 'hooks/** (the guard hooks — editing one disables the boundary)',
+            describe: '<plugin>/hooks/** (the guard hooks — editing one disables the boundary)',
             test: (p) => isAtOrUnder(p, hooksDir),
-        })
-    } else {
-        raw.push({
-            category: 'hooks',
-            describe: 'hooks/** (the guard hooks — editing one disables the boundary)',
-            test: (p) => hasComponent(p, 'hooks'),
-        })
-    }
-
-    // 3b. The committed critical e2e suite: `e2e/**` (Decision 39). Persistence IS
-    //     the criticality signal — an implementer that could edit a committed spec
-    //     could make its own feature's failing journey pass without fixing the bug.
-    //     Only the e2e-author agent (never the implementer/test-writer) writes here.
-    //     Hardcoded to the literal "e2e" component per the Δ W invariant above (no
-    //     config parameter). Nothing checks playwright.config.ts testDir at run birth;
-    //     a suite outside `e2e/` is simply not covered by this rule. It stays literal:
-    //     reading config to widen it would be the circular trust the TCB refuses.
-    if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-        const e2eDir = anchor(ctx.repoRoot, 'e2e')
-        raw.push({
-            category: 'e2e-suite',
-            describe: 'e2e/** (committed critical e2e suite — Decision 39)',
-            test: (p) => isAtOrUnder(p, e2eDir),
-        })
-    } else {
-        raw.push({
-            category: 'e2e-suite',
-            describe: 'e2e/** (committed critical e2e suite — Decision 39)',
-            test: (p) => hasComponent(p, 'e2e'),
         })
     }
 
@@ -273,8 +240,6 @@ const REPO_LOCATIONS = [
     '.factory/scaffold.lock',
     '.factory/mutation-exclude.json',
     ...GATE_CONFIG_BASENAMES,
-    'hooks',
-    'e2e',
 ]
 
 /**
@@ -283,6 +248,9 @@ const REPO_LOCATIONS = [
  */
 export function protectedLocations(ctx: TcbContext, roots: readonly string[]): string[] {
     const out = roots.filter((r) => r.length > 0).flatMap((root) => REPO_LOCATIONS.map((rel) => resolve(root, rel)))
+    if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
+        out.push(resolve(ctx.pluginRoot, 'hooks'))
+    }
     const dataDir = ctx.dataDir
     if (dataDir != null && dataDir.length > 0) {
         out.push(...[...DATA_RUN_DIRS, ...DATA_SPEC_DIRS, DATA_CONFIG_FILE].map((rel) => resolve(dataDir, rel)))

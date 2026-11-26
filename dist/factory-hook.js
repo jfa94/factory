@@ -6865,32 +6865,12 @@ function buildTcbRules(ctx = {}) {
     describe: "gate/CI config (.stryker.config.json, .dependency-cruiser.cjs)",
     test: (p) => GATE_CONFIG_BASENAMES.has(baseName(p))
   });
-  if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-    const hooksDir = anchor(ctx.repoRoot, "hooks");
+  if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
+    const hooksDir = anchor(ctx.pluginRoot, "hooks");
     raw.push({
       category: "hooks",
-      describe: "hooks/** (the guard hooks \u2014 editing one disables the boundary)",
+      describe: "<plugin>/hooks/** (the guard hooks \u2014 editing one disables the boundary)",
       test: (p) => isAtOrUnder(p, hooksDir)
-    });
-  } else {
-    raw.push({
-      category: "hooks",
-      describe: "hooks/** (the guard hooks \u2014 editing one disables the boundary)",
-      test: (p) => hasComponent(p, "hooks")
-    });
-  }
-  if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-    const e2eDir = anchor(ctx.repoRoot, "e2e");
-    raw.push({
-      category: "e2e-suite",
-      describe: "e2e/** (committed critical e2e suite \u2014 Decision 39)",
-      test: (p) => isAtOrUnder(p, e2eDir)
-    });
-  } else {
-    raw.push({
-      category: "e2e-suite",
-      describe: "e2e/** (committed critical e2e suite \u2014 Decision 39)",
-      test: (p) => hasComponent(p, "e2e")
     });
   }
   if (ctx.dataDir != null && ctx.dataDir.length > 0) {
@@ -6931,12 +6911,13 @@ var REPO_LOCATIONS = [
   ".factory/gates.json",
   ".factory/scaffold.lock",
   ".factory/mutation-exclude.json",
-  ...GATE_CONFIG_BASENAMES,
-  "hooks",
-  "e2e"
+  ...GATE_CONFIG_BASENAMES
 ];
 function protectedLocations(ctx, roots) {
   const out = roots.filter((r) => r.length > 0).flatMap((root) => REPO_LOCATIONS.map((rel) => resolve3(root, rel)));
+  if (ctx.pluginRoot != null && ctx.pluginRoot.length > 0) {
+    out.push(resolve3(ctx.pluginRoot, "hooks"));
+  }
   const dataDir = ctx.dataDir;
   if (dataDir != null && dataDir.length > 0) {
     out.push(...[...DATA_RUN_DIRS, ...DATA_SPEC_DIRS, DATA_CONFIG_FILE].map((rel) => resolve3(dataDir, rel)));
@@ -7170,7 +7151,7 @@ function segmentWrites(seg, state, nextSep, add) {
   }
   return state;
 }
-function resolveTcbContext(deps, cwd) {
+function resolveTcbContext(deps) {
   let dataDir;
   try {
     dataDir = resolveDataDir(deps);
@@ -7180,7 +7161,7 @@ function resolveTcbContext(deps, cwd) {
       `TCB data dir unresolved (${err.message}); data-dir write-protection rules are inert \u2014 repo-relative rules still apply`
     );
   }
-  return { repoRoot: deps.repoRoot ?? cwd, dataDir };
+  return { pluginRoot: deps.pluginRoot ?? resolvePluginRoot(), dataDir };
 }
 function decideWriteProtection(input, deps = {}) {
   const autonomousMode = deps.autonomousMode ?? isAutonomous();
@@ -7197,8 +7178,8 @@ function decideWriteProtection(input, deps = {}) {
   if (writes.targets.length === 0) {
     return allow();
   }
-  const ctx = resolveTcbContext(deps, cwd);
-  const roots = [ctx.repoRoot ?? cwd];
+  const ctx = resolveTcbContext(deps);
+  const roots = [deps.repoRoot ?? cwd];
   for (const target of writes.targets) {
     const match = writes.subtrees.includes(target) ? subtreeTcbMatches(target, ctx, roots, cwd)[0] : isTcbProtected(target, ctx, cwd);
     if (match) {
@@ -7979,7 +7960,7 @@ function inRunWorktree(id, path) {
     (name, index) => segments[index - 2] === ".claude" && segments[index - 1] === "worktrees" && (name === `feature-${id}` || name.startsWith(`review-${id}-`))
   );
 }
-function decideFeatureGuard(input, runs, dataDir, skipped = []) {
+function decideFeatureGuard(input, runs, dataDir, skipped = [], pluginRoot) {
   if (input === null) {
     return allow();
   }
@@ -8002,10 +7983,29 @@ function decideFeatureGuard(input, runs, dataDir, skipped = []) {
     }
     const command = commandOf(input);
     const writes = bashWrites(command, cwd);
-    const ctx = { repoRoot: run.root, dataDir };
-    const dataMatch = (target) => (writes.subtrees.includes(target) ? subtreeTcbMatches(target, ctx, [run.root], cwd) : [isTcbProtected(target, ctx, cwd)]).some((match) => match?.rule.category.startsWith("data-") === true);
-    if ([...paths, ...writes.targets].some(dataMatch)) {
-      return deny("Factory: engine state, results, locks and durable specs are read-only to agents");
+    const ctx = { dataDir, pluginRoot };
+    const trees = [run.root, run.worktree, ...attempt ? [attempt.worktree] : []];
+    const targets = [...paths, ...writes.targets.map((t) => resolve5(cwd, t))];
+    const subtrees = new Set(writes.subtrees.map((t) => resolve5(cwd, t)));
+    const isTree = (t) => subtrees.has(t);
+    for (const target of targets) {
+      const match = isTree(target) ? subtreeTcbMatches(target, ctx, trees, cwd)[0] : isTcbProtected(target, ctx, cwd);
+      if (match?.rule.category.startsWith("data-") === true) {
+        return deny("Factory: engine state, results, locks and durable specs are read-only to agents");
+      }
+      if (match) {
+        return deny(`Factory: ${match.rule.describe} is protected while a run is active`);
+      }
+      const e2eWriter = attempt?.stage === "e2e-author" && inside(run.worktree, target);
+      const e2eHit = [run.root, run.worktree].some((root) => {
+        const suite = resolve5(root, "e2e");
+        return inside(suite, target) || isTree(target) && inside(target, suite);
+      });
+      if (e2eHit && !e2eWriter) {
+        return deny(
+          "Factory: the committed e2e suite is written only by the e2e-author in the feature worktree"
+        );
+      }
     }
     if (isNestedShellOrHookBypass(command)) {
       return deny("Factory: nested shell or hook bypass is forbidden");
@@ -8037,7 +8037,7 @@ async function runFeatureGuard(_argv = []) {
     const input = await readHookInput();
     const dataDir = resolveDataDir();
     const { runs, skipped } = await new FeatureStore(dataDir).listWithSkipped();
-    decision = decideFeatureGuard(input, runs, dataDir, skipped);
+    decision = decideFeatureGuard(input, runs, dataDir, skipped, resolvePluginRoot());
   } catch (error) {
     decision = deny(
       `Factory feature state cannot be checked: ${error instanceof Error ? error.message : String(error)}`

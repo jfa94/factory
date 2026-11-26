@@ -7,6 +7,7 @@ import {exec, type ExecResult} from '../shared/exec.js'
 import {isEnoent} from '../shared/fs-errors.js'
 import type {Config} from '../config/schema.js'
 import {GateRunner} from '../verifier/deterministic/gate-runner.js'
+import {GATE_CONTRACT_REL, parseGateContract, type GateContractLoad} from '../verifier/deterministic/gate-contract.js'
 import {
     defaultGateTools,
     GATE_TIMEOUT_MS,
@@ -127,6 +128,16 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         return isTddExempt(task.task_id, run.spec.tasks, pkg)
     }
 
+    /** The gate contract as committed at the spec base; the worktree copy is producer-editable. */
+    private async baseContract(run: FeatureRun): Promise<GateContractLoad> {
+        const sha = run.spec.base_sha
+        const tracked = await this.checked('git', ['ls-tree', '--name-only', sha, '--', GATE_CONTRACT_REL], run.root)
+        if (!tracked) {
+            return {state: 'absent'}
+        }
+        return parseGateContract(await this.checked('git', ['show', `${sha}:${GATE_CONTRACT_REL}`], run.root))
+    }
+
     async testsOnly(run: FeatureRun): Promise<boolean> {
         const task = at(run.spec.tasks, Math.min(run.task_index, run.spec.tasks.length - 1))
         const commits = await defaultGateTools(this.config.quality.gateEnv).git.commits(
@@ -160,6 +171,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             baseRef,
             config: this.config,
             full,
+            loadContract: () => this.baseContract(run),
         }
         const outputs: ProcResult[] = []
         const vitestRuns: ProcResult[] = []

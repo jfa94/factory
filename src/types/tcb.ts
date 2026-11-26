@@ -26,7 +26,6 @@ export type TcbCategory =
     | 'data-runs'
     | 'data-specs'
     | 'data-config'
-    | 'e2e-suite'
 
 /** One compiled denylist rule. `test(absPath)` decides membership. */
 export interface TcbRule {
@@ -54,8 +53,8 @@ export interface TcbMatch {
  * WHERE the data dir is, never WHETHER it is protected.
  */
 export interface TcbContext {
-    /** The repo root (target repo) absolute path. Used for `.github/`, `hooks/`, `e2e/`. */
-    readonly repoRoot?: string
+    /** This plugin's root; anchors the `hooks/**` rule. */
+    readonly pluginRoot?: string | undefined
     /** The plugin data dir absolute path (out-of-repo `runs/`, `specs/`). */
     readonly dataDir?: string | undefined
     /** Platform whose path case rules apply (defaults to `process.platform`; injectable for tests). */

@@ -34,7 +34,7 @@ import {createLogger, nonNull} from '../shared/index.js'
 
 const log = createLogger('write-protection')
 import {isAutonomous} from '../autonomy/mode.js'
-import {resolveDataDir, type DataDirOptions} from '../config/load.js'
+import {resolveDataDir, resolvePluginRoot, type DataDirOptions} from '../config/load.js'
 import {isTcbProtected, subtreeTcbMatches, type TcbContext} from './tcb.js'
 import {
     allow,
@@ -340,14 +340,16 @@ export function bashWriteTargets(command: string, cwd?: string): string[] {
 export interface WriteProtectionDeps extends DataDirOptions {
     /** cwd for path canonicalization (defaults to the payload cwd, then process.cwd()). */
     cwd?: string
-    /** Repo root for the `hooks/**` rule (defaults to cwd). */
+    /** Repo root for subtree matching (defaults to cwd). */
     repoRoot?: string
+    /** Plugin root for the `hooks/**` rule (defaults to {@link resolvePluginRoot}). */
+    pluginRoot?: string
     /** Override the autonomous-mode signal (defaults to {@link isAutonomous}). */
     autonomousMode?: boolean
 }
 
 /** Resolve the TCB context (data dir + repo root) for a check, best-effort. */
-function resolveTcbContext(deps: WriteProtectionDeps, cwd: string): TcbContext {
+function resolveTcbContext(deps: WriteProtectionDeps): TcbContext {
     let dataDir: string | undefined
     try {
         dataDir = resolveDataDir(deps)
@@ -362,7 +364,7 @@ function resolveTcbContext(deps: WriteProtectionDeps, cwd: string): TcbContext {
                 `data-dir write-protection rules are inert — repo-relative rules still apply`
         )
     }
-    return {repoRoot: deps.repoRoot ?? cwd, dataDir}
+    return {pluginRoot: deps.pluginRoot ?? resolvePluginRoot(), dataDir}
 }
 
 /**
@@ -388,8 +390,8 @@ export function decideWriteProtection(input: HookInput | null, deps: WriteProtec
         return allow()
     }
 
-    const ctx = resolveTcbContext(deps, cwd)
-    const roots = [ctx.repoRoot ?? cwd]
+    const ctx = resolveTcbContext(deps)
+    const roots = [deps.repoRoot ?? cwd]
 
     for (const target of writes.targets) {
         const match = writes.subtrees.includes(target)

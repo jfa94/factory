@@ -244,6 +244,11 @@ export async function loadGateContract(rootAbs: string): Promise<GateContractLoa
         }
         return {state: 'invalid', error: `unreadable: ${(err as Error).message}`}
     }
+    return parseGateContract(raw)
+}
+
+/** Validate the text of a gate contract. Never throws. */
+export function parseGateContract(raw: string): GateContractLoad {
     let parsed: unknown
     try {
         parsed = JSON.parse(raw)

@@ -34,7 +34,7 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
         rmSync(dataDir, {recursive: true, force: true})
     })
 
-    const ctx = () => ({repoRoot, dataDir})
+    const ctx = () => ({pluginRoot: repoRoot, dataDir})
 
     it('Δ W: matches .github/workflows/** (CI/gate machinery)', () => {
         const p = join(repoRoot, '.github', 'workflows', 'quality-gate.yml')
@@ -76,33 +76,22 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
         }
     })
 
-    it('Δ W: matches hooks/** (the guard hooks)', () => {
+    it('matches <pluginRoot>/hooks/** (the guard hooks)', () => {
         const p = join(repoRoot, 'hooks', 'write-protection.sh')
         writeFileSync(p, 'x')
         expect(isTcbProtected(p, ctx())?.rule.category).toBe('hooks')
     })
 
-    it('Decision 39: matches e2e/** (committed critical e2e suite)', () => {
-        const p = join(repoRoot, 'e2e', 'checkout.spec.ts')
-        mkdirSync(join(repoRoot, 'e2e'), {recursive: true})
+    it('a hooks/ directory outside the plugin root is ordinary code', () => {
+        const p = join(repoRoot, 'hooks', 'pre-commit.sh')
         writeFileSync(p, 'x')
-        expect(isTcbProtected(p, ctx())?.rule.category).toBe('e2e-suite')
+        expect(isTcbProtected(p, {dataDir})).toBeNull()
+        expect(isTcbProtected(p)).toBeNull()
     })
 
-    it('Decision 39: the e2e deny is context-free (fires even without a wired repo dir)', () => {
-        // Like .github/workflows/**, component-anchored and
-        // unconditional — an implementer touching e2e/** is denied even before a
-        // repoRoot is wired into ctx.
+    it('e2e/** is not a TCB rule (feature-guards owns the e2e suite)', () => {
         const p = join(repoRoot, 'e2e', 'checkout.spec.ts')
         mkdirSync(join(repoRoot, 'e2e'), {recursive: true})
-        writeFileSync(p, 'x')
-        expect(isTcbProtected(p)?.rule.category).toBe('e2e-suite')
-    })
-
-    it('Decision 39: a non-e2e path (e.g. src/e2e-helper.ts) is NOT protected', () => {
-        // Scoped to the e2e/** directory, not any path containing the substring "e2e".
-        const p = join(repoRoot, 'src', 'e2e-helper.ts')
-        mkdirSync(join(repoRoot, 'src'), {recursive: true})
         writeFileSync(p, 'x')
         expect(isTcbProtected(p, ctx())).toBeNull()
     })
@@ -269,7 +258,6 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
         expect(categories).toContain('data-runs')
         expect(categories).toContain('data-specs')
         expect(categories).toContain('data-config')
-        expect(categories).toContain('e2e-suite')
         expect(categories).toContain('gate-contract')
         expect(categories).toContain('scaffold-lock')
         expect(categories).toContain('mutation-exclude')

@@ -164,6 +164,52 @@ describe('feature guard rules', () => {
         expect(decide('git status')).toBe('allow')
     })
 
+    it('protects every TCB category for a session that owns the run', () => {
+        const owned = [run('implement')]
+        for (const rel of ['.github/workflows/x.yml', '.factory/gates.json', '.stryker.config.json']) {
+            const path = `${wt}/${rel}`
+            for (const tool of ['Edit', 'Write']) {
+                const input = {tool_name: tool, cwd: wt, tool_input: {file_path: path}}
+                expect(decideFeatureGuard(input, owned).action).toBe('deny')
+            }
+            expect(decideFeatureGuard(bash(`echo x > ${rel}`), owned).action).toBe('deny')
+            const foreign = {
+                tool_name: 'Edit',
+                cwd: '/elsewhere',
+                session_id: 'other',
+                tool_input: {file_path: `/other/${rel}`},
+            }
+            expect(decideFeatureGuard(foreign, owned).action).toBe('allow')
+        }
+        expect(decideFeatureGuard(bash('rm -rf .github'), owned).action).toBe('deny')
+        expect(decideFeatureGuard(bash('rm -rf node_modules'), owned).action).toBe('allow')
+        expect(decideFeatureGuard(bash('cd "$TMPDIR" && echo x > out.txt'), owned).action).toBe('allow')
+    })
+
+    it('anchors the hooks rule to the plugin root, not the target repository', () => {
+        const edit = (path: string) => ({tool_name: 'Edit', cwd: wt, tool_input: {file_path: path}})
+        const owned = [run('implement')]
+        expect(decideFeatureGuard(edit('/plugin/hooks/hooks.json'), owned, undefined, [], '/plugin').action).toBe(
+            'deny'
+        )
+        expect(decideFeatureGuard(edit(`${wt}/hooks/pre-commit.sh`), owned, undefined, [], '/plugin').action).toBe(
+            'allow'
+        )
+    })
+
+    it('lets only the e2e-author write the e2e suite, and only in the feature worktree', () => {
+        const edit = (path: string) => ({tool_name: 'Edit', cwd: wt, tool_input: {file_path: path}})
+        const decide = (stage: string, input: ReturnType<typeof edit> | ReturnType<typeof bash>) =>
+            decideFeatureGuard(input, [run(stage)]).action
+        expect(decide('implement', edit(`${wt}/e2e/login.spec.ts`))).toBe('deny')
+        expect(decide('tests', edit(`${wt}/e2e/login.spec.ts`))).toBe('deny')
+        expect(decide('e2e-author', edit(`${wt}/e2e/login.spec.ts`))).toBe('allow')
+        expect(decide('e2e-author', edit('/repo/e2e/login.spec.ts'))).toBe('deny')
+        expect(decide('implement', bash('rm -rf e2e'))).toBe('deny')
+        expect(decide('implement', bash('rm -rf ../feature-r'))).toBe('deny')
+        expect(decide('implement', edit(`${wt}/src/e2e-helpers.ts`))).toBe('allow')
+    })
+
     it('compares worktree paths case-insensitively on darwin and win32 only', () => {
         expect(inside('/Repo/WT', '/repo/wt/a.ts', 'darwin')).toBe(true)
         expect(inside('/Repo/WT', '/repo/wt/a.ts', 'win32')).toBe(true)

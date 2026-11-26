@@ -411,14 +411,22 @@ describe('feature runtime external evidence', () => {
         f.command.mockImplementation((name: string, args: readonly string[]) =>
             name === 'pnpm'
                 ? Promise.resolve({...response('{"stats":', 1), code: null, timedOut: true})
-                : reply(args[0] === 'rev-parse' || args[0] === 'merge-base' ? sha : '')
+                : reply(
+                      args[0] === 'rev-parse' || args[0] === 'merge-base'
+                          ? sha
+                          : args[0] === 'ls-tree'
+                            ? '.factory/gates.json'
+                            : args[0] === 'show'
+                              ? JSON.stringify(validContract())
+                              : ''
+                  )
         )
         vi.mocked(defaultGateTools).mockReturnValueOnce(
             makeFakeTools({vitest: new FakeVitest(proc(0, 'Tests  1 passed'))})
         )
         const worktree = await mkdtemp(join(tmpdir(), 'factory-e2e-'))
         await mkdir(join(worktree, '.factory'))
-        await writeFile(join(worktree, '.factory', 'gates.json'), JSON.stringify(validContract()))
+        await writeFile(join(worktree, '.factory', 'gates.json'), '{not json')
         const result = await f.runtime.checks({...run, e2e: true, worktree}, 'feature-check')
         await rm(worktree, {recursive: true, force: true})
         expect(f.command).toHaveBeenCalledWith(
@@ -429,6 +437,22 @@ describe('feature runtime external evidence', () => {
         )
         expect(result.passed).toBe(false)
         expect(result.details).toContain('E2E: timed out after 60 min')
+    })
+    it('reads the gate contract from the spec base, never the worktree copy', async () => {
+        const f = setup()
+        vi.mocked(defaultGateTools).mockReturnValueOnce(
+            makeFakeTools({vitest: new FakeVitest(proc(0, 'Tests  1 passed'))})
+        )
+        const worktree = await mkdtemp(join(tmpdir(), 'factory-contract-'))
+        await mkdir(join(worktree, '.factory'))
+        await writeFile(join(worktree, '.factory', 'gates.json'), JSON.stringify(validContract()))
+        await expect(f.runtime.checks({...run, worktree}, 'task-check')).rejects.toThrow('no .factory/gates.json')
+        await rm(worktree, {recursive: true, force: true})
+        expect(f.command).toHaveBeenCalledWith(
+            'git',
+            ['ls-tree', '--name-only', sha, '--', '.factory/gates.json'],
+            run.root
+        )
     })
     it('names the full subcommand when a git or gh command fails', async () => {
         const fail = vi.fn().mockResolvedValue({stdout: '', stderr: 'boom', code: 1, signal: null, truncated: false})

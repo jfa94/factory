@@ -7260,6 +7260,9 @@ async function loadGateContract(rootAbs) {
     }
     return { state: "invalid", error: `unreadable: ${err.message}` };
   }
+  return parseGateContract(raw);
+}
+function parseGateContract(raw) {
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -13020,6 +13023,15 @@ var LocalFeatureRuntime = class {
     const task = at(run5.spec.tasks, Math.min(run5.task_index, run5.spec.tasks.length - 1));
     return isTddExempt(task.task_id, run5.spec.tasks, pkg);
   }
+  /** The gate contract as committed at the spec base; the worktree copy is producer-editable. */
+  async baseContract(run5) {
+    const sha = run5.spec.base_sha;
+    const tracked = await this.checked("git", ["ls-tree", "--name-only", sha, "--", GATE_CONTRACT_REL], run5.root);
+    if (!tracked) {
+      return { state: "absent" };
+    }
+    return parseGateContract(await this.checked("git", ["show", `${sha}:${GATE_CONTRACT_REL}`], run5.root));
+  }
   async testsOnly(run5) {
     const task = at(run5.spec.tasks, Math.min(run5.task_index, run5.spec.tasks.length - 1));
     const commits = await defaultGateTools(this.config.quality.gateEnv).git.commits(
@@ -13041,7 +13053,8 @@ var LocalFeatureRuntime = class {
       worktree: run5.worktree,
       baseRef,
       config: this.config,
-      full
+      full,
+      loadContract: () => this.baseContract(run5)
     };
     const outputs = [];
     const vitestRuns = [];

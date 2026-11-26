@@ -12,7 +12,7 @@ import {FeatureStore} from './store.js'
 import {FeatureEngine} from './engine.js'
 import {LocalFeatureRuntime} from './runtime.js'
 import {TransientFailure} from './ports.js'
-import {validateFeatureSpec, type FeatureAction, type FeatureResult} from './schema.js'
+import {digest, validateFeatureSpec, type FeatureAction, type FeatureResult} from './schema.js'
 import {readBrief} from './test-fixtures.js'
 
 const dirs: string[] = []
@@ -148,6 +148,8 @@ async function nativeVitest(f: Fixture, extra: Record<string, string> = {}): Pro
     await git(f.root, 'commit', '-m', 'configure native test runner')
     const run = await f.store.read('run')
     run.accepted_sha = run.task_base_sha = run.slice_base_sha = await git(f.root, 'rev-parse', 'HEAD')
+    run.spec.base_sha = run.accepted_sha
+    run.spec_digest = digest(run.spec)
     await f.store.write(run)
 }
 
@@ -939,6 +941,9 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
             decideFeatureGuard({tool_name: 'Edit', cwd: '/unrelated', tool_input: {file_path: 'value.js'}}, [run])
                 .action
         ).toBe('allow')
+        for (const gate of ['.github/workflows/ci.yml', '.factory/gates.json', '.stryker.config.json']) {
+            expect(decideFeatureGuard(edit(gate), [run]).action, gate).toBe('deny')
+        }
         attempt.stage = 'task-review'
         expect(decideFeatureGuard(edit('value.test.js'), [run]).action).toBe('deny')
     })
@@ -970,6 +975,15 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                 ).toBe('deny')
             }
         }
+    })
+
+    it('does not let producer edits change the gate contract', async () => {
+        const f = await fixture()
+        await f.engine.advance('run', 'driver')
+        const run = await f.store.read('run')
+        await writeFile(join(run.worktree, '.factory/gates.json'), '{not json')
+        const checks = await f.runtime.checks(run, 'task-check')
+        expect(checks.passed, checks.details.join('\n')).toBe(true)
     })
 
     it('does not let producer edits change the baseline TDD exemption', async () => {
