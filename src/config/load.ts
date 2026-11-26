@@ -3,7 +3,7 @@
  *
  * `resolveDataDir()` ports `bin/pipeline-lib.sh`'s `$CLAUDE_PLUGIN_DATA`
  * resolution + foreign-plugin canonicalization (`_factory_expected_data_dir`)
- * and the `require_plugin_data` loud-fail guard. This is THE data-dir seam WS1's
+ * and the `require_plugin_data` loud-fail guard. This is THE data-dir seam the
  * two stores (`specs/<repo>/<spec-id>/`, `runs/<run_id>/`) build on.
  *
  * `loadConfig()` reads `<dataDir>/config.json` if present (lock-free), parses it

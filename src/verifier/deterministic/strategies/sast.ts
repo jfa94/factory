@@ -1,5 +1,5 @@
 /**
- * WS6 — security / SAST gate strategy.
+ * Security / SAST gate strategy.
  *
  * Ported from bin/pipeline-security-gate. Runs the contract's
  * `securityCommand` via the SemgrepTool, AFTER validating it against:
@@ -13,7 +13,7 @@
  * semgrep and the test runners alike) non-blocking; any other non-zero exit means the
  * scanner could not run and still fails. `securityRedactFindings`
  * (default true) scrubs the captured stdout/stderr via the frozen redactSecrets
- * BEFORE the detail is surfaced/persisted (Δ K, M14).
+ * BEFORE the detail is surfaced/persisted.
  */
 import {redactSecrets} from '../../../shared/index.js'
 import {validateSecurityCommand} from '../gate-contract.js'
@@ -41,7 +41,7 @@ export const sastStrategy: GateStrategy<GateTools> = {
         }
         // Surface the scanner's OUTPUT in the detail (this is what gets persisted), so
         // redaction is load-bearing: a finding that echoes a credential is scrubbed by
-        // redactSecrets before it reaches the audit trail (Δ K, M14). Redacting only
+        // redactSecrets before it reaches the audit trail. Redacting only
         // `exit=N` (which never contains output) would be a no-op.
         const redact = ctx.config.quality.securityRedactFindings
         const rawOutput = `${result.stdout}\n${result.stderr}`.trim()

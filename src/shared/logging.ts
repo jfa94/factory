@@ -1,5 +1,5 @@
 /**
- * Structured logger — frozen seam (WS1+ import {@link createLogger}).
+ * Structured logger — frozen seam (import {@link createLogger}).
  *
  * Mirrors the bash `log_info/log_warn/log_error` convention from
  * `bin/pipeline-lib.sh`:

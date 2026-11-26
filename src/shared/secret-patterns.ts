@@ -5,7 +5,7 @@
  * bash source; the spec's reference to `hooks/_secret-patterns.sh` is stale —
  * that file does not exist). High-entropy provider-token shapes.
  *
- * Consumers (downstream): WS9 secret-commit guard, WS6/WS12 findings redaction.
+ * Consumers (downstream): the secret-commit guard and findings redaction.
  *
  * Translation notes (POSIX ERE → JS RegExp):
  *   - `[[:space:]]` → `\s`.

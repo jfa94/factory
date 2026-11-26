@@ -1,5 +1,5 @@
 /**
- * WS6 — testing-scope matrix path classification (Δ O).
+ * Testing-scope matrix path classification.
  *
  * THE single source of truth for "is this a test path?" and "is this a mutable
  * source file?", shared by the tdd, mutation, and test strategies. Ported VERBATIM
@@ -91,7 +91,7 @@ export function isMutableSrc(file: string, roots: readonly string[] = ['src']): 
 }
 
 /**
- * Diff-scoped unit-test file set (Δ O): the changed files that ARE test files.
+ * Diff-scoped unit-test file set: the changed files that ARE test files.
  * Order-preserving + de-duplicated. The test strategy uses this to scope the unit
  * run to the changed tests.
  */

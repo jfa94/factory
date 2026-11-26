@@ -1,5 +1,5 @@
 /**
- * WS6 — PURE TDD-gate classification (Δ N). Ported VERBATIM from
+ * PURE TDD-gate classification. Ported VERBATIM from
  * bin/pipeline-tdd-gate (the gate-math ORACLE) so the test-before-impl ordering
  * logic is byte-for-byte the same.
  *

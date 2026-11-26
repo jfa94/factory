@@ -1,5 +1,5 @@
 /**
- * WS6 — INJECTABLE tool wrappers for every external CLI a gate touches.
+ * INJECTABLE tool wrappers for every external CLI a gate touches.
  *
  * git, vitest, tsc, eslint, stryker, semgrep, the coverage-summary reader: each
  * is wrapped behind a tiny interface so unit tests run WITHOUT the real binary
@@ -43,7 +43,7 @@ export interface CommitInfo {
 }
 
 /**
- * Read-only git surface the gate strategies need. Distinct from WS3's GitClient
+ * Read-only git surface the gate strategies need. Distinct from the src/git GitClient
  * (which is mutation-oriented: fetch/checkout/push/worktree). This probe is the
  * narrow read side for diff-scoping + TDD classification, kept injectable so the
  * tdd/mutation strategies unit-test with a {@link import("./fakes.js").FakeGitProbe}.

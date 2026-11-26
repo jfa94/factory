@@ -1,5 +1,5 @@
 /**
- * WS4 — Public barrel for `src/quota` (Decision 24, Δ E/F). WS10 imports the whole
+ * Public barrel for `src/quota` (Decision 24). The engine imports the whole
  * quota seam from this one path.
  *
  * The architecture, top to bottom:

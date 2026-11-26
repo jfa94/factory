@@ -1,11 +1,11 @@
 /**
- * WS6 — the per-gate STRATEGY seam (D26 deterministic layer).
+ * The per-gate STRATEGY seam (D26 deterministic layer).
  *
  * ONE GateRunner orchestrates a set of strategies, one per gate. Each strategy is
  * a pure-ish implementer: it runs its machine-check (via an injectable tool wrapper
  * over shared/exec.ts) and reports a {@link GateOutcome}. It does NOT compute a
  * verdict — the runner derives the verdict from the collected GateEvidence via
- * ./verdict.ts (derive-don't-store, Δ V).
+ * ./verdict.ts (derive-don't-store).
  *
  * A strategy NEVER returns a pre-existing pass: the only way to a `pass` outcome is
  * to actually run the check and observe success. A "not applicable" situation is a

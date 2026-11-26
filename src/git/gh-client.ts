@@ -1,7 +1,7 @@
 /**
- * WS3 — typed GhClient over an injectable {@link GhRunner}.
+ * Typed GhClient over an injectable {@link GhRunner}.
  *
- * Narrow `gh` surface for the branch-protection probe and provisioning (#2 / Δ A).
+ * Narrow `gh` surface for the branch-protection probe and provisioning.
  * JSON reads FAIL LOUD when `ExecResult.truncated === true` (see {@link parseGhJson})
  * — a clipped `gh --json` payload must NEVER be silently mis-parsed into a wrong
  * control-flow decision.
@@ -30,7 +30,7 @@ export interface GhOpts {
     cwd?: string
 }
 
-/** The typed `gh` surface WS3 depends on. */
+/** The typed `gh` surface src/git depends on. */
 export interface GhClient {
     /** GET branch-protection via `gh api` (probe; 404 → not enabled). */
     repoProtection(owner: string, repo: string, branch: string, opts?: GhOpts): Promise<ProtectionApiResult>
@@ -46,7 +46,7 @@ export interface GhClient {
     ): Promise<void>
 }
 
-/** Body for a branch-protection PUT (the subset WS3 sets). */
+/** Body for a branch-protection PUT (the subset Factory sets). */
 export interface ProtectionPutBody {
     requiredStatusChecks: string[]
     strict: boolean

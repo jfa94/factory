@@ -1,12 +1,12 @@
 /**
- * WS4 — The two-window quota pacer (Decision 24, Δ E/F). PURE: no state, no exit,
+ * The two-window quota pacer (Decision 24). PURE: no state, no exit,
  * no sleep. Given a {@link UsageReading}, the config curves, and `nowEpoch`, it
  * emits a {@link QuotaDecision}.
  *
  * The decision space is deliberately small and quota-only — it can describe
  * proceed, a 5h PAUSE-in-place, a 7d SUSPEND (clean exit + resumable), or a
  * fail-closed HALT when usage cannot be observed. Crucially it can NEVER describe
- * a quality `partial` or a `failed` task (Δ E): the pacer has no vocabulary for
+ * a quality `partial` or a `failed` task: the pacer has no vocabulary for
  * those outcomes, so "quota never emits partial/fail" is true by construction.
  *
  * Window semantics: utilization is compared with strict `>` against the curve cap

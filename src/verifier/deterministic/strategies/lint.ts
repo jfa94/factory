@@ -1,8 +1,8 @@
 /**
- * WS6 — lint gate strategy. eslint (+ dependency-cruiser where the EslintTool
+ * Lint gate strategy. eslint (+ dependency-cruiser where the EslintTool
  * wraps it); observed = exit 0.
  *
- * Applicability (Δ skip): a project that never opted into eslint must NOT fail-close
+ * Applicability: a project that never opted into eslint must NOT fail-close
  * every task. The gate is applicable ONLY when BOTH (a) an eslint config is present
  * in the worktree AND (b) the eslint binary resolves there; otherwise it SKIPS
  * (excluded from the conjunction), mirroring the sast "no-security-command"

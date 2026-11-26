@@ -1,5 +1,5 @@
 /**
- * WS6 — shared body for the exit-0 PROCESS gates (build / lint / type).
+ * Shared body for the exit-0 PROCESS gates (build / lint / type).
  *
  * These three gates are identical apart from (a) the gate id, (b) the human label
  * used in the detail/throw text, and (c) which injected tool method they invoke.

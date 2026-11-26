@@ -1,5 +1,5 @@
 /**
- * WS6 — mutation gate strategy (blob-scoped rollup, Δ O).
+ * Mutation gate strategy (blob-scoped rollup).
  *
  * Ported from bin/pipeline-mutation-gate + templates/.github/workflows/
  * quality-gate.yml. Scope is CI's own (`mutation-scope.ts`: changed line ranges and
@@ -21,7 +21,7 @@
  *
  * Target comes from the contract's `mutationScoreTarget` (default 80).
  *
- * Applicability (Δ skip): a project that never opted into stryker must NOT
+ * Applicability: a project that never opted into stryker must NOT
  * fail-close every task. The gate is applicable ONLY when BOTH the stryker binary
  * resolves in the worktree AND a stryker config is present; otherwise it SKIPS
  * (mirroring the sast "no-security-command" precedent). Checked BEFORE base/scope

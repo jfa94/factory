@@ -1,8 +1,8 @@
 /**
- * WS3 — branch-protection STATE PROBE + refuse-to-run gate (#2 / Δ A).
+ * Branch-protection STATE PROBE + refuse-to-run gate.
  *
  * The PROBE lives HERE in src/git per the ownership note (the PreToolUse hook
- * BODY belongs to WS9/src/hooks). By default the run VERIFIES protection and
+ * BODY belongs to src/hooks). By default the run VERIFIES protection and
  * REFUSES to start when it is missing — the structural guarantee that a task PR
  * can only ever land on a protected, strict-up-to-date staging branch (so the
  * serial writer's up-to-date enforcement is backed by GitHub, not just app-level
@@ -80,7 +80,7 @@ export async function probeProtection(args: ProbeProtectionArgs): Promise<Protec
 
 /**
  * Verify-and-REFUSE gate. Throws {@link ProtectionMissingError} when protection
- * is missing, strict-up-to-date is off (the serial-writer's backbone — Δ L), or
+ * is missing, strict-up-to-date is off (the serial-writer's backbone), or
  * any `requiredChecks` context is not enforced. Returns the state on success.
  */
 export function requireProtectionOrRefuse(
@@ -93,7 +93,7 @@ export function requireProtectionOrRefuse(
         reasons.push('no branch protection is configured')
     }
     // strict-up-to-date is the GitHub-backed half of required-branches-up-to-date
-    // (Δ L). Without it the serial writer cannot trust that a "merge now" lands on
+    // Without it the serial writer cannot trust that a "merge now" lands on
     // top of the latest staging.
     if (!state.strictUpToDate) {
         reasons.push('required_status_checks.strict (branches up-to-date) is OFF')

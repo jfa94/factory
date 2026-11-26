@@ -64,7 +64,7 @@ export const SpecTasksSchema = z.array(SpecTaskSchema).min(1)
 /**
  * The durable spec request. Mirrors the on-disk pairing of `spec.md` (free-form
  * markdown, stored separately) with the structured `tasks.json`. `spec_id =
- * "<issue>-<slug>"` (Δ X) — `issue_number` is the stable rerun lookup key.
+ * "<issue>-<slug>"` — `issue_number` is the stable rerun lookup key.
  */
 export const SpecManifestSchema = z
     .object({

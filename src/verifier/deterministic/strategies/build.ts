@@ -1,5 +1,5 @@
 /**
- * WS6 — build gate strategy. `npm run build`; observed = exit 0.
+ * Build gate strategy. `npm run build`; observed = exit 0.
  */
 import type {GateStrategy} from '../strategy.js'
 import type {GateTools} from '../tools.js'

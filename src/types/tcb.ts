@@ -13,7 +13,7 @@
 /**
  * CLOSED category enum for a protected path. A new category is a DESIGN change
  * (a deliberate compile-break across the adversarial suite), not a config tweak
- * — mirrors the WS1/WS2 closed-enum discipline.
+ * — the same closed-enum discipline as the state schemas.
  */
 export type TcbCategory =
     | 'ci-workflows'
@@ -48,7 +48,7 @@ export interface TcbMatch {
 /**
  * Context for a TCB check. ALL fields are PATH-RESOLUTION inputs only — none is
  * a policy input. There is intentionally no `config` field: the denylist cannot
- * be widened/narrowed by config (Δ W). `dataDir` is supplied so the out-of-repo
+ * be widened/narrowed by config. `dataDir` is supplied so the out-of-repo
  * run/spec stores can be protected at their absolute location, but it sets only
  * WHERE the data dir is, never WHETHER it is protected.
  */

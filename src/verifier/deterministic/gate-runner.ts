@@ -1,12 +1,12 @@
 /**
- * WS6 — the single GateRunner (D26 deterministic layer; Δ V derive-don't-store).
+ * The single GateRunner (D26 deterministic layer; derive-don't-store).
  *
  * ONE runner orchestrates the per-gate STRATEGIES. Given a {@link GateContext}, it
  * runs each ENABLED strategy, collects GateEvidence[] from those that RAN (skips
  * are recorded but excluded from the conjunction), and DERIVES the conjunctive
  * verdict via deriveAllGatesVerdict (./verdict.ts). There is no stored
  * gate boolean and no API to inject a verdict — a verdict can ONLY come out of the
- * derive accessor over evidence a strategy produced (Δ V).
+ * derive accessor over evidence a strategy produced.
  *
  * Fail-loud: an unknown gate id throws via assertNever (closed union); an
  * all-skipped / empty-evidence run FAILS (deriveAllGatesVerdict over zero evidence

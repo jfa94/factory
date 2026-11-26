@@ -1,5 +1,5 @@
 /**
- * WS6 — type-check gate strategy. `tsc --noEmit`; observed = exit 0.
+ * Type-check gate strategy. `tsc --noEmit`; observed = exit 0.
  */
 import type {GateStrategy} from '../strategy.js'
 import type {GateTools} from '../tools.js'

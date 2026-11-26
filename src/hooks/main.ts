@@ -2,7 +2,7 @@
  * Factory hook dispatcher — importable `dispatchHook()` + a name-keyed registry.
  *
  * Invoked (via the built `dist/factory-hook.js`) from `hooks/hooks.json` as
- * `factory-hook <name>`. The registry is a FROZEN seam: WS9 registers each guard
+ * `factory-hook <name>`. The registry is a FROZEN seam: each guard registers
  * by adding `{ name: { describe, run } }` whose `run` delegates to an importable
  * `src/hooks/<name>.ts` function — so every guard is unit-testable in isolation.
  *
@@ -20,7 +20,7 @@ import {runSecretGuard} from './secret-guard.js'
 import {runSessionStart} from './session-start.js'
 import {runFeatureGuard, runFeatureStop} from './feature-guards.js'
 
-/** The mutable hook registry. WS9 registers the real guards here. */
+/** The mutable hook registry. The real guards register here. */
 export const hookRegistry: Record<string, Hook> = {
     'feature-guards': {describe: 'PreToolUse: v2 producer scope and publication ownership', run: runFeatureGuard},
     'feature-stop': {

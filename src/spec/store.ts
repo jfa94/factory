@@ -1,5 +1,5 @@
 /**
- * WS5 — durable spec store (Δ X / #6).
+ * Durable spec store.
  *
  * The spec lives only at `<dataDir>/specs/<repo-key>/<spec-id>/` (out-of-repo,
  * Decision 5), found by the stable PRD issue number (the first segment of
@@ -98,8 +98,8 @@ export class SpecStore {
             return null
         }
         if (matches.length > 1) {
-            // Two dirs for the same stable issue key is a store-integrity defect (Δ X
-            // says one spec per issue). Fail loud rather than arbitrarily pick one.
+            // Two dirs for the same stable issue key is a store-integrity defect (one
+            // spec per issue). Fail loud rather than arbitrarily pick one.
             throw new Error(
                 `resolveByIssue: multiple specs for issue #${issueNumber} in ${repo}: ${matches.join(', ')}`
             )

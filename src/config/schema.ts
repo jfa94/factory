@@ -6,16 +6,14 @@
  * the bash code suffered, where the same key had different defaults at different
  * call sites.
  *
- * WS0 seeds the real keys harvested from the bash `read_config` audit so
- * downstream workstreams EXTEND their slice here rather than re-inventing keys.
- * The seam contract is "all defaults live in this file" — NOT "every key is
- * final in WS0". WS1/WS4/WS5/WS6 each add their own keys to the relevant
- * sub-schema.
+ * The keys were seeded from the bash `read_config` audit; each domain EXTENDS
+ * its slice here rather than re-inventing keys. The seam contract is "all
+ * defaults live in this file".
  *
  * RETIRED keys (locked decision 5 — human gates removed) are deliberately
  * ABSENT and must NOT be carried forward: `humanReviewLevel`, `NEEDS_DISCUSSION`,
  * exit-42. The old `execution.*` block is superseded by the unified producer
- * dial (WS5/WS8) and is intentionally not ported here.
+ * dial and is intentionally not ported here.
  *
  * Every field uses `.default(...)`, so `ConfigSchema.parse({})` yields a fully
  * populated, typed config with no missing keys.
@@ -23,7 +21,7 @@
 import {z} from 'zod'
 import {at} from '../shared/index.js'
 
-/** Quality gate thresholds (WS6 extends). Defaults from the bash gate scripts. */
+/** Quality gate thresholds. Defaults from the bash gate scripts. */
 export const QualitySchema = z
     .object({
         /** Retired: `mutationScoreTarget` in `.factory/gates.json`; read only to seed it. */
@@ -49,7 +47,7 @@ function nonDecreasing(xs: readonly number[]): boolean {
 }
 
 /**
- * Two-window quota pacer config (WS4 owns). `hourlyThresholds` is the 5h curve
+ * Two-window quota pacer config. `hourlyThresholds` is the 5h curve
  * (per window-hour); `dailyThresholds` the 7d curve (per window-day). The 7d window
  * is rolling (not calendar-aligned): "window-day N" is a position in the rolling
  * window, not a weekday. The default ramps to 95% by day 5 then plateaus, giving a
@@ -73,10 +71,10 @@ export const QuotaSchema = z
     .default({})
 
 /**
- * Spec-pipeline config (WS5). Migrated here from the staged `src/spec/config-
+ * Spec-pipeline config. Migrated here from the staged `src/spec/config-
  * defaults.ts` per the seam contract ("ALL config defaults live in this file").
  *
- * Every key is operator-tunable; the WS10 orchestrator threads them off the
+ * Every key is operator-tunable; the engine threads them off the
  * resolved config into the spec pipeline. The Decision-21 apex pin (spec
  * generator + reviewer model/effort) is deliberately NOT here — it is invariant
  * by construction, hard consts in `src/spec/agents.ts`.
@@ -84,13 +82,13 @@ export const QuotaSchema = z
 export const SpecSchema = z
     .object({
         /**
-         * The SINGLE spec-review pass threshold out of 60 (Δ I — resolves the legacy
-         * 54-vs-56 conflict in favor of 56). `total >= passReviewThreshold` is a
+         * The SINGLE spec-review pass threshold out of 60 (the legacy
+         * 54-vs-56 conflict resolved in favor of 56). `total >= passReviewThreshold` is a
          * candidate PASS, still subject to the per-dimension floor below.
          */
         passReviewThreshold: z.number().int().min(0).max(60).default(56),
         /**
-         * Any-dimension auto-fail floor (Δ I): a single rubric dimension scoring
+         * Any-dimension auto-fail floor: a single rubric dimension scoring
          * `<= dimensionFloor` forces NEEDS_REVISION regardless of the total.
          */
         dimensionFloor: z.number().int().min(0).max(10).default(5),
@@ -109,18 +107,17 @@ export const SpecSchema = z
 export type SpecConfig = z.infer<typeof SpecSchema>
 
 /**
- * The frozen spec defaults — the fallback the WS5 pipeline functions use when
+ * The frozen spec defaults — the fallback the spec pipeline functions use when
  * the orchestrator passes no override.
  */
 export const SPEC_DEFAULTS: Readonly<SpecConfig> = Object.freeze(SpecSchema.parse({}))
 
 /**
- * Git / PR I/O config (WS3 owns). Centralizes the base branch and the
- * required-status-checks contract the run refuses to start without (#2 / Δ A).
+ * Git / PR I/O config. Centralizes the base branch and the
+ * required-status-checks contract the run refuses to start without.
  *
- * Per the seam contract ("all defaults live in this file; WS_ extend their
- * slice"), WS3 adds this sub-schema rather than scattering branch/protection
- * literals across src/git.
+ * Per the seam contract ("all defaults live in this file"), this sub-schema
+ * replaces branch/protection literals scattered across src/git.
  */
 export const GitSchema = z
     .object({

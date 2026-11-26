@@ -1,5 +1,5 @@
 /**
- * WS4 — Pure two-window position + threshold math (Decision 24).
+ * Pure two-window position + threshold math (Decision 24).
  *
  * Ported from `bin/pipeline-lib.sh`'s `compute_window_hour` /
  * `compute_window_day` / `compute_hourly_threshold` / `compute_daily_threshold`,

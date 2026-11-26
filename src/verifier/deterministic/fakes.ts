@@ -1,5 +1,5 @@
 /**
- * WS6 — exported in-memory fakes for every tool interface in tools.ts.
+ * Exported in-memory fakes for every tool interface in tools.ts.
  *
  * Units test the GateRunner + each strategy WITHOUT the real binaries. Each fake
  * accepts SCRIPTED outputs/exit codes keyed to the ported bash gate-math test

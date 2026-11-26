@@ -6310,13 +6310,13 @@ var QuotaSchema = external_exports.object({
 }).default({});
 var SpecSchema = external_exports.object({
   /**
-   * The SINGLE spec-review pass threshold out of 60 (Δ I — resolves the legacy
-   * 54-vs-56 conflict in favor of 56). `total >= passReviewThreshold` is a
+   * The SINGLE spec-review pass threshold out of 60 (the legacy
+   * 54-vs-56 conflict resolved in favor of 56). `total >= passReviewThreshold` is a
    * candidate PASS, still subject to the per-dimension floor below.
    */
   passReviewThreshold: external_exports.number().int().min(0).max(60).default(56),
   /**
-   * Any-dimension auto-fail floor (Δ I): a single rubric dimension scoring
+   * Any-dimension auto-fail floor: a single rubric dimension scoring
    * `<= dimensionFloor` forces NEEDS_REVISION regardless of the total.
    */
   dimensionFloor: external_exports.number().int().min(0).max(10).default(5),

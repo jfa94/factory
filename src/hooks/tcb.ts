@@ -1,5 +1,5 @@
 /**
- * WS9 — HARDCODED Trusted Computing Base (TCB) write-deny core (Δ W / §4 / D1).
+ * HARDCODED Trusted Computing Base (TCB) write-deny core.
  *
  * THE LOAD-BEARING KILL of the circular config bypass. The old bash guard
  * hook read its denylist from
@@ -10,7 +10,7 @@
  * import, or hook by which config can widen or narrow it.
  *
  * What is protected (the trust boundary the implementer must never cross):
- *   - `.github/workflows/**`        — CI / quality-gate machinery (Δ W). An
+ *   - `.github/workflows/**`        — CI / quality-gate machinery. An
  *                                     implementer that edits the gate workflow can
  *                                     make every gate pass.
  *   - `.github/scripts/**`          — CI helper scripts the workflows execute from
@@ -28,7 +28,7 @@
  *                                     which plugin data directory or config the
  *                                     next run reads). The holdout
  *                                     answer-key lives under
- *                                     `runs/<run>/holdouts/**` (Δ Y) and must be
+ *                                     `runs/<run>/holdouts/**` and must be
  *                                     neither writable nor (via holdout-guard)
  *                                     readable from an implementer worktree.
  *   - `.factory/gates.json`         — the committed gate contract (Decision 46). An
@@ -115,9 +115,9 @@ const GATE_CONFIG_BASENAMES = new Set<string>([...STRYKER_CONFIG_BASENAMES, ...D
  * Exported so the adversarial suite can enumerate the live rule set rather than
  * hardcode a duplicate list — a new category is then covered automatically.
  *
- * NOTE: this takes ONLY a TcbContext (paths), never a Config. That is the Δ W
- * invariant made structural: there is no parameter through which config could
- * influence the denylist.
+ * NOTE: this takes ONLY a TcbContext (paths), never a Config. That is the
+ * config-independence invariant made structural: there is no parameter
+ * through which config could influence the denylist.
  */
 export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     const raw: TcbRule[] = []
@@ -193,7 +193,7 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     }
 
     // 4. Out-of-repo run store: `<dataDir>/runs/**` (run state, holdouts, reviews).
-    //    Holdouts (Δ Y) are the answer key — never writable from an implementer tree.
+    //    Holdouts are the answer key — never writable from an implementer tree.
     if (ctx.dataDir != null && ctx.dataDir.length > 0) {
         const dataDir = ctx.dataDir
         const runDirs = DATA_RUN_DIRS.map((dir) => anchor(dataDir, dir))
@@ -293,8 +293,8 @@ export const TCB_DENY: readonly TcbRule[] = buildTcbRules()
 /**
  * Is `candidatePath` a protected TCB path? Returns the matching {@link TcbMatch}
  * or `null`. The denylist is HARDCODED ({@link buildTcbRules}) — `ctx` only
- * resolves WHERE the out-of-repo stores live, never WHETHER a path is protected
- * (Δ W). The path is canonicalized (normalize + realpath) before matching so
+ * resolves WHERE the out-of-repo stores live, never WHETHER a path is protected.
+ * The path is canonicalized (normalize + realpath) before matching so
  * `..`/`./`/symlink evasions resolve to the same deny as the direct path.
  */
 export function isTcbProtected(

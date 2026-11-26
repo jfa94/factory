@@ -1,6 +1,6 @@
 /**
- * WS9 — PreToolUse Bash guard: block `git commit`/`git push` whose staged or
- * unpushed diff contains a known provider-secret shape (Δ B).
+ * PreToolUse Bash guard: block `git commit`/`git push` whose staged or
+ * unpushed diff contains a known provider-secret shape.
  *
  * Ports `hooks/secret-commit-guard.sh` onto the typed seam:
  *   - detects `git commit` / `git push` (incl. fused override forms);

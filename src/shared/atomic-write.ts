@@ -1,5 +1,5 @@
 /**
- * Atomic, durable file writes — frozen seam (WS1's StateManager composes this).
+ * Atomic, durable file writes — frozen seam (the stores compose this).
  *
  * Durability sequence (carried over from the proven bash mechanic in the design
  * doc: "temp + fsync + rename + fsync-parent"):

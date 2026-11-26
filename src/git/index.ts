@@ -24,7 +24,7 @@ export type {GhClient, GhOpts, ProtectionApiResult, ProtectionPutBody} from './g
 export {provisionWorktree, resolveSetupCommand} from './provision.js'
 export type {ProvisionWorktreeArgs, ProvisionWorktreeFn, ProvisionRunResult} from './provision.js'
 
-// branch-protection probe + gate (#2 / Δ A)
+// branch-protection probe + gate
 export {
     probeProtection,
     warnAdminBypass,

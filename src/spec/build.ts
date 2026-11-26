@@ -584,8 +584,8 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
 // ---------------------------------------------------------------------------
 
 /**
- * Adjudicate the reviewer verdict (single 56/60 threshold + any-dimension floor,
- * Δ I) against the generator output. On NEEDS_REVISION emit `revise`; on PASS build
+ * Adjudicate the reviewer verdict (single 56/60 threshold + any-dimension floor)
+ * against the generator output. On NEEDS_REVISION emit `revise`; on PASS build
  * the durable request and persist it, returning the run-facing pointer. Both
  * `generated.json` and `verdict.json` are UNTRUSTED agent output → parsed loudly.
  */

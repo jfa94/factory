@@ -1,6 +1,6 @@
 /**
  * `src/shared` — cross-domain primitives barrel. This is a FROZEN seam set:
- * WS1+ import from here. Do not break these signatures post-freeze.
+ * other modules import from here. Do not break these signatures post-freeze.
  */
 export {createLogger, log} from './logging.js'
 

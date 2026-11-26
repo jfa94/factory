@@ -1,5 +1,5 @@
 /**
- * WS6 — tdd_exempt resolution (Δ N). Read from tasks.json (BOTH the
+ * Tdd_exempt resolution. Read from tasks.json (BOTH the
  * `{tasks:[...]}` and the bare-array schemas) and package.json
  * `.factory.tddExempt` — NEVER from state.json. Ports task_tdd_exempt
  * (bin/pipeline-lib.sh:966) + case_e1_bare_array_tdd_exempt.

@@ -1,5 +1,5 @@
 /**
- * ISO-8601 time helpers — frozen seam (WS4's quota windows consume these).
+ * ISO-8601 time helpers — frozen seam (the quota windows consume these).
  *
  * Ports the portable parse from `bin/pipeline-lib.sh:parse_iso8601_to_epoch`,
  * but in JS we have a real Date parser so we don't need the gdate/date -j shell

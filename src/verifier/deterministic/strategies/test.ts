@@ -1,5 +1,5 @@
 /**
- * WS6 — unit-test gate strategy (Δ O diff-scoped unit).
+ * Unit-test gate strategy (diff-scoped unit).
  *
  * Runs vitest scoped to the CHANGED test files (diff-scoped unit). observed = the
  * run exited 0. There is no "package.json" probe here in the pure-tools model —

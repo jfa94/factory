@@ -1,5 +1,5 @@
 /**
- * `factory scaffold` — prepare a target repo to be run by the factory (WS3 / Δ A).
+ * `factory scaffold` — prepare a target repo to be run by the factory.
  *
  *   factory scaffold [--repo <owner/name>] [--provision]
  *
@@ -7,17 +7,17 @@
  * when omitted (the CLI is always cwd-rooted in the target repo).
  *
  * Idempotently copies the per-repo COMMITTED artifacts the new design consumes —
- * the CI net (`.github/workflows/quality-gate.yml`, Δ Z) and the gate configs
+ * the CI net (`.github/workflows/quality-gate.yml`) and the gate configs
  * (`.stryker.config.json` mutation, `.dependency-cruiser.cjs` arch, `eslint.config.mjs`
  * lint baseline) the GateRunner runs in the target worktree — plus a `.gitignore`
  * guard, then PROBES branch protection on `develop` (the integration base):
- * refuse-to-run when it is missing (#2 / Δ A), unless `--provision` is opted in to
+ * refuse-to-run when it is missing, unless `--provision` is opted in to
  * write it. Per-run staging branches (`staging-<run-id>`) are minted at `run create`
  * — scaffold no longer creates or protects a shared `staging` branch.
  *
  * Run/spec STATE is never written here (it lives outside the repo under the data
  * dir). The bash-era progress files + init.sh are dropped — the new code does not
- * read them; partial-run reporting lands in WS12.
+ * read them.
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs on internal derived paths (run/spec/state/repo/data dirs), never external input; runtime write-danger is covered by the TCB write-deny hook */
 import {readFile} from 'node:fs/promises'

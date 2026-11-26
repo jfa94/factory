@@ -1,5 +1,5 @@
 /**
- * WS5 — the three DETERMINISTIC spec gates.
+ * The three DETERMINISTIC spec gates.
  *
  * These run independently of (and before) the LLM review: they are structural,
  * cheap, and not subject to a model's judgment. Each returns
@@ -410,7 +410,7 @@ function taskLaddersToPrd(task: SpecTask, requirements: string[]): boolean {
 }
 
 /**
- * BIDIRECTIONAL traceability (Δ — PRD = axiom):
+ * BIDIRECTIONAL traceability (the PRD is the axiom):
  *   - forward:  every task must ladder to ≥1 PRD requirement (no orphan work);
  *   - backward: every PRD requirement must be covered by ≥1 acceptance criterion
  *     (no dropped requirement). An uncovered requirement BLOCKS.

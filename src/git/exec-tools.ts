@@ -1,5 +1,5 @@
 /**
- * WS3 — the ONE injectable exec seam every git/gh module binds to.
+ * The ONE injectable exec seam every git/gh module binds to.
  *
  * No module in src/git calls node:child_process directly. They all depend on a
  * {@link GitRunner} / {@link GhRunner} — a thin function binding a command name

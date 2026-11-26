@@ -1,8 +1,8 @@
 /**
  * Process / shell exec wrapper — frozen seam.
  *
- * This is the seam WS3 (git / gh wrappers) and WS6 (semgrep / stryker external
- * CLIs) build on. git, gh, jq, semgrep, stryker are EXTERNAL CLIs invoked here,
+ * This is the seam the git / gh wrappers and the gate tools (semgrep / stryker
+ * external CLIs) build on. git, gh, jq, semgrep, stryker are EXTERNAL CLIs invoked here,
  * never bundled deps.
  *
  * Discipline (mirrors the bash `git -C` array-arg style):
@@ -27,7 +27,7 @@ export interface ExecResult {
     signal: NodeJS.Signals | null
     /**
      * True iff stdout or stderr hit `maxBuffer` and was clipped. Lets a parser of
-     * large tool output (WS3 gh, WS6 stryker/semgrep JSON) FAIL LOUD on truncation
+     * large tool output (gh, stryker/semgrep JSON) FAIL LOUD on truncation
      * instead of silently mis-parsing a clipped payload.
      */
     truncated: boolean

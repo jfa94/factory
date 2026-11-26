@@ -1,5 +1,5 @@
 /**
- * Derive-don't-store gate verdicts (Δ V / Decision 26). A verdict is NEVER read
+ * Derive-don't-store gate verdicts (Decision 26). A verdict is NEVER read
  * back from persisted state: it is recomputed from the gate evidence observed now,
  * and the phantom brand means only this module can mint a {@link GateVerdict}.
  */

@@ -1,5 +1,5 @@
 /**
- * WS5 — injectable `gh` wrapper for PRD fetch.
+ * Injectable `gh` wrapper for PRD fetch.
  *
  * The real implementation shells `gh issue view <n> --json …` through the frozen
  * `src/shared/exec` seam; the {@link GhClient} interface lets the pipeline unit

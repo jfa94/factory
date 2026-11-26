@@ -1,5 +1,5 @@
 /**
- * Identifier helpers — frozen seam (WS1/WS3/WS5 share these for run-id, task-id,
+ * Identifier helpers — frozen seam (shared for run-id, task-id,
  * and spec-id slugs rather than re-deriving the rules three times).
  *
  * Ports two bash utilities:

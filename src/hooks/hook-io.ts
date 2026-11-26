@@ -1,5 +1,5 @@
 /**
- * WS9 — shared hook I/O + decision plumbing.
+ * Shared hook I/O + decision plumbing.
  *
  * Ports the bash deny/allow plumbing (`jq -r '.tool_input.command'`,
  * `{decision:"block",...}` / `permissionDecision:"deny"` JSON, exit-code

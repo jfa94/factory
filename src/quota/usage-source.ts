@@ -1,5 +1,5 @@
 /**
- * WS4 — The injectable usage-signal seam + the default statusline-cache reader
+ * The injectable usage-signal seam + the default statusline-cache reader
  * (Decision 24; ports the fail-closed contract of `bin/pipeline-quota-check`).
  *
  * The pacer routes on a typed {@link UsageReading} discriminated union, never on

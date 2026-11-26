@@ -1,7 +1,7 @@
 /**
- * WS5 — spec-review verdict parsing + adjudication.
+ * Spec-review verdict parsing + adjudication.
  *
- * Δ I — the SINGLE pass threshold. `decideSpecReview` applies ONE threshold
+ * The SINGLE pass threshold. `decideSpecReview` applies ONE threshold
  * (`SPEC_DEFAULTS.passReviewThreshold`, default 56/60 — resolving the legacy
  * 54-vs-56 conflict in favor of 56) AND the any-dimension auto-fail floor
  * (`<= dimensionFloor`, default 5). The floor OVERRIDES the total: a 60-total
@@ -80,7 +80,7 @@ export interface DecideOptions {
 }
 
 /**
- * Adjudicate a parsed verdict with the SINGLE threshold + auto-fail floor (Δ I).
+ * Adjudicate a parsed verdict with the SINGLE threshold + auto-fail floor.
  *
  * Order of operations (the floor is dominant):
  *   1. Re-derive the total from per_dimension (never trust the claimed `score`).

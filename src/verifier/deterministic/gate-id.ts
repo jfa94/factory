@@ -1,5 +1,5 @@
 /**
- * WS6 — the closed gate-id vocabulary, as a LEAF module.
+ * The closed gate-id vocabulary, as a LEAF module.
  *
  * Extracted from strategy.ts so both strategy.ts AND memo.ts can depend on the
  * gate-id type without forming a type-only import cycle (memo.ts ← strategy.ts
