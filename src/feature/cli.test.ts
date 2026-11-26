@@ -271,6 +271,12 @@ describe('v2 CLI contract', () => {
         await expect(call('resume', '--run', 'local', '--accept')).rejects.toThrow('--accept requires --answer')
         expect(await new FeatureStore(dataDir).read('local')).toMatchObject({ship_mode: 'live'})
     })
+    it('resume --ignore-quota turns quota pacing off for the run', async () => {
+        expect(await call('run', 'create', '--issue', '1', '--run-id', 'paced')).toBe(0)
+        expect(await new FeatureStore(dataDir).read('paced')).toMatchObject({ignore_quota: false})
+        expect(await call('resume', '--run', 'paced', '--ignore-quota')).toBe(0)
+        expect(await new FeatureStore(dataDir).read('paced')).toMatchObject({ignore_quota: true})
+    })
     it('creates a debug review from a committed diff without authorizing merge', async () => {
         expect(await call('debug', 'create', '--base', 'develop', '--run-id', 'debug', '--ignore-quota')).toBe(0)
         const run = await new FeatureStore(dataDir).read('debug')

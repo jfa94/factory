@@ -492,15 +492,54 @@ describe('feature runtime external evidence', () => {
         const f = setup()
         f.command.mockImplementation((_name, args) => reply(args[0] === 'symbolic-ref' ? 'factory/1-run' : sha))
         vi.mocked(provisionWorktree).mockRejectedValueOnce('offline')
-        await expect(f.runtime.prepare('/repo', '/repo', 'factory/1-run', sha)).rejects.toThrow(
-            new TransientFailure('worktree setup failed: offline')
-        )
+        const error = await f.runtime.prepare('/repo', '/repo', 'factory/1-run', sha).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(TransientFailure)
+        expect((error as Error).message).toBe('worktree setup failed: offline')
+    })
+    // Captured from real installs whose lockfile no longer matches package.json.
+    const PNPM_OUTDATED =
+        '[ERR_PNPM_OUTDATED_LOCKFILE] Cannot install with "frozen-lockfile" because pnpm-lock.yaml is not up to date with <ROOT>/package.json'
+    const NPM_CI_OUT_OF_SYNC =
+        'npm error `npm ci` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync. Please update your lock file with `npm install` before continuing.'
+    it.each([PNPM_OUTDATED, NPM_CI_OUT_OF_SYNC, 'remote: HTTP 401 Unauthorized'])(
+        'parks a provision that fails on %j at once with the remedy',
+        async (output) => {
+            const f = setup()
+            f.command.mockImplementation((_name, args) => reply(args[0] === 'symbolic-ref' ? 'factory/1-run' : sha))
+            vi.mocked(provisionWorktree).mockRejectedValueOnce(new Error(`install failed\n${output}`))
+            const error = await f.runtime.prepare('/repo', '/repo', 'factory/1-run', sha).catch((e: unknown) => e)
+            expect(error).toBeInstanceOf(Error)
+            expect(error).not.toBeInstanceOf(TransientFailure)
+            expect((error as Error).message).toMatch(/then resume the run/)
+        }
+    )
+    it.each([
+        'git@github.com: Permission denied (publickey).',
+        'fatal: Authentication failed for https://github.com/example/app.git/',
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        'HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  gh auth login',
+        'ERROR: Repository not found.',
+    ])('parks a git or gh call that fails on %j at once', async (stderr) => {
+        const f = setup()
+        f.command.mockResolvedValueOnce({...response('', 128), stderr})
+        const error = await f.runtime.checked('git', ['push', 'origin'], '/repo', true).catch((e: unknown) => e)
+        expect(error).not.toBeInstanceOf(TransientFailure)
+        expect((error as Error).message).toContain('gh auth status')
+    })
+    it('keeps an unmatched or rate-limited git or gh failure transient', async () => {
+        const f = setup()
+        for (const stderr of ['HTTP 403: API rate limit exceeded', 'Could not resolve host: github.com']) {
+            f.command.mockResolvedValueOnce({...response('', 1), stderr})
+            await expect(f.runtime.checked('gh', ['pr', 'view'], '/repo', true)).rejects.toBeInstanceOf(
+                TransientFailure
+            )
+        }
     })
     it('uses quota evidence unless the run explicitly overrides it', async () => {
         const f = setup()
         expect(await f.runtime.quota({...run, ignore_quota: true})).toBeUndefined()
         expect(f.usage.read).not.toHaveBeenCalled()
-        expect(await f.runtime.quota(run)).toBeDefined()
+        await expect(f.runtime.quota(run)).rejects.toBeInstanceOf(TransientFailure)
         expect(f.usage.read).toHaveBeenCalledOnce()
     })
     it.each([
@@ -519,11 +558,12 @@ describe('feature runtime external evidence', () => {
         })
         expect(await f.runtime.quota(run, now)).toMatchObject({seconds})
     })
-    it('polls unavailable quota evidence every 60 seconds', async () => {
-        expect(await setup().runtime.quota(run)).toEqual({
-            reason: 'usage unavailable: usage-cache-missing',
-            seconds: 60,
-        })
+    it('unavailable quota evidence is transient and names the remedy', async () => {
+        const quota = setup().runtime.quota(run)
+        await expect(quota).rejects.toBeInstanceOf(TransientFailure)
+        await expect(quota).rejects.toThrow('usage unavailable: usage-cache-missing')
+        await expect(quota).rejects.toThrow('factory scaffold')
+        await expect(quota).rejects.toThrow(`factory resume --run ${run.run_id} --ignore-quota`)
     })
     it('validates spec repair against the unchanged PRD', async () => {
         const f = setup()

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
 import {type FeatureStore} from './store.js'
-import {ResultRejected, TransientFailure, type FeatureRuntime} from './ports.js'
+import {ResultRejected, TransientFailure, type CheckResult, type FeatureRuntime} from './ports.js'
 import {
     VERSION,
     REPAIR_PASSES,
@@ -145,8 +145,20 @@ export class FeatureEngine {
                         const roles = run.in_flight.redispatch
                         if (roles) {
                             delete run.in_flight.redispatch
+                            run.in_flight.issued_at = this.runtime.now()
                             await this.store.write(run)
                             return await this.execute(run, {...run.in_flight, roles})
+                        }
+                        const attempt = run.in_flight
+                        const limit = this.runtime.attemptTimeoutMinutes
+                        if (Date.parse(this.runtime.now()) - Date.parse(attempt.issued_at) > limit * 60_000) {
+                            this.park(
+                                run,
+                                'environment',
+                                `attempt ${attempt.id} dispatched at ${attempt.issued_at} has no result from ${staged.missing.join(', ')} after ${limit} minutes; once its agent has stopped, run \`factory resume --run ${id} --recover\``
+                            )
+                            await this.store.write(run)
+                            return this.parked(run)
                         }
                         return this.wait(
                             run,
@@ -256,8 +268,45 @@ export class FeatureEngine {
         }
         const roles = [...new Set([...(attempt.redispatch ?? []), ...error.roles])]
         delete attempt.redispatch
+        attempt.issued_at = this.runtime.now()
         await this.store.write(run)
         return this.execute(run, {...attempt, roles})
+    }
+
+    /**
+     * A test-writer cannot undo an implementation commit by adding commits (a revert classifies
+     * as impl too), so a repair pass would only burn budget: park now.
+     */
+    private parkImplementationAtTests(run: FeatureRun): void {
+        const message =
+            'the tests stage allows only tagged test-only commits since the task checkpoint; an implementation commit cannot be repaired by the test-writer'
+        run.feedback = [message]
+        this.park(run, 'producer', message)
+    }
+
+    /** A first flake at a HEAD waits; a second at the same HEAD is an ordinary failure. */
+    private async checks(run: FeatureRun, stage: Stage): Promise<CheckResult> {
+        const result = await this.runtime.checks(run, stage)
+        if (result.flaky === undefined) {
+            if (result.passed) {
+                delete run.flaky_head
+            }
+            return result
+        }
+        const files = result.flaky.join(', ')
+        const head = await this.runtime.head(run.worktree)
+        if (run.flaky_head !== head) {
+            run.flaky_head = head
+            throw new TransientFailure(`flaky tests: ${files} failed, then passed on rerun`)
+        }
+        delete run.flaky_head
+        return {
+            ...result,
+            details: [
+                ...result.details,
+                `These tests fail in the full suite and pass alone (order dependency or shared state): ${files}`,
+            ],
+        }
     }
 
     async stop(id: string): Promise<FeatureRun> {
@@ -293,6 +342,7 @@ export class FeatureEngine {
             answer?: string
             accept?: boolean
             recover?: boolean
+            ignoreQuota?: boolean
             cancel?: boolean
             ship?: 'live' | 'no-ship'
         } = {}
@@ -317,6 +367,10 @@ export class FeatureEngine {
                 if (run.exhausted === undefined || run.stage !== 'confirm') {
                     throw new Error('accept applies only to a review whose repair passes are exhausted')
                 }
+            }
+            if (options.ignoreQuota === true && !run.ignore_quota) {
+                run.ignore_quota = true
+                this.audit(run, 'quota pacing disabled', {})
             }
             if (options.ship !== undefined) {
                 if (run.ship_mode !== 'local') {
@@ -748,12 +802,7 @@ export class FeatureEngine {
                 throw new ResultRejected(attempt.roles, 'already-satisfied requires an unchanged task checkpoint')
             }
             if (run.stage === 'tests' && !(await this.runtime.testsOnly(run))) {
-                // A test-writer cannot undo an implementation commit by adding commits (a revert
-                // classifies as impl too), so a repair pass would only burn budget: park now.
-                const message =
-                    'already-satisfied at the tests stage requires only tagged test-only commits since the task checkpoint; an implementation commit cannot be repaired by the test-writer'
-                run.feedback = [message]
-                this.park(run, 'producer', message)
+                this.parkImplementationAtTests(run)
                 return
             }
             run.candidate_satisfied = true
@@ -762,7 +811,11 @@ export class FeatureEngine {
         }
         switch (run.stage) {
             case 'tests': {
-                const red = await this.runtime.checks(run, 'tests')
+                if (head !== run.task_base_sha && !(await this.runtime.testsOnly(run))) {
+                    this.parkImplementationAtTests(run)
+                    return
+                }
+                const red = await this.checks(run, 'tests')
                 if (head === run.task_base_sha || red.red === undefined) {
                     this.repair(run, 'tests', [
                         'test-writer must commit task tests that demonstrably fail by assertion, or by importing a declared task module absent at the task base',
@@ -1027,7 +1080,7 @@ export class FeatureEngine {
             return
         }
         if (run.stage === 'tests' && (await this.runtime.head(run.worktree)) === run.task_base_sha) {
-            const baseline = await this.runtime.checks(run, 'tests')
+            const baseline = await this.checks(run, 'tests')
             this.audit(run, 'pre-test baseline checked', baseline)
             if (!baseline.passed) {
                 this.park(
@@ -1039,7 +1092,7 @@ export class FeatureEngine {
             }
         }
         if (['task-check', 'slice-check', 'feature-check'].includes(run.stage)) {
-            const result = await this.runtime.checks(run, run.stage)
+            const result = await this.checks(run, run.stage)
             this.audit(run, 'checks executed', result)
             if (!result.passed || result.observed === 0) {
                 this.repair(

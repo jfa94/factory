@@ -106,4 +106,17 @@ describe('provisionWorktree', () => {
             })
         ).rejects.toThrow(/boom-detail/)
     })
+
+    it('surfaces stdout too: the default runner passes it and pnpm prints install errors there', async () => {
+        vi.mocked(exec).mockResolvedValue({
+            stdout: '[ERR_PNPM_OUTDATED_LOCKFILE] Cannot install',
+            stderr: 'warn',
+            code: 1,
+            signal: null,
+            truncated: false,
+        })
+        await expect(provisionWorktree({path: '/wt', setupCommand: 'pnpm install --frozen-lockfile'})).rejects.toThrow(
+            /\[ERR_PNPM_OUTDATED_LOCKFILE\] Cannot install\nwarn/
+        )
+    })
 })

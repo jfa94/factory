@@ -88,11 +88,10 @@ slice and feature checks run longer, and a killed call makes no progress.
   re-issued the same way; `needs-context` routes to spec repair, not to you.
 - `wait`: if `reason` says an attempt is awaiting roles, write any finished
   agent's output to its staged path and call again; never dispatch it twice.
-  A `retry_after_seconds` of 0 means call again now. Otherwise arm one timer
-  sized to it with `Bash(run_in_background)`, e.g.
-  `until [ $SECONDS -ge <n> ]; do sleep 30; done` (not a bare foreground
-  `sleep`), end the turn, and call `next-action` again when its completion
-  notification arrives. Re-arm after every `wait`. Answer a user's status
+  A `retry_after_seconds` of 0 means call again now. Otherwise run
+  `factory wait --seconds <n>` with `Bash(run_in_background)` (not a bare
+  foreground `sleep` or a shell loop), end the turn, and call `next-action`
+  again when its completion notification arrives. Re-arm after every `wait`. Answer a user's status
   question briefly, then re-enter the loop; do not stop driving.
 - `park`: stop dispatching and report the persisted reason. Explicit resume is
   required, even if quota recovers.
@@ -142,8 +141,9 @@ claims, commit ancestry and unrelated green tests are insufficient.
 
 Repair budgets belong to the engine: three passes per task, slice, feature or
 spec repair. Infrastructure waiting is not an implementation repair: a transient
-git, GitHub or install failure returns a 60-second `wait`, and five in a row park
-the run. Rejected agent results do not spend repair passes either. Spec repair
+git, GitHub, install, flaky-test or quota-reading failure returns a `wait` whose
+`retry_after_seconds` doubles from 60 (60, 120, 240, 480), and the fifth in a row
+parks the run. Rejected agent results do not spend repair passes either. Spec repair
 must preserve the PRD, frozen contracts and accepted task prefix. Accepted work is
 repaired forward.
 

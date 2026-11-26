@@ -30,7 +30,7 @@ import {resolveDataDir, type DataDirOptions} from '../../config/index.js'
 import {resolveRepo, DefaultGitClient, type GitClient} from '../../git/index.js'
 import {usageCachePath} from '../../quota/usage-source.js'
 import {atomicWriteFile} from '../../shared/atomic-write.js'
-import {stringifyJson} from '../../shared/json.js'
+import {readJsonFile, stringifyJson} from '../../shared/json.js'
 import {nowEpoch as defaultNowEpoch} from '../../shared/time.js'
 import {exec} from '../../shared/exec.js'
 import {createLogger} from '../../shared/logging.js'
@@ -188,9 +188,24 @@ async function writeCache(rateLimits: Record<string, unknown>, deps: StatuslineD
 
     const now = (deps.now ?? defaultNowEpoch)()
     await removeStaleTemps(dataDir, now)
-    const cache = {...rateLimits, captured_at: now}
+    const file = usageCachePath(dataDir)
+    // Merge per window: a tick that omits a window keeps the last one seen.
+    let cache: Record<string, unknown> = {}
     try {
-        await atomicWriteFile(usageCachePath(dataDir), stringifyJson(cache))
+        const prior = await readJsonFile(file)
+        if (typeof prior === 'object' && prior !== null && !Array.isArray(prior)) {
+            cache = prior as Record<string, unknown>
+        }
+    } catch {
+        /* absent or unreadable: start over */
+    }
+    for (const [key, value] of Object.entries(rateLimits)) {
+        cache[key] =
+            typeof value === 'object' && value !== null && !Array.isArray(value) ? {...value, captured_at: now} : value
+    }
+    cache.captured_at = now
+    try {
+        await atomicWriteFile(file, stringifyJson(cache))
         return null
     } catch (err) {
         log.warn(`failed to write usage-cache.json: ${(err as Error).message}`)

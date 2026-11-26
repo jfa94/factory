@@ -27,7 +27,7 @@ factory spec resolve|gate|store --issue <n>
 factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
 factory next-action --run <id> --driver <session>
 factory run stop --run <id>
-factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship]
+factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship] [--ignore-quota]
 factory run cancel --run <id>
 factory state --run <id> [--ledger]
 factory state --list
@@ -68,7 +68,7 @@ export function featureCommand(name: string): Subcommand {
                     : name === 'debug'
                       ? ['base', 'repo', 'run-id', 'ignore-quota']
                       : name === 'resume'
-                        ? ['run', 'answer', 'accept', 'recover', 'ship']
+                        ? ['run', 'answer', 'accept', 'recover', 'ship', 'ignore-quota']
                         : name === 'next-action'
                           ? ['run', 'driver']
                           : name === 'state'
@@ -247,6 +247,7 @@ export function featureCommand(name: string): Subcommand {
                             ...(args.has('ship') ? {ship: shipAuthorization(args.requireFlag('ship'))} : {}),
                             recover: args.has('recover'),
                             accept: args.has('accept'),
+                            ignoreQuota: args.has('ignore-quota'),
                         })
                     })
                 )

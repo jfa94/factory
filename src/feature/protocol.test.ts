@@ -55,6 +55,7 @@ async function setup(stage?: Stage) {
     let snapshots = 0
     const runtime = {
         ciWaitMinutes: 1,
+        attemptTimeoutMinutes: 90,
         now: () => '2026-09-07T00:00:00Z',
         prepare: vi.fn().mockResolvedValue(undefined),
         head: vi.fn().mockResolvedValue(sha),

@@ -8,22 +8,23 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 
 ## Commands
 
-| Command                                                                                     | Purpose                                                                     |
-| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `factory spec resolve --issue <n> [--ignore-quota]`                                         | Fetch the PRD and emit the generate spawn.                                  |
-| `factory spec gate --issue <n>`                                                             | Run the deterministic spec gates; emit revise blockers or the review spawn. |
-| `factory spec store --issue <n>`                                                            | Adjudicate the review; emit revise or persist the v2 feature spec.          |
-| `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]`            | Create a fresh sequential feature run from the stored spec.                 |
-| `factory next-action --run <id> --driver <session>`                                         | Consume staged results, advance, or return the outstanding attempt.         |
-| `factory run stop --run <id>`                                                               | Park the run explicitly (`operator`) without discarding work.               |
-| `factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live\|no-ship]` | Resume a parked run.                                                        |
-| `factory run cancel --run <id>`                                                             | Cancel, retaining artifacts and Git work.                                   |
-| `factory state --run <id> [--ledger]`                                                       | Print run state as JSON, or the Markdown audit ledger.                      |
-| `factory state --list`                                                                      | List readable v2 runs.                                                      |
-| `factory debug create --base <ref> [--ignore-quota]`                                        | Review and repair a clean committed diff; ends ready for review.            |
-| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed]`             | Write the gate contract and managed workflows; check branch protection.     |
-| `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`                         | Inspect or edit the global config overlay.                                  |
-| `factory statusline`                                                                        | Statusline writer: caches piped rate limits and shows feature progress.     |
+| Command                                                                                                      | Purpose                                                                     |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `factory spec resolve --issue <n> [--ignore-quota]`                                                          | Fetch the PRD and emit the generate spawn.                                  |
+| `factory spec gate --issue <n>`                                                                              | Run the deterministic spec gates; emit revise blockers or the review spawn. |
+| `factory spec store --issue <n>`                                                                             | Adjudicate the review; emit revise or persist the v2 feature spec.          |
+| `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]`                             | Create a fresh sequential feature run from the stored spec.                 |
+| `factory next-action --run <id> --driver <session>`                                                          | Consume staged results, advance, or return the outstanding attempt.         |
+| `factory run stop --run <id>`                                                                                | Park the run explicitly (`operator`) without discarding work.               |
+| `factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ignore-quota] [--ship live\|no-ship]` | Resume a parked run.                                                        |
+| `factory run cancel --run <id>`                                                                              | Cancel, retaining artifacts and Git work.                                   |
+| `factory state --run <id> [--ledger]`                                                                        | Print run state as JSON, or the Markdown audit ledger.                      |
+| `factory state --list`                                                                                       | List readable v2 runs.                                                      |
+| `factory debug create --base <ref> [--ignore-quota]`                                                         | Review and repair a clean committed diff; ends ready for review.            |
+| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed]`                              | Write the gate contract and managed workflows; check branch protection.     |
+| `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`                                          | Inspect or edit the global config overlay.                                  |
+| `factory statusline`                                                                                         | Statusline writer: caches piped rate limits and shows feature progress.     |
+| `factory wait --seconds <n>`                                                                                 | Sleep n seconds (1–3600), then exit 0; the runner's `wait` timer.           |
 
 `spec`, `run create`, `debug create` and `scaffold` accept `--repo <owner/name>`.
 It defaults to the `origin` remote; a mismatch with the remote fails.
@@ -148,6 +149,7 @@ Must run from the run's repository, like `next-action`.
 | `--answer <text>`      | Answer the pending question (a `context` park, a `spec` park from a blocked spec repair, or exhausted repair passes, where it grants one more pass). Required while one is pending. |
 | `--accept`             | With `--answer`, at exhausted passes during review confirmation: accept the remaining confirmed claims instead of a pass.                                                           |
 | `--recover`            | After the previous agent stopped: consume a complete staged result, redispatch missing panel roles, or retire the attempt. Not needed when every role has a staged result.          |
+| `--ignore-quota`       | Turn quota pacing off for this run (audited); how a run parked on unavailable quota readings continues without a statusline.                                                        |
 | `--ship live\|no-ship` | Authorize delivery of a `--local` run parked for `authorization`.                                                                                                                   |
 
 A parked run never resumes on its own; elapsed time and recovered quota do not

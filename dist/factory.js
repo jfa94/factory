@@ -6369,11 +6369,16 @@ var GitSchema = external_exports.object({
    */
   rollupCiWaitMinutes: external_exports.number().int().positive().default(30)
 }).default({});
+var RunSchema = external_exports.object({
+  /** Minutes a dispatched attempt may lack a result before the run parks as `environment`. */
+  attemptTimeoutMinutes: external_exports.number().int().positive().default(90)
+}).default({});
 var ConfigSchema = external_exports.object({
   quality: QualitySchema,
   quota: QuotaSchema,
   spec: SpecSchema,
-  git: GitSchema
+  git: GitSchema,
+  run: RunSchema
 }).default({});
 
 // src/config/load.ts
@@ -7021,7 +7026,7 @@ var LOCKFILE_INSTALL = [
 var INSTALL_TIMEOUT_MS = 20 * 6e4;
 async function defaultRun(command, cwd) {
   const r = await exec(command, [], { cwd, shell: true, timeoutMs: INSTALL_TIMEOUT_MS });
-  return { code: r.code, stderr: r.stderr };
+  return { code: r.code, stderr: r.stderr, stdout: r.stdout };
 }
 async function resolveSetupCommand(worktreePath, setupCommand, fileExists) {
   if (setupCommand !== void 0 && setupCommand.trim().length > 0) {
@@ -7045,7 +7050,7 @@ async function provisionWorktree(args) {
   log6.info(`provisioning worktree: ${command} (cwd=${args.path})`);
   const res = await run4(command, args.path);
   if (res.code !== 0) {
-    const detail = res.stderr.trim();
+    const detail = [res.stdout ?? "", res.stderr].map((text) => text.trim()).filter(Boolean).join("\n");
     throw new Error(
       `worktree provisioning failed: \`${command}\` exited ${res.code ?? "null"} in ${args.path}` + (detail.length > 0 ? `
 ${detail}` : "")
@@ -8215,6 +8220,8 @@ var FeatureRunSchema = external_exports.object({
     "cancelled"
   ]),
   wait_since: external_exports.string().optional(),
+  /** HEAD of the last flaky check; a second flake there is a failure. */
+  flaky_head: ShaSchema.optional(),
   stop_reason: external_exports.object({
     kind: external_exports.enum([
       "operator",
@@ -10262,7 +10269,8 @@ var STALE_CEILING_SECONDS = 3600;
 var STALE_WARN_SECONDS = 120;
 var RawWindowSchema = external_exports.object({
   used_percentage: external_exports.unknown().optional(),
-  resets_at: external_exports.unknown().optional()
+  resets_at: external_exports.unknown().optional(),
+  captured_at: external_exports.unknown().optional()
 }).passthrough();
 var RawCacheSchema = external_exports.object({
   five_hour: RawWindowSchema.optional(),
@@ -10285,32 +10293,48 @@ function readingFromCache(raw, nowEpoch2) {
   }
   const cache = parsed.data;
   const capturedAt = asFiniteNumber(cache.captured_at) ?? 0;
-  const age2 = nowEpoch2 - capturedAt;
-  if (age2 > STALE_CEILING_SECONDS) {
-    return unavailable("usage-cache-too-stale");
-  }
-  if (age2 > STALE_WARN_SECONDS) {
-    log9.warn(`usage-cache.json is ${age2}s old (>${STALE_WARN_SECONDS}s) \u2014 data may be stale`);
-  }
-  const fivePct = asFiniteNumber(cache.five_hour?.used_percentage);
-  const sevenPct = asFiniteNumber(cache.seven_day?.used_percentage);
-  if (fivePct === null || sevenPct === null) {
+  const capturedOf = (window) => asFiniteNumber(window.captured_at) ?? capturedAt;
+  const seven = cache.seven_day;
+  if (seven === void 0) {
     return unavailable("usage-cache-fields-missing");
   }
-  const fiveResets = asFiniteNumber(cache.five_hour?.resets_at);
-  const sevenResets = asFiniteNumber(cache.seven_day?.resets_at);
-  if (fiveResets === null || sevenResets === null) {
-    return unavailable("resets-at-missing");
+  const sevenAge = nowEpoch2 - capturedOf(seven);
+  if (sevenAge > STALE_CEILING_SECONDS) {
+    return unavailable("usage-cache-too-stale");
   }
-  if (fiveResets <= nowEpoch2) {
-    return unavailable("five-hour-window-reset");
+  if (sevenAge > STALE_WARN_SECONDS) {
+    log9.warn(`usage-cache.json is ${sevenAge}s old (>${STALE_WARN_SECONDS}s) \u2014 data may be stale`);
+  }
+  const sevenPct = asFiniteNumber(seven.used_percentage);
+  if (sevenPct === null) {
+    return unavailable("usage-cache-fields-missing");
+  }
+  const sevenResets = asFiniteNumber(seven.resets_at);
+  if (sevenResets === null) {
+    return unavailable("resets-at-missing");
   }
   if (sevenResets <= nowEpoch2) {
     return unavailable("seven-day-window-reset");
   }
+  const fresh = { utilizationPct: 0, resetsAtEpoch: nowEpoch2 + 5 * 3600 };
+  let fiveHour = fresh;
+  const five = cache.five_hour;
+  if (five !== void 0 && nowEpoch2 - capturedOf(five) <= STALE_CEILING_SECONDS) {
+    const fivePct = asFiniteNumber(five.used_percentage);
+    if (fivePct === null) {
+      return unavailable("usage-cache-fields-missing");
+    }
+    const fiveResets = asFiniteNumber(five.resets_at);
+    if (fiveResets === null) {
+      return unavailable("resets-at-missing");
+    }
+    if (fiveResets > nowEpoch2) {
+      fiveHour = { utilizationPct: fivePct, resetsAtEpoch: fiveResets };
+    }
+  }
   return {
     kind: "available",
-    fiveHour: { utilizationPct: fivePct, resetsAtEpoch: fiveResets },
+    fiveHour,
     sevenDay: { utilizationPct: sevenPct, resetsAtEpoch: sevenResets },
     capturedAt
   };
@@ -11612,8 +11636,20 @@ var FeatureEngine = class {
             const roles = run4.in_flight.redispatch;
             if (roles) {
               delete run4.in_flight.redispatch;
+              run4.in_flight.issued_at = this.runtime.now();
               await this.store.write(run4);
               return await this.execute(run4, { ...run4.in_flight, roles });
+            }
+            const attempt2 = run4.in_flight;
+            const limit = this.runtime.attemptTimeoutMinutes;
+            if (Date.parse(this.runtime.now()) - Date.parse(attempt2.issued_at) > limit * 6e4) {
+              this.park(
+                run4,
+                "environment",
+                `attempt ${attempt2.id} dispatched at ${attempt2.issued_at} has no result from ${staged.missing.join(", ")} after ${limit} minutes; once its agent has stopped, run \`factory resume --run ${id} --recover\``
+              );
+              await this.store.write(run4);
+              return this.parked(run4);
             }
             return this.wait(
               run4,
@@ -11720,8 +11756,42 @@ var FeatureEngine = class {
     }
     const roles = [.../* @__PURE__ */ new Set([...attempt.redispatch ?? [], ...error.roles])];
     delete attempt.redispatch;
+    attempt.issued_at = this.runtime.now();
     await this.store.write(run4);
     return this.execute(run4, { ...attempt, roles });
+  }
+  /**
+   * A test-writer cannot undo an implementation commit by adding commits (a revert classifies
+   * as impl too), so a repair pass would only burn budget: park now.
+   */
+  parkImplementationAtTests(run4) {
+    const message = "the tests stage allows only tagged test-only commits since the task checkpoint; an implementation commit cannot be repaired by the test-writer";
+    run4.feedback = [message];
+    this.park(run4, "producer", message);
+  }
+  /** A first flake at a HEAD waits; a second at the same HEAD is an ordinary failure. */
+  async checks(run4, stage) {
+    const result = await this.runtime.checks(run4, stage);
+    if (result.flaky === void 0) {
+      if (result.passed) {
+        delete run4.flaky_head;
+      }
+      return result;
+    }
+    const files = result.flaky.join(", ");
+    const head = await this.runtime.head(run4.worktree);
+    if (run4.flaky_head !== head) {
+      run4.flaky_head = head;
+      throw new TransientFailure(`flaky tests: ${files} failed, then passed on rerun`);
+    }
+    delete run4.flaky_head;
+    return {
+      ...result,
+      details: [
+        ...result.details,
+        `These tests fail in the full suite and pass alone (order dependency or shared state): ${files}`
+      ]
+    };
   }
   async stop(id) {
     const run4 = await this.mutate(id, (current) => {
@@ -11769,6 +11839,10 @@ var FeatureEngine = class {
         if (run4.exhausted === void 0 || run4.stage !== "confirm") {
           throw new Error("accept applies only to a review whose repair passes are exhausted");
         }
+      }
+      if (options.ignoreQuota === true && !run4.ignore_quota) {
+        run4.ignore_quota = true;
+        this.audit(run4, "quota pacing disabled", {});
       }
       if (options.ship !== void 0) {
         if (run4.ship_mode !== "local") {
@@ -12145,9 +12219,7 @@ var FeatureEngine = class {
         throw new ResultRejected(attempt.roles, "already-satisfied requires an unchanged task checkpoint");
       }
       if (run4.stage === "tests" && !await this.runtime.testsOnly(run4)) {
-        const message = "already-satisfied at the tests stage requires only tagged test-only commits since the task checkpoint; an implementation commit cannot be repaired by the test-writer";
-        run4.feedback = [message];
-        this.park(run4, "producer", message);
+        this.parkImplementationAtTests(run4);
         return;
       }
       run4.candidate_satisfied = true;
@@ -12156,7 +12228,11 @@ var FeatureEngine = class {
     }
     switch (run4.stage) {
       case "tests": {
-        const red = await this.runtime.checks(run4, "tests");
+        if (head !== run4.task_base_sha && !await this.runtime.testsOnly(run4)) {
+          this.parkImplementationAtTests(run4);
+          return;
+        }
+        const red = await this.checks(run4, "tests");
         if (head === run4.task_base_sha || red.red === void 0) {
           this.repair(run4, "tests", [
             "test-writer must commit task tests that demonstrably fail by assertion, or by importing a declared task module absent at the task base",
@@ -12397,7 +12473,7 @@ var FeatureEngine = class {
       return;
     }
     if (run4.stage === "tests" && await this.runtime.head(run4.worktree) === run4.task_base_sha) {
-      const baseline = await this.runtime.checks(run4, "tests");
+      const baseline = await this.checks(run4, "tests");
       this.audit(run4, "pre-test baseline checked", baseline);
       if (!baseline.passed) {
         this.park(
@@ -12409,7 +12485,7 @@ var FeatureEngine = class {
       }
     }
     if (["task-check", "slice-check", "feature-check"].includes(run4.stage)) {
-      const result = await this.runtime.checks(run4, run4.stage);
+      const result = await this.checks(run4, run4.stage);
       this.audit(run4, "checks executed", result);
       if (!result.passed || result.observed === 0) {
         this.repair(
@@ -13135,6 +13211,23 @@ var CheckSchema = external_exports.object({
 var NO_CHECKS = /^no (required )?checks reported on the '.*' branch/;
 var POLICY_REFUSAL = "base branch policy prohibits the merge";
 var PR_FIELDS = "number,url,state,headRefOid,baseRefName";
+var LOCKFILE_ERROR = /ERR_PNPM_[A-Z_]*LOCKFILE|can only install packages when your package\.json and package-lock\.json/;
+var AUTH_ERROR = /Authentication failed|Permission denied \(publickey\)|could not read Username|HTTP 401|gh auth login|Repository not found/;
+function infrastructureFailure(message) {
+  if (AUTH_ERROR.test(message)) {
+    return new Error(
+      `${message}
+Authenticate git and gh for this repository (\`gh auth status\`), then resume the run.`
+    );
+  }
+  if (LOCKFILE_ERROR.test(message)) {
+    return new Error(
+      `${message}
+The lockfile does not match package.json: update and commit it, then resume the run.`
+    );
+  }
+  return new TransientFailure(message);
+}
 function classifyChecks(checks, absent) {
   const failed = checks.filter((check) => check.bucket === "fail");
   if (failed.length > 0) {
@@ -13174,6 +13267,9 @@ var LocalFeatureRuntime = class {
   get ciWaitMinutes() {
     return this.config.git.rollupCiWaitMinutes;
   }
+  get attemptTimeoutMinutes() {
+    return this.config.run.attemptTimeoutMinutes;
+  }
   /** A gh read whose JSON fails to parse or validate is an infrastructure blip, not a delivery verdict. */
   async ghJson(args, cwd, schema) {
     const stdout = await this.checked("gh", args, cwd, true);
@@ -13196,7 +13292,7 @@ var LocalFeatureRuntime = class {
       if (NO_CHECKS.test(result.stderr.trim())) {
         return [];
       }
-      throw new TransientFailure(`cannot read required checks: ${result.stderr || `exit ${result.code}`}`);
+      throw infrastructureFailure(`cannot read required checks: ${result.stderr || `exit ${result.code}`}`);
     }
     try {
       return external_exports.array(CheckSchema).parse(JSON.parse(result.stdout));
@@ -13221,7 +13317,7 @@ var LocalFeatureRuntime = class {
     if (result.code !== 0 || result.truncated) {
       const sub = args.slice(0, name === "gh" ? 2 : 1).join(" ");
       const message = `${name} ${sub} failed: ${result.stderr || result.stdout}`;
-      throw transient ? new TransientFailure(message) : new Error(message);
+      throw transient ? infrastructureFailure(message) : new Error(message);
     }
     return result.stdout.trim();
   }
@@ -13252,7 +13348,7 @@ var LocalFeatureRuntime = class {
     try {
       await provisionWorktree({ path: path3, setupCommand: this.config.quality.setupCommand });
     } catch (error) {
-      throw new TransientFailure(
+      throw infrastructureFailure(
         `worktree setup failed: ${error instanceof Error ? error.message : String(error)}`
       );
     }
@@ -13352,7 +13448,12 @@ var LocalFeatureRuntime = class {
       const files = failedTestFiles(at(outputs, 0));
       const rerun = files.length > 0 ? await tools.vitest.run(files, { cwd: run4.worktree }) : void 0;
       if (rerun?.code === 0 && testEvidence(rerun).executed > 0) {
-        throw new TransientFailure(`flaky tests: ${files.join(", ")} failed, then passed on rerun`);
+        return {
+          passed: false,
+          observed: tests.executed,
+          details: [...testResult.report.map((item) => JSON.stringify(item))],
+          flaky: files
+        };
       }
     }
     const result = await new GateRunner().run({
@@ -13467,7 +13568,9 @@ var LocalFeatureRuntime = class {
       return void 0;
     }
     if (decision.kind === "unavailable-halt") {
-      return { reason: decision.reason, seconds: 60 };
+      throw new TransientFailure(
+        `${decision.reason}; the statusline is not reporting: run \`factory scaffold\` in this repository and keep a Claude Code session open, or \`factory resume --run ${run4.run_id} --ignore-quota\``
+      );
     }
     const boundary = decision.kind === "pause-5h" ? secondsToNextWindowHour(decision.resetsAtEpoch, nowEpoch2) : secondsToNextWindowDay(decision.resetsAtEpoch, nowEpoch2);
     return { reason: decision.reason, seconds: Math.min(3600, Math.max(60, Math.ceil(boundary))) };
@@ -13621,7 +13724,7 @@ Spec ${run4.spec_digest}.`
       };
     }
     if (merge.code !== 0 || merge.truncated) {
-      throw new TransientFailure(`gh pr merge failed: ${merge.stderr || merge.stdout}`);
+      throw infrastructureFailure(`gh pr merge failed: ${merge.stderr || merge.stdout}`);
     }
     const updated = (await list2())[0];
     if (updated?.headRefOid !== head) {
@@ -13730,7 +13833,7 @@ factory spec resolve|gate|store --issue <n>
 factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
 factory next-action --run <id> --driver <session>
 factory run stop --run <id>
-factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship]
+factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship] [--ignore-quota]
 factory run cancel --run <id>
 factory state --run <id> [--ledger]
 factory state --list
@@ -13762,7 +13865,7 @@ function featureCommand(name) {
   return {
     describe: `Feature ${name} (v2)`,
     run: withUsageGuard(`factory ${name}`, async (argv) => {
-      const allowed = name === "run" && argv[0] === "create" ? ["issue", "repo", "run-id", "no-ship", "local", "e2e", "ignore-quota"] : name === "debug" ? ["base", "repo", "run-id", "ignore-quota"] : name === "resume" ? ["run", "answer", "accept", "recover", "ship"] : name === "next-action" ? ["run", "driver"] : name === "state" ? ["run", "list", "ledger"] : ["run"];
+      const allowed = name === "run" && argv[0] === "create" ? ["issue", "repo", "run-id", "no-ship", "local", "e2e", "ignore-quota"] : name === "debug" ? ["base", "repo", "run-id", "ignore-quota"] : name === "resume" ? ["run", "answer", "accept", "recover", "ship", "ignore-quota"] : name === "next-action" ? ["run", "driver"] : name === "state" ? ["run", "list", "ledger"] : ["run"];
       const args = parseArgs(argv, {
         booleans: ["no-ship", "local", "e2e", "ignore-quota", "recover", "accept", "list", "ledger"],
         allowed
@@ -13923,7 +14026,8 @@ function featureCommand(name) {
               ...args.has("answer") ? { answer: args.requireFlag("answer") } : {},
               ...args.has("ship") ? { ship: shipAuthorization(args.requireFlag("ship")) } : {},
               recover: args.has("recover"),
-              accept: args.has("accept")
+              accept: args.has("accept"),
+              ignoreQuota: args.has("ignore-quota")
             });
           })
         );
@@ -14074,9 +14178,21 @@ async function writeCache(rateLimits, deps) {
   }
   const now = (deps.now ?? nowEpoch)();
   await removeStaleTemps(dataDir, now);
-  const cache = { ...rateLimits, captured_at: now };
+  const file = usageCachePath(dataDir);
+  let cache = {};
   try {
-    await atomicWriteFile(usageCachePath(dataDir), stringifyJson(cache));
+    const prior = await readJsonFile(file);
+    if (typeof prior === "object" && prior !== null && !Array.isArray(prior)) {
+      cache = prior;
+    }
+  } catch {
+  }
+  for (const [key, value] of Object.entries(rateLimits)) {
+    cache[key] = typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value, captured_at: now } : value;
+  }
+  cache.captured_at = now;
+  try {
+    await atomicWriteFile(file, stringifyJson(cache));
     return null;
   } catch (err) {
     log14.warn(`failed to write usage-cache.json: ${err.message}`);
@@ -14128,6 +14244,29 @@ var statuslineCommand = {
   run: withUsageGuard("statusline", (argv) => runStatusline(argv))
 };
 
+// src/cli/subcommands/wait.ts
+import { setTimeout as sleep } from "node:timers/promises";
+var HELP5 = `factory wait --seconds <n>
+
+Sleep for n seconds (an integer from 1 to 3600), then exit 0.`;
+async function runWait(argv, delay = sleep) {
+  const args = parseArgs(argv, { allowed: ["seconds"] });
+  if (args.flag("help") === true) {
+    return emitHelp(HELP5);
+  }
+  const raw = args.requireFlag("seconds");
+  const seconds = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) {
+    throw new UsageError("--seconds must be an integer from 1 to 3600");
+  }
+  await delay(seconds * 1e3);
+  return EXIT.OK;
+}
+var waitCommand = {
+  describe: "Sleep for --seconds n (1-3600), then exit 0",
+  run: withUsageGuard("wait", (argv) => runWait(argv))
+};
+
 // src/cli/main.ts
 var cliRegistry = {
   configure: configureCommand,
@@ -14138,7 +14277,8 @@ var cliRegistry = {
   state: featureCommand("state"),
   scaffold: scaffoldCommand,
   "next-action": featureCommand("next-action"),
-  statusline: statuslineCommand
+  statusline: statuslineCommand,
+  wait: waitCommand
 };
 function printHelp() {
   const names = Object.keys(cliRegistry).sort();

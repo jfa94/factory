@@ -246,6 +246,46 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(await git(run.worktree, 'rev-list', '--count', `${run.spec.base_sha}..HEAD`)).toBe('4')
     })
 
+    it('waits on a first flake at a HEAD and repairs on a second at the same HEAD', async () => {
+        const f = await fixture()
+        let flaky = true
+        const checks = f.runtime.checks.bind(f.runtime)
+        f.runtime.checks = (run, stage) =>
+            flaky && stage === 'task-check'
+                ? Promise.resolve({
+                      passed: false,
+                      observed: 1,
+                      details: ['value.test.js failed'],
+                      flaky: ['value.test.js'],
+                  })
+                : checks(run, stage)
+        let action = await f.engine.advance('run', 'driver')
+        action = await respond(f, action)
+        expect(action).toMatchObject({kind: 'wait'})
+        expect((action as {reason: string}).reason).toContain('value.test.js failed, then passed on rerun')
+        const head = await f.runtime.head((await f.store.read('run')).worktree)
+        expect((await f.store.read('run')).flaky_head).toBe(head)
+        action = await f.engine.advance('run', 'driver')
+        expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        expect(await readBrief(action)).toContain('order dependency or shared state): value.test.js')
+        expect((await f.store.read('run')).flaky_head).toBeUndefined()
+        if (action.kind !== 'execute') {
+            throw new Error('repair attempt missing')
+        }
+        await writeFile(join(action.attempt.worktree, 'value.js'), 'export const value = 2\n')
+        await git(action.attempt.worktree, 'add', 'value.js')
+        await git(action.attempt.worktree, 'commit', '-m', '[first] repair')
+        action = await submit(f, result(action))
+        expect(action).toMatchObject({kind: 'wait'})
+        const moved = await f.store.read('run')
+        expect(moved.flaky_head).toBe(await f.runtime.head(moved.worktree))
+        expect(moved.flaky_head).not.toBe(head)
+        flaky = false
+        action = await f.engine.advance('run', 'driver')
+        expect(action).toMatchObject({kind: 'execute', attempt: {stage: 'task-review'}})
+        expect((await f.store.read('run')).flaky_head).toBeUndefined()
+    })
+
     it('drops repair feedback from later prompts once the repaired checks pass', async () => {
         const f = await fixture()
         let failing = true
@@ -319,6 +359,33 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(parked).toMatchObject({kind: 'park'})
         expect((parked as {reason: string}).reason).toContain(reason)
         expect((parked as {reason: string}).reason).toContain('resume to recheck')
+    })
+
+    it('parks environment on the fifth unavailable quota reading; resume can ignore quota', async () => {
+        const f = await fixture()
+        const run = await f.store.read('run')
+        run.ignore_quota = false
+        await f.store.write(run)
+        let reads = 0
+        f.runtime.quota = () => {
+            reads++
+            return Promise.reject(
+                new TransientFailure('usage unavailable: usage-cache-missing; run `factory scaffold`')
+            )
+        }
+        for (const seconds of [60, 120, 240, 480]) {
+            expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait', retry_after_seconds: seconds})
+        }
+        const parked = await f.engine.advance('run', 'driver')
+        expect(parked).toMatchObject({kind: 'park'})
+        expect((parked as {reason: string}).reason).toContain('factory scaffold')
+        expect((await f.store.read('run')).stop_reason?.kind).toBe('environment')
+        await f.engine.resume('run', {ignoreQuota: true})
+        const resumed = await f.store.read('run')
+        expect(resumed.ignore_quota).toBe(true)
+        expect(resumed.audit.some((row) => row.event === 'quota pacing disabled')).toBe(true)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute'})
+        expect(reads).toBe(5)
     })
 
     async function atDelivery(f: Awaited<ReturnType<typeof fixture>>) {
@@ -603,15 +670,18 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(checks.details.join('\n')).toContain('"executed_tests":1')
     })
 
-    it('treats a check failure that passes when its failing files rerun as transient', async () => {
+    it('marks a check failure that passes when its failing files rerun as flaky', async () => {
         const {f, run} = await atTests(await flakyOnce())
-        await expect(f.runtime.checks(run, 'task-check')).rejects.toThrow(TransientFailure)
+        await expect(f.runtime.checks(run, 'task-check')).resolves.toMatchObject({
+            passed: false,
+            flaky: ['value.test.js'],
+        })
         await expect(f.runtime.checks(run, 'task-check')).resolves.toMatchObject({passed: true})
     })
 
-    it('treats a flaky pre-test baseline as transient', async () => {
+    it('marks a flaky pre-test baseline as flaky', async () => {
         const {f, run} = await atTests(await flakyOnce())
-        await expect(f.runtime.checks(run, 'tests')).rejects.toThrow('value.test.js failed, then passed on rerun')
+        await expect(f.runtime.checks(run, 'tests')).resolves.toMatchObject({passed: false, flaky: ['value.test.js']})
     })
 
     it('keeps a failure that repeats on rerun, and never reruns a RED tests stage', async () => {
@@ -738,6 +808,26 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         const run = await f.store.read('run')
         expect(run.stop_reason?.kind).toBe('producer')
         expect(run.candidate_satisfied).toBe(false)
+        expect(run.attempts['task:first'] ?? 0).toBe(0)
+    }, 30_000)
+
+    it('parks a tests-stage done result that committed an implementation file, spending no pass', async () => {
+        const f = await fixture('no-ship', false)
+        let action = await f.engine.advance('run', 'driver')
+        if (action.kind !== 'execute' || action.attempt.stage !== 'tests') {
+            throw new Error('missing test phase')
+        }
+        const worktree = action.attempt.worktree
+        await writeFile(join(worktree, 'value.js'), 'export const value = 1\n')
+        await git(worktree, 'add', 'value.js')
+        await git(worktree, 'commit', '-m', '[first] implementation smuggled into the tests stage')
+        action = await submit(f, result(action))
+        expect(action).toMatchObject({
+            kind: 'park',
+            reason: expect.stringContaining('tagged test-only commits') as string,
+        })
+        const run = await f.store.read('run')
+        expect(run.stop_reason?.kind).toBe('producer')
         expect(run.attempts['task:first'] ?? 0).toBe(0)
     }, 30_000)
 
@@ -898,6 +988,35 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect(recovered.in_flight).toBeUndefined()
         expect(recovered.rejections).toBeUndefined()
         expect(recovered.audit.at(-2)?.event).toBe('interrupted attempt retired; work retained')
+    })
+
+    it('parks environment when a dispatched attempt outlives its timeout, and a re-issue restarts the age', async () => {
+        const f = await fixture()
+        let clock = Date.parse('2026-09-05T00:00:00Z')
+        f.runtime.now = () => new Date(clock).toISOString()
+        const limit = f.runtime.attemptTimeoutMinutes
+        const action = await f.engine.advance('run', 'driver')
+        if (action.kind !== 'execute') {
+            throw new Error('missing attempt')
+        }
+        clock += (limit - 1) * 60_000
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        // A rejected result re-issues the role on the same attempt with a fresh dispatch time.
+        await writeFile(at(Object.values(action.staged), 0), 'not json')
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'execute'})
+        clock += (limit - 1) * 60_000
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        clock += 2 * 60_000
+        const parked = await f.engine.advance('run', 'driver')
+        expect(parked).toMatchObject({kind: 'park'})
+        const reason = (parked as {reason: string}).reason
+        expect(reason).toContain(action.attempt.id)
+        expect(reason).toContain('implementer')
+        expect(reason).toContain('resume --run run --recover')
+        const run = await f.store.read('run')
+        expect(run.stop_reason?.kind).toBe('environment')
+        expect(run.in_flight?.id).toBe(action.attempt.id)
+        expect(run.attempts).toEqual({})
     })
 
     it('keeps a partial review panel on the same attempt and redispatches only the missing roles', async () => {

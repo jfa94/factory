@@ -147,6 +147,12 @@ Branch and protection contract.
 | `qualityGateExtraBranches`    | string[] | `[]`                                               | Extra pull-request target branches for the scaffolded `quality-gate.yml` trigger only (e.g. `["main"]` for release PRs). The resolved base branch is always included; duplicates collapse. GitHub glob patterns such as `release/*` pass through; a leading `!` or whitespace is rejected. The PR mutation job also runs on these targets, so a release PR into `main` mutates the whole develop-to-main change and can take up to the shard timeout. The manual full-mutation workflow still checks out only the base branch. |
 | `rollupCiWaitMinutes`         | int >0   | `30`                                               | Minutes with nothing running: how long delivery waits while no required check is in progress (queued, cancelled or not yet reported) before parking the run as `ci`. A running check restarts the clock. The park message includes the last wait reason. Work is preserved and resume rechecks first.                                                                                                                                                                                                                          |
 
+## `run`
+
+| Key                     | Type   | Default | Meaning                                                                                                                                             |
+| ----------------------- | ------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attemptTimeoutMinutes` | int >0 | `90`    | Minutes a dispatched attempt may lack a role's result before the run parks as `environment`. No repair pass is spent; `resume --recover` continues. |
+
 ## Retired keys
 
 The following bash-era keys are deliberately **absent** and must not be carried

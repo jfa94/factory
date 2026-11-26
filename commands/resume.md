@@ -1,6 +1,6 @@
 ---
 description: 'Resume a persisted feature checkpoint while preserving work and answers'
-argument-hint: '--run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship]'
+argument-hint: '--run <id> [--answer <text> [--accept]] [--recover] [--ignore-quota] [--ship live|no-ship]'
 ---
 
 # /factory:resume
@@ -25,4 +25,8 @@ delete work.
 Continue the next-action loop with the current session's stable driver identity.
 Park and terminal envelopes end dispatch. `--ship live|no-ship` authorizes delivery
 for a run created with `--local` and is the only way resume changes ship intent;
-it never changes spec acceptance or quota policy. Legacy runs require a fresh v2 run.
+it never changes spec acceptance. A run parked because quota readings were
+unavailable names two remedies: run `factory scaffold` in the repository and keep a
+Claude Code session open so the statusline reports, then resume; or, only when the
+user asks, resume with `--ignore-quota`, which turns quota pacing off for the run.
+Legacy runs require a fresh v2 run.

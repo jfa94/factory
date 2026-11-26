@@ -769,7 +769,7 @@ could not be resumed.
 
 **Scope:** The milestone percentages (80 / 60 / 40 / 20, the 10% floor, 14.29%/day) are tuning parameters, not load-bearing. The load-bearing choices are: proactive-pacing-over-backoff, quota-pauses-never-fails, the 5h-pause / 7d-stop split, and the session/workflow mode caveat.
 
----
+## **Amendment (2026-11-26, v2.0.0-rc.16 - an unreadable quota parks with the remedy).** Only the 7-day window is required. Claude Code omits the 5-hour window when it is idle, so an absent, stale or already-reset 5-hour window reads as fresh (0% used); a present, fresh, malformed one is still unavailable. The usage cache keeps a `captured_at` per window and `factory statusline` merges each tick into it, so a tick without one window keeps the last reading of it. An unavailable reading is no longer an endless 60-second wait: it is a transient failure naming the remedy (re-run `factory scaffold` and keep a session open, or `resume --ignore-quota`), so the engine backs off 60, 120, 240, 480 seconds and parks `environment` on the fifth. `resume --ignore-quota` turns pacing off for an existing run, audited. Why: a missing statusline or an idle 5-hour window stalled runs silently and forever. Cost: a stale 5-hour reading read as fresh can overspend that window by up to one hour's usage before the next tick corrects it.
 
 ## Decision 25: Risk Determination and the Producer Escalation Ladder
 

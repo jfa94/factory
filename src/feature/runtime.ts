@@ -49,6 +49,26 @@ export type RequiredCheck = z.infer<typeof CheckSchema>
 const NO_CHECKS = /^no (required )?checks reported on the '.*' branch/
 const POLICY_REFUSAL = 'base branch policy prohibits the merge'
 const PR_FIELDS = 'number,url,state,headRefOid,baseRefName'
+const LOCKFILE_ERROR =
+    /ERR_PNPM_[A-Z_]*LOCKFILE|can only install packages when your package\.json and package-lock\.json/
+// HTTP 403 stays transient: GitHub uses it for rate limits.
+const AUTH_ERROR =
+    /Authentication failed|Permission denied \(publickey\)|could not read Username|HTTP 401|gh auth login|Repository not found/
+
+/** Waiting cannot fix a bad credential or a stale lockfile, so those park at once with the remedy. */
+function infrastructureFailure(message: string): Error {
+    if (AUTH_ERROR.test(message)) {
+        return new Error(
+            `${message}\nAuthenticate git and gh for this repository (\`gh auth status\`), then resume the run.`
+        )
+    }
+    if (LOCKFILE_ERROR.test(message)) {
+        return new Error(
+            `${message}\nThe lockfile does not match package.json: update and commit it, then resume the run.`
+        )
+    }
+    return new TransientFailure(message)
+}
 
 export type CheckVerdict =
     | {kind: 'failed'; reason: string}
@@ -105,6 +125,10 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         return this.config.git.rollupCiWaitMinutes
     }
 
+    get attemptTimeoutMinutes(): number {
+        return this.config.run.attemptTimeoutMinutes
+    }
+
     /** A gh read whose JSON fails to parse or validate is an infrastructure blip, not a delivery verdict. */
     private async ghJson<T>(args: readonly string[], cwd: string, schema: z.ZodType<T>): Promise<T> {
         const stdout = await this.checked('gh', args, cwd, true)
@@ -128,7 +152,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             if (NO_CHECKS.test(result.stderr.trim())) {
                 return []
             }
-            throw new TransientFailure(`cannot read required checks: ${result.stderr || `exit ${result.code}`}`)
+            throw infrastructureFailure(`cannot read required checks: ${result.stderr || `exit ${result.code}`}`)
         }
         try {
             return z.array(CheckSchema).parse(JSON.parse(result.stdout))
@@ -155,7 +179,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         if (result.code !== 0 || result.truncated) {
             const sub = args.slice(0, name === 'gh' ? 2 : 1).join(' ')
             const message = `${name} ${sub} failed: ${result.stderr || result.stdout}`
-            throw transient ? new TransientFailure(message) : new Error(message)
+            throw transient ? infrastructureFailure(message) : new Error(message)
         }
         return result.stdout.trim()
     }
@@ -190,7 +214,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         try {
             await provisionWorktree({path, setupCommand: this.config.quality.setupCommand})
         } catch (error) {
-            throw new TransientFailure(
+            throw infrastructureFailure(
                 `worktree setup failed: ${error instanceof Error ? error.message : String(error)}`
             )
         }
@@ -316,7 +340,12 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             const files = failedTestFiles(at(outputs, 0))
             const rerun = files.length > 0 ? await tools.vitest.run(files, {cwd: run.worktree}) : undefined
             if (rerun?.code === 0 && testEvidence(rerun).executed > 0) {
-                throw new TransientFailure(`flaky tests: ${files.join(', ')} failed, then passed on rerun`)
+                return {
+                    passed: false,
+                    observed: tests.executed,
+                    details: [...testResult.report.map((item) => JSON.stringify(item))],
+                    flaky: files,
+                }
             }
         }
         const result = await new GateRunner().run({
@@ -453,7 +482,10 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             return undefined
         }
         if (decision.kind === 'unavailable-halt') {
-            return {reason: decision.reason, seconds: 60}
+            // Transient: backs off and parks `environment` after five readings.
+            throw new TransientFailure(
+                `${decision.reason}; the statusline is not reporting: run \`factory scaffold\` in this repository and keep a Claude Code session open, or \`factory resume --run ${run.run_id} --ignore-quota\``
+            )
         }
         // Thresholds only change at the next window step, so polling sooner is wasted.
         const boundary =
@@ -620,7 +652,7 @@ export class LocalFeatureRuntime implements FeatureRuntime {
             }
         }
         if (merge.code !== 0 || merge.truncated) {
-            throw new TransientFailure(`gh pr merge failed: ${merge.stderr || merge.stdout}`)
+            throw infrastructureFailure(`gh pr merge failed: ${merge.stderr || merge.stdout}`)
         }
         const updated = (await list())[0]
         if (updated?.headRefOid !== head) {

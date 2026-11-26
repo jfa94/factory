@@ -172,6 +172,13 @@ export const GitSchema = z
     })
     .default({})
 
+const RunSchema = z
+    .object({
+        /** Minutes a dispatched attempt may lack a result before the run parks as `environment`. */
+        attemptTimeoutMinutes: z.number().int().positive().default(90),
+    })
+    .default({})
+
 /**
  * The single root config schema. Every sub-block defaults, so an empty object
  * (or a missing config file) parses to a complete config.
@@ -182,6 +189,7 @@ export const ConfigSchema = z
         quota: QuotaSchema,
         spec: SpecSchema,
         git: GitSchema,
+        run: RunSchema,
     })
     .default({})
 

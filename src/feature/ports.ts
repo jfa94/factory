@@ -22,6 +22,8 @@ export interface CheckResult {
     details: string[]
     /** Set only at the tests stage, and only when the task's tagged test-only commits demonstrate RED. */
     red?: RedKind
+    /** Failing test files that passed when rerun alone. */
+    flaky?: string[]
 }
 export interface DeliveryResult {
     kind: 'merged' | 'review' | 'pending' | 'failed' | 'refused'
@@ -40,6 +42,7 @@ export interface QuotaWait {
 }
 export interface FeatureRuntime {
     readonly ciWaitMinutes: number
+    readonly attemptTimeoutMinutes: number
     now(): string
     prepare(root: string, worktree: string, branch: string, base: string): Promise<void>
     head(worktree: string): Promise<string>

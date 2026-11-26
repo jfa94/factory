@@ -97,6 +97,30 @@ describe('runStatusline (cache writer)', () => {
         expect(existsSync(usageCachePath(dataDir))).toBe(true)
     })
 
+    it('merges per window: a tick without five_hour keeps the last one seen', async () => {
+        const tick = (now: number, rateLimits: Record<string, unknown>) =>
+            runStatusline([], {
+                dataDirOptions: {dataDir},
+                now: () => now,
+                readStdin: () => Promise.resolve(JSON.stringify({rate_limits: rateLimits})),
+            })
+        await tick(FIXED_NOW - 100, {
+            five_hour: {used_percentage: 42, resets_at: 9_000_000_000},
+            seven_day: {used_percentage: 13, resets_at: 9_000_000_000},
+        })
+        await tick(FIXED_NOW, {seven_day: {used_percentage: 14, resets_at: 9_000_000_000}})
+        const written = JSON.parse(readFileSync(usageCachePath(dataDir), 'utf8')) as {
+            five_hour: {used_percentage: number; captured_at: number}
+            seven_day: {used_percentage: number; captured_at: number}
+            captured_at: number
+        }
+        expect(written.five_hour).toMatchObject({used_percentage: 42, captured_at: FIXED_NOW - 100})
+        expect(written.seven_day).toMatchObject({used_percentage: 14, captured_at: FIXED_NOW})
+        expect(written.captured_at).toBe(FIXED_NOW)
+        const reading = await new StatuslineUsageSignal({dataDir, now: () => FIXED_NOW}).read()
+        expect(reading).toMatchObject({kind: 'available', fiveHour: {utilizationPct: 42}})
+    })
+
     it('writes a usage-cache.json the reader returns as available', async () => {
         const code = await runStatusline([], {
             dataDirOptions: {dataDir},

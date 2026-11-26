@@ -1,4 +1,5 @@
 import {describe, it, expect, afterEach} from 'vitest'
+import fc from 'fast-check'
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -86,10 +87,63 @@ describe('Fail-closed usage source — readingFromCache (bash sentinel contract)
         expect((readingFromCache(c, NOW) as {reason: string}).reason).toBe('usage-cache-too-stale')
     })
 
-    it('5h resets_at already in the past → five-hour-window-reset (post-reset stale guard)', () => {
-        const c = freshCache()
+    it('an expired 5h window reads as a fresh one', () => {
+        const c = freshCache({fivePct: 99})
         c.five_hour.resets_at = NOW // <= now
-        expect((readingFromCache(c, NOW) as {reason: string}).reason).toBe('five-hour-window-reset')
+        expect(readingFromCache(c, NOW)).toMatchObject({kind: 'available', fiveHour: {utilizationPct: 0}})
+    })
+
+    it('an absent 5h window reads as a fresh one; an absent 7d window is unavailable', () => {
+        const noFive: Partial<ReturnType<typeof freshCache>> = freshCache()
+        delete noFive.five_hour
+        expect(readingFromCache(noFive, NOW)).toMatchObject({
+            kind: 'available',
+            fiveHour: {utilizationPct: 0},
+            sevenDay: {utilizationPct: 5},
+        })
+        const noSeven: Partial<ReturnType<typeof freshCache>> = freshCache()
+        delete noSeven.seven_day
+        expect(readingFromCache(noSeven, NOW)).toEqual({kind: 'unavailable', reason: 'usage-cache-fields-missing'})
+    })
+
+    it('judges each window by its own capture time', () => {
+        const old = NOW - (STALE_CEILING_SECONDS + 1)
+        const staleFive = {
+            ...freshCache({fivePct: 99}),
+            five_hour: {used_percentage: 99, resets_at: NOW + 60, captured_at: old},
+        }
+        expect(readingFromCache(staleFive, NOW)).toMatchObject({kind: 'available', fiveHour: {utilizationPct: 0}})
+        const staleSeven = {...freshCache(), seven_day: {used_percentage: 5, resets_at: NOW + 60, captured_at: old}}
+        expect(readingFromCache(staleSeven, NOW)).toEqual({kind: 'unavailable', reason: 'usage-cache-too-stale'})
+    })
+
+    it('follows the window rules for every combination of the two windows', () => {
+        const states = ['present', 'absent', 'expired', 'malformed'] as const
+        const window = (state: (typeof states)[number], pct: number) =>
+            state === 'present'
+                ? {used_percentage: pct, resets_at: NOW + 60}
+                : state === 'expired'
+                  ? {used_percentage: pct, resets_at: NOW - 1}
+                  : state === 'malformed'
+                    ? {used_percentage: 'x', resets_at: NOW + 60}
+                    : undefined
+        fc.assert(
+            fc.property(
+                fc.constantFrom(...states),
+                fc.constantFrom(...states),
+                fc.integer({min: 0, max: 100}),
+                (five, seven, pct) => {
+                    const r = readingFromCache(
+                        {five_hour: window(five, pct), seven_day: window(seven, pct), captured_at: NOW},
+                        NOW
+                    )
+                    if (seven !== 'present' || five === 'malformed') {
+                        return r.kind === 'unavailable'
+                    }
+                    return r.kind === 'available' && r.fiveHour.utilizationPct === (five === 'present' ? pct : 0)
+                }
+            )
+        )
     })
 
     it('7d resets_at already in the past → seven-day-window-reset', () => {

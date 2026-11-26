@@ -99,7 +99,13 @@ These are the keys the schema actually reads. Run `factory configure` to see liv
 | `baseBranch`                  | unset                                    | Feature base and PR target; unset uses `develop` if origin has it, else origin's default branch. An explicit value must exist on origin                                                                                                                                                                |
 | `developRequiredStatusChecks` | Quality, Mutation Testing, Security Scan | Checks scaffold and run preflight require on the base branch                                                                                                                                                                                                                                           |
 | `qualityGateExtraBranches`    | []                                       | Extra PR targets for the rendered quality-gate workflow only, e.g. `["main"]` for release PRs; the base branch is always included. GitHub globs like `release/*` work; `!` negation is rejected. Mutation also runs on these PRs, so a release PR into `main` mutates the whole develop-to-main change |
-| `rollupCiWaitMinutes`         | 30                                       | Max wait for the feature PR's CI before parking the run                                                                                                                                                                                                                                                |
+| `rollupCiWaitMinutes`         | 30                                       | Minutes delivery waits with no required check running before parking the run as `ci`; a running check restarts the clock                                                                                                                                                                               |
+
+### Run (`run.*`)
+
+| Key                     | Default | Meaning                                                                                              |
+| ----------------------- | ------- | ---------------------------------------------------------------------------------------------------- |
+| `attemptTimeoutMinutes` | 90      | Minutes a dispatched attempt may lack a result before the run parks as `environment` (no pass spent) |
 
 > Retired (locked decision 5 — human gates removed): `humanReviewLevel`,
 > `review.routineRounds/featureRounds/securityRounds`, `review.preferCodex`, the

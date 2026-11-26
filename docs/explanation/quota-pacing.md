@@ -3,7 +3,8 @@
 An unattended run lasts hours. Left unchecked, it would spend a whole usage budget
 early and leave nothing for the rest of the window. The factory throttles itself
 with a **two-window pacer** (`src/quota/pacer.ts`). When the pacer says stop, the
-engine waits; it never fails or parks a run for quota.
+engine waits; it never fails a run for quota, and parks one only when usage cannot
+be read at all.
 
 ## Two windows, two curves
 
@@ -30,14 +31,14 @@ A cap only changes when the window crosses into its next hour (5h) or day (7d).
 Polling sooner cannot produce a different answer, so the engine
 (`LocalFeatureRuntime.quota`, `src/feature/runtime.ts`) waits until that boundary:
 
-| Decision           | Wait                                                 |
-| ------------------ | ---------------------------------------------------- |
-| `pause-5h`         | Seconds to the next window-hour, clamped to 60–3600. |
-| `suspend-7d`       | Seconds to the next window-day, clamped to 60–3600.  |
-| `unavailable-halt` | 60 seconds.                                          |
+| Decision           | Wait                                                      |
+| ------------------ | --------------------------------------------------------- |
+| `pause-5h`         | Seconds to the next window-hour, clamped to 60–3600.      |
+| `suspend-7d`       | Seconds to the next window-day, clamped to 60–3600.       |
+| `unavailable-halt` | Transient back-off: 60, 120, 240, 480 seconds, then park. |
 
-The run is persisted as `waiting` with stop reason `quota`, and `next-action`
-returns `wait` with that delay. The runner calls again when it expires. The 3600
+For a pause or suspension the run is persisted as `waiting` with stop reason
+`quota`, and `next-action` returns `wait` with that delay. The runner calls again when it expires. The 3600
 second ceiling means a long 7-day wait is re-evaluated at least hourly, so a usage
 change (for example a manual reset) is noticed without operator action.
 
@@ -65,11 +66,25 @@ waits spend no repair pass.
 ## Fail closed: absence is never permission
 
 Usage is read from the statusline cache (`<dataDir>/usage-cache.json`, written by
-`factory statusline`; `src/quota/usage-source.ts`). Every degraded state (missing
-file, malformed JSON, missing fields, a past or non-numeric reset time, a cache
-older than 3600 seconds, a window that already reset) is an `unavailable` reading.
-The pacer turns it into `unavailable-halt`, which the engine treats as a short
-wait. An observability gap is never read as "under curve".
+`factory statusline`; `src/quota/usage-source.ts`). Each window in the cache
+carries its own `captured_at`; a statusline tick that reports only one window
+updates that window and keeps the other as last seen. A cache written before
+per-window times uses its top-level `captured_at` for both.
+
+The 7-day window is required. A missing file, malformed JSON, a missing or
+malformed 7-day window, a 7-day reading older than 3600 seconds, or a 7-day window
+that already reset is an `unavailable` reading.
+
+The 5-hour window is optional: Claude Code omits it when the window is idle. An
+absent, stale (older than 3600 seconds) or already-reset 5-hour window reads as a
+fresh one, 0% used. A 5-hour window that is present and fresh but malformed is
+still `unavailable`.
+
+The pacer turns an `unavailable` reading into `unavailable-halt`. The runtime
+raises it as a transient failure whose message names the remedy, so the engine
+backs off 60, 120, 240 and 480 seconds and parks the run as `environment` on the
+fifth consecutive unavailable reading (about 15 minutes). An observability gap is
+never read as "under curve".
 
 The cache is only written while a statusline is running. `factory scaffold`
 wires `factory statusline` into the repository's gitignored
@@ -82,12 +97,14 @@ unavailable.
 ## `--ignore-quota`
 
 `run create --ignore-quota` and `debug create --ignore-quota` persist
-`ignore_quota: true`; the engine then skips the pacer for that run. `spec resolve
+`ignore_quota: true`; the engine then skips the pacer for that run. `resume
+--ignore-quota` turns it on for an existing run, with an audit row; it is how a run
+parked on unavailable readings continues without a statusline. `spec resolve
 --ignore-quota` does the same for spec generation. It trades runaway protection
 for forward progress, so use it deliberately.
 
 ## See also
 
 - [Configuration](../reference/configuration.md#quota): the curves.
-- [State model](../reference/state-model.md#statuses-and-stop-reasons): `waiting`
-  and the `quota` stop reason.
+- [State model](../reference/state-model.md#statuses-and-stop-reasons): `waiting`,
+  the `quota` stop reason and `environment` parks.

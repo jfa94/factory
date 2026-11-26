@@ -131,6 +131,8 @@ export const FeatureRunSchema = z
             'cancelled',
         ]),
         wait_since: z.string().optional(),
+        /** HEAD of the last flaky check; a second flake there is a failure. */
+        flaky_head: ShaSchema.optional(),
         stop_reason: z
             .object({
                 kind: z.enum([

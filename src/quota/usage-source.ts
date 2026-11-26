@@ -36,7 +36,6 @@ export type UnavailableReason =
     | 'usage-cache-fields-missing'
     | 'resets-at-missing'
     | 'usage-cache-too-stale'
-    | 'five-hour-window-reset'
     | 'seven-day-window-reset'
 
 /** Per-window observation: current utilization (%) + the reset horizon (epoch s). */
@@ -79,6 +78,7 @@ const RawWindowSchema = z
     .object({
         used_percentage: z.unknown().optional(),
         resets_at: z.unknown().optional(),
+        captured_at: z.unknown().optional(),
     })
     .passthrough()
 
@@ -114,42 +114,57 @@ export function readingFromCache(raw: unknown, nowEpoch: number): UsageReading {
     }
     const cache = parsed.data
 
-    // Freshness: a non-numeric captured_at coerces to 0 (bash does the same), which
-    // then trips the >3600s ceiling — fail-closed, never proceed on unknown age.
+    // A window's own capture time wins; caches written before per-window merging
+    // carry only the top-level one. Non-numeric coerces to 0, which reads as stale.
     const capturedAt = asFiniteNumber(cache.captured_at) ?? 0
-    const age = nowEpoch - capturedAt
-    if (age > STALE_CEILING_SECONDS) {
-        return unavailable('usage-cache-too-stale')
-    }
-    if (age > STALE_WARN_SECONDS) {
-        log.warn(`usage-cache.json is ${age}s old (>${STALE_WARN_SECONDS}s) — data may be stale`)
-    }
+    const capturedOf = (window: {captured_at?: unknown}) => asFiniteNumber(window.captured_at) ?? capturedAt
 
-    const fivePct = asFiniteNumber(cache.five_hour?.used_percentage)
-    const sevenPct = asFiniteNumber(cache.seven_day?.used_percentage)
-    if (fivePct === null || sevenPct === null) {
+    const seven = cache.seven_day
+    if (seven === undefined) {
         return unavailable('usage-cache-fields-missing')
     }
-
-    const fiveResets = asFiniteNumber(cache.five_hour?.resets_at)
-    const sevenResets = asFiniteNumber(cache.seven_day?.resets_at)
-    if (fiveResets === null || sevenResets === null) {
+    const sevenAge = nowEpoch - capturedOf(seven)
+    if (sevenAge > STALE_CEILING_SECONDS) {
+        return unavailable('usage-cache-too-stale')
+    }
+    if (sevenAge > STALE_WARN_SECONDS) {
+        log.warn(`usage-cache.json is ${sevenAge}s old (>${STALE_WARN_SECONDS}s) — data may be stale`)
+    }
+    const sevenPct = asFiniteNumber(seven.used_percentage)
+    if (sevenPct === null) {
+        return unavailable('usage-cache-fields-missing')
+    }
+    const sevenResets = asFiniteNumber(seven.resets_at)
+    if (sevenResets === null) {
         return unavailable('resets-at-missing')
     }
-
-    // Post-reset stale guard: a resets_at already in the past means the cache
-    // reflects a previous window (Claude Code only refreshes rate_limits on its own
-    // API responses). Treat as unavailable so the gate fails closed.
-    if (fiveResets <= nowEpoch) {
-        return unavailable('five-hour-window-reset')
-    }
+    // A past resets_at means the cache reflects a previous window: fail closed.
     if (sevenResets <= nowEpoch) {
         return unavailable('seven-day-window-reset')
     }
 
+    // The 5-hour window is optional (Decision 10): absent, expired or not reported
+    // for an hour reads as a fresh window. Present but malformed fails closed.
+    const fresh: WindowUsage = {utilizationPct: 0, resetsAtEpoch: nowEpoch + 5 * 3600}
+    let fiveHour = fresh
+    const five = cache.five_hour
+    if (five !== undefined && nowEpoch - capturedOf(five) <= STALE_CEILING_SECONDS) {
+        const fivePct = asFiniteNumber(five.used_percentage)
+        if (fivePct === null) {
+            return unavailable('usage-cache-fields-missing')
+        }
+        const fiveResets = asFiniteNumber(five.resets_at)
+        if (fiveResets === null) {
+            return unavailable('resets-at-missing')
+        }
+        if (fiveResets > nowEpoch) {
+            fiveHour = {utilizationPct: fivePct, resetsAtEpoch: fiveResets}
+        }
+    }
+
     return {
         kind: 'available',
-        fiveHour: {utilizationPct: fivePct, resetsAtEpoch: fiveResets},
+        fiveHour,
         sevenDay: {utilizationPct: sevenPct, resetsAtEpoch: sevenResets},
         capturedAt,
     }

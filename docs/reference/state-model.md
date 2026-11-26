@@ -30,7 +30,7 @@ of another version cannot be read; `state --list` skips it with a warning.
 | `branch`, `worktree`                              | Feature branch `factory/<issue>-<id>` and its worktree `.claude/worktrees/feature-<id>`.                                            |
 | `base_branch`, `remote`                           | Resolved base branch and remote (`origin`).                                                                                         |
 | `ship_mode`                                       | `live`, `no-ship` or `local`.                                                                                                       |
-| `debug`, `e2e`, `ignore_quota`                    | Creation flags.                                                                                                                     |
+| `debug`, `e2e`, `ignore_quota`                    | Creation flags; `resume --ignore-quota` also sets `ignore_quota`.                                                                   |
 | `owner_session`                                   | Claude Code session currently driving the run.                                                                                      |
 | `spec`, `spec_digest`                             | Frozen spec snapshot and its digest; a mismatch makes the run unreadable.                                                           |
 | `status`, `stop_reason`, `wait_since`             | Lifecycle (below).                                                                                                                  |
@@ -45,6 +45,7 @@ of another version cannot be read; `state --list` skips it with a warning.
 | `feedback`                                        | Repair feedback carried into the next producer brief.                                                                               |
 | `rejections`                                      | Per-role rejection reasons since the last accepted result.                                                                          |
 | `transient_failures`                              | Consecutive transient infrastructure failures.                                                                                      |
+| `flaky_head`                                      | HEAD at which a flaky test was last seen; a second flake at the same HEAD is a failure.                                             |
 | `final_pass`                                      | The scheduled repair is its scope's last pass; its producer runs on Opus.                                                           |
 | `rereview`                                        | `{boundary, base, claims}` for a repair's scoped re-review.                                                                         |
 | `claims`, `confirmed_claims`, `after_confirm`     | Review claims awaiting confirmation, confirmed blockers, and the review boundary (also the boundary a scheduled repair returns to). |
@@ -85,6 +86,12 @@ or retired; a failed removal is audited and does not block the run.
 
 While any role's staged file is missing, `next-action` returns `wait` and never
 dispatches the attempt twice. Any driver may consume a finished attempt.
+
+An attempt older than `run.attemptTimeoutMinutes` (default 90) with a role still
+missing parks the run as `environment`, naming the attempt, the missing roles and
+the dispatch time; once the agent has stopped, `resume --recover` continues. No
+repair pass is spent. Re-issuing a role (a rejected result, or a partial panel's
+`redispatch`) refreshes `issued_at`.
 
 ## Agent results
 
@@ -167,18 +174,31 @@ checkpoint (`accepted_sha`), so commits made before the repair are judged with t
 restarted task instead of forming its baseline.
 
 Transient failures (git fetch and push, `gh` PR and check calls, worktree
-provisioning, and flaky tests) set `status: waiting` with an `environment` stop reason and return a
-wait of `60 * 2^(n-1)` seconds for the nth consecutive failure (60, 120, 240, 480;
-about 15 minutes in total). The fifth consecutive failure parks the run. A clean call resets
-the count.
+provisioning, unavailable quota readings, and a first flaky test) set `status: waiting`
+with an `environment` stop reason and return a wait of `60 * 2^(n-1)` seconds for the
+nth consecutive failure (60, 120, 240, 480; about 15 minutes in total). The fifth
+consecutive failure parks the run. A clean call resets the count.
+
+An authentication failure (`Authentication failed`, `Permission denied (publickey)`,
+`could not read Username`, `HTTP 401`, `gh auth login`, `Repository not found`) or an
+install whose lockfile does not match `package.json` (`ERR_PNPM_…LOCKFILE`, or
+`npm ci`'s "can only install packages when your package.json and package-lock.json …
+are in sync") parks `environment` at once with the remedy; waiting cannot fix
+either. `HTTP 403` stays transient, because GitHub uses it for rate limits.
 
 A flaky test is a native Vitest test-gate failure, with executed tests, on an
 expected-green tree (any check stage except `tests`, or the `tests` baseline while
 HEAD equals `task_base_sha`) whose failing files (Vitest `FAIL  <file>` rows) pass
-when rerun alone. The wait reason is
-`flaky tests: <files> failed, then passed on rerun`, and the whole check is retried.
-A failure that repeats on rerun spends a repair pass. Contract-command test gates
-are not rerun.
+when rerun alone. The first flake at a HEAD records `flaky_head` and waits with
+`flaky tests: <files> failed, then passed on rerun`. A second flake at the same HEAD
+is an ordinary failure: it spends a repair pass, with feedback that these tests fail
+in the full suite and pass alone (order dependency or shared state). A flake at a
+new HEAD waits again, and a passing check clears `flaky_head`. A failure that
+repeats on rerun spends a repair pass. Contract-command test gates are not rerun.
+
+At the `tests` stage, a `done` result whose commits since `task_base_sha` are not
+all tagged test-only parks the run as `producer` at once: the test-writer cannot
+undo an implementation commit, so a repair pass would only spend budget.
 
 ## Delivery
 

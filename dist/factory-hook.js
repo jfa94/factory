@@ -6783,11 +6783,16 @@ var GitSchema = external_exports.object({
    */
   rollupCiWaitMinutes: external_exports.number().int().positive().default(30)
 }).default({});
+var RunSchema = external_exports.object({
+  /** Minutes a dispatched attempt may lack a result before the run parks as `environment`. */
+  attemptTimeoutMinutes: external_exports.number().int().positive().default(90)
+}).default({});
 var ConfigSchema = external_exports.object({
   quality: QualitySchema,
   quota: QuotaSchema,
   spec: SpecSchema,
-  git: GitSchema
+  git: GitSchema,
+  run: RunSchema
 }).default({});
 
 // src/config/load.ts
@@ -7047,6 +7052,8 @@ var FeatureRunSchema = external_exports.object({
     "cancelled"
   ]),
   wait_since: external_exports.string().optional(),
+  /** HEAD of the last flaky check; a second flake there is a failure. */
+  flaky_head: ShaSchema.optional(),
   stop_reason: external_exports.object({
     kind: external_exports.enum([
       "operator",

@@ -35,6 +35,8 @@ const LOCKFILE_INSTALL: readonly (readonly [string, string])[] = [
 export interface ProvisionRunResult {
     readonly code: number | null
     readonly stderr: string
+    /** pnpm prints its install errors here, not on stderr. */
+    readonly stdout?: string
 }
 
 /** Args to {@link provisionWorktree}. */
@@ -59,7 +61,7 @@ async function defaultRun(command: string, cwd: string): Promise<ProvisionRunRes
     // The command is trusted — operator `quality.setupCommand` or a fixed
     // lockfile-install string — so the `shell` escape hatch is acceptable here.
     const r = await exec(command, [], {cwd, shell: true, timeoutMs: INSTALL_TIMEOUT_MS})
-    return {code: r.code, stderr: r.stderr}
+    return {code: r.code, stderr: r.stderr, stdout: r.stdout}
 }
 
 /**
@@ -102,7 +104,10 @@ export async function provisionWorktree(args: ProvisionWorktreeArgs): Promise<vo
     log.info(`provisioning worktree: ${command} (cwd=${args.path})`)
     const res = await run(command, args.path)
     if (res.code !== 0) {
-        const detail = res.stderr.trim()
+        const detail = [res.stdout ?? '', res.stderr]
+            .map((text) => text.trim())
+            .filter(Boolean)
+            .join('\n')
         throw new Error(
             `worktree provisioning failed: \`${command}\` exited ${res.code ?? 'null'} in ${args.path}` +
                 (detail.length > 0 ? `\n${detail}` : '')
