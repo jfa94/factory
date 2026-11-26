@@ -1683,6 +1683,37 @@ var log = createLogger("factory");
 // src/shared/exec.ts
 import { spawn } from "node:child_process";
 var DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
+var KILL_GRACE_MS = 2e3;
+var GROUPS = process.platform !== "win32";
+var liveGroups = /* @__PURE__ */ new Set();
+var handlersInstalled = false;
+function killGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+  }
+}
+function installParentHandlers() {
+  if (handlersInstalled) {
+    return;
+  }
+  handlersInstalled = true;
+  process.on("exit", () => {
+    for (const pid of liveGroups) {
+      killGroup(pid, "SIGKILL");
+    }
+  });
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    const onSignal = () => {
+      for (const pid of liveGroups) {
+        killGroup(pid, "SIGTERM");
+      }
+      process.removeListener(sig, onSignal);
+      process.kill(process.pid, sig);
+    };
+    process.on(sig, onSignal);
+  }
+}
 function exec(command, args = [], opts = {}) {
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
   return new Promise((resolve3, reject) => {
@@ -1690,9 +1721,43 @@ function exec(command, args = [], opts = {}) {
       cwd: opts.cwd,
       env: opts.envMode === "replace" ? opts.env ?? {} : opts.env ? { ...process.env, ...opts.env } : process.env,
       shell: opts.shell ?? false,
-      timeout: opts.timeoutMs,
-      killSignal: opts.killSignal ?? "SIGTERM"
+      stdio: [opts.input === void 0 ? "ignore" : "pipe", "pipe", "pipe"],
+      detached: GROUPS
     });
+    const pid = child.pid;
+    if (GROUPS && pid !== void 0) {
+      installParentHandlers();
+      liveGroups.add(pid);
+    }
+    let timedOut = false;
+    let termTimer;
+    let killTimer;
+    const kill = (signal) => {
+      if (GROUPS && pid !== void 0) {
+        killGroup(pid, signal);
+      } else {
+        child.kill(signal);
+      }
+    };
+    if (opts.timeoutMs !== void 0) {
+      termTimer = setTimeout(() => {
+        timedOut = true;
+        kill("SIGTERM");
+        killTimer = setTimeout(() => {
+          kill("SIGKILL");
+        }, KILL_GRACE_MS);
+      }, opts.timeoutMs);
+    }
+    const cleanup = () => {
+      clearTimeout(termTimer);
+      clearTimeout(killTimer);
+      if (pid !== void 0) {
+        if (timedOut && GROUPS) {
+          killGroup(pid, "SIGKILL");
+        }
+        liveGroups.delete(pid);
+      }
+    };
     const outChunks = [];
     const errChunks = [];
     let outLen = 0;
@@ -1706,7 +1771,7 @@ function exec(command, args = [], opts = {}) {
       settled = true;
       reject(err);
     };
-    child.stdout.on("data", (c) => {
+    child.stdout?.on("data", (c) => {
       const remaining = maxBuffer - outLen;
       if (remaining <= 0) {
         truncated = true;
@@ -1721,7 +1786,7 @@ function exec(command, args = [], opts = {}) {
         outLen += c.length;
       }
     });
-    child.stderr.on("data", (c) => {
+    child.stderr?.on("data", (c) => {
       const remaining = maxBuffer - errLen;
       if (remaining <= 0) {
         truncated = true;
@@ -1736,21 +1801,34 @@ function exec(command, args = [], opts = {}) {
         errLen += c.length;
       }
     });
-    child.on("error", settleReject);
+    child.on("error", (err) => {
+      cleanup();
+      settleReject(err);
+    });
     child.on("close", (code, signal) => {
+      cleanup();
       if (settled) {
         return;
       }
       settled = true;
+      let stderr = Buffer.concat(errChunks).toString("utf8");
+      if (timedOut) {
+        const line = `${command} timed out after ${(opts.timeoutMs ?? 0) / 1e3} s`;
+        stderr = stderr.length === 0 || stderr.endsWith("\n") ? `${stderr}${line}
+` : `${stderr}
+${line}
+`;
+      }
       resolve3({
         stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: Buffer.concat(errChunks).toString("utf8"),
+        stderr,
         code,
         signal: signal ?? null,
-        truncated
+        truncated,
+        ...timedOut ? { timedOut: true } : {}
       });
     });
-    if (opts.input !== void 0) {
+    if (opts.input !== void 0 && child.stdin) {
       child.stdin.on("error", (err) => {
         if (err.code === "EPIPE") {
           return;

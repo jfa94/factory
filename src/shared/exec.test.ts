@@ -82,6 +82,51 @@ describe('exec', () => {
     })
 })
 
+describe('exec stdin and timeouts', () => {
+    it('closes stdin when no input is given, so a reader gets EOF', async () => {
+        const r = await exec(
+            NODE,
+            ['-e', "process.stdin.on('data',()=>{}).on('end',()=>process.stdout.write('eof'))"],
+            {
+                timeoutMs: 10_000,
+            }
+        )
+        expect(r.stdout).toBe('eof')
+        expect(r.timedOut).toBeUndefined()
+    })
+
+    it.skipIf(process.platform === 'win32')(
+        'kills the whole process group on timeout, grandchild included',
+        async () => {
+            const r = await exec('sh', ['-c', 'sleep 30 & echo $!; wait'], {timeoutMs: 300})
+            expect(r.timedOut).toBe(true)
+            const grandchild = Number(r.stdout.trim())
+            expect(Number.isInteger(grandchild) && grandchild > 0).toBe(true)
+            expect(() => process.kill(grandchild, 0)).toThrow()
+        }
+    )
+
+    it('appends a timed-out line naming the command to stderr', async () => {
+        const r = await exec(NODE, ['-e', "process.stderr.write('partial');setTimeout(()=>{},30000)"], {timeoutMs: 200})
+        expect(r.timedOut).toBe(true)
+        expect(r.code).toBeNull()
+        expect(r.stderr).toBe(`partial\n${NODE} timed out after 0.2 s\n`)
+    })
+
+    it('leaves no timer behind: a script awaiting exec with a long timeout exits promptly', async () => {
+        const script =
+            `import {exec} from ${JSON.stringify(new URL('./exec.ts', import.meta.url).pathname)};` +
+            `await exec(process.execPath, ['-e', ''], {timeoutMs: 600000});`
+        const started = Date.now()
+        const r = await exec(NODE, ['--experimental-strip-types', '--input-type=module', '-e', script], {
+            timeoutMs: 20_000,
+        })
+        expect(r.timedOut).toBeUndefined()
+        expect(r.code).toBe(0)
+        expect(Date.now() - started).toBeLessThan(15_000)
+    })
+})
+
 describe('execOrThrow', () => {
     it('resolves on success', async () => {
         const r = await execOrThrow(NODE, ['-e', "process.stdout.write('ok')"])

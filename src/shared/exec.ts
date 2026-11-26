@@ -31,6 +31,8 @@ export interface ExecResult {
      * instead of silently mis-parsing a clipped payload.
      */
     truncated: boolean
+    /** True only when `timeoutMs` fired and the child's process group was killed. */
+    timedOut?: boolean
 }
 
 /** Options for {@link exec}. */
@@ -46,12 +48,10 @@ export interface ExecOptions {
      * without handing it the parent's full environment (secrets, tokens, ...).
      */
     envMode?: 'merge' | 'replace' | undefined
-    /** String/buffer piped to the child's stdin. */
+    /** String/buffer piped to the child's stdin. Without it stdin is closed. */
     input?: string | Uint8Array
-    /** Hard timeout in ms; the child is killed with `killSignal` on expiry. */
+    /** Hard timeout in ms; on expiry the child's whole process group is killed. */
     timeoutMs?: number
-    /** Signal used to kill on timeout (default SIGTERM). */
-    killSignal?: NodeJS.Signals
     /** Max bytes captured per stream before truncation (default 16 MiB). */
     maxBuffer?: number
     /**
@@ -62,6 +62,43 @@ export interface ExecOptions {
 }
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024
+const KILL_GRACE_MS = 2000
+const GROUPS = process.platform !== 'win32'
+
+// Children lead their own process group, so the terminal's Ctrl-C no longer
+// reaches them; the parent forwards its own death to every live group instead.
+const liveGroups = new Set<number>()
+let handlersInstalled = false
+
+function killGroup(pid: number, signal: NodeJS.Signals): void {
+    try {
+        process.kill(-pid, signal)
+    } catch {
+        /* group already gone */
+    }
+}
+
+function installParentHandlers(): void {
+    if (handlersInstalled) {
+        return
+    }
+    handlersInstalled = true
+    process.on('exit', () => {
+        for (const pid of liveGroups) {
+            killGroup(pid, 'SIGKILL')
+        }
+    })
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+        const onSignal = (): void => {
+            for (const pid of liveGroups) {
+                killGroup(pid, 'SIGTERM')
+            }
+            process.removeListener(sig, onSignal)
+            process.kill(process.pid, sig)
+        }
+        process.on(sig, onSignal)
+    }
+}
 
 /**
  * Spawn `command` with `args`, capture stdout/stderr, resolve with an
@@ -76,9 +113,44 @@ export function exec(command: string, args: readonly string[] = [], opts: ExecOp
             cwd: opts.cwd,
             env: opts.envMode === 'replace' ? (opts.env ?? {}) : opts.env ? {...process.env, ...opts.env} : process.env,
             shell: opts.shell ?? false,
-            timeout: opts.timeoutMs,
-            killSignal: opts.killSignal ?? 'SIGTERM',
+            stdio: [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+            detached: GROUPS,
         })
+        const pid = child.pid
+        if (GROUPS && pid !== undefined) {
+            installParentHandlers()
+            liveGroups.add(pid)
+        }
+
+        let timedOut = false
+        let termTimer: NodeJS.Timeout | undefined
+        let killTimer: NodeJS.Timeout | undefined
+        const kill = (signal: NodeJS.Signals): void => {
+            if (GROUPS && pid !== undefined) {
+                killGroup(pid, signal)
+            } else {
+                child.kill(signal)
+            }
+        }
+        if (opts.timeoutMs !== undefined) {
+            termTimer = setTimeout(() => {
+                timedOut = true
+                kill('SIGTERM')
+                killTimer = setTimeout(() => {
+                    kill('SIGKILL')
+                }, KILL_GRACE_MS)
+            }, opts.timeoutMs)
+        }
+        const cleanup = (): void => {
+            clearTimeout(termTimer)
+            clearTimeout(killTimer)
+            if (pid !== undefined) {
+                if (timedOut && GROUPS) {
+                    killGroup(pid, 'SIGKILL')
+                }
+                liveGroups.delete(pid)
+            }
+        }
 
         const outChunks: Buffer[] = []
         const errChunks: Buffer[] = []
@@ -98,7 +170,7 @@ export function exec(command: string, args: readonly string[] = [], opts: ExecOp
         // Clip each stream to exactly `maxBuffer` bytes (slice the chunk that crosses
         // the cap, don't admit it whole) and record that truncation happened so the
         // caller can react instead of silently parsing a clipped payload.
-        child.stdout.on('data', (c: Buffer) => {
+        child.stdout?.on('data', (c: Buffer) => {
             const remaining = maxBuffer - outLen
             if (remaining <= 0) {
                 truncated = true
@@ -113,7 +185,7 @@ export function exec(command: string, args: readonly string[] = [], opts: ExecOp
                 outLen += c.length
             }
         })
-        child.stderr.on('data', (c: Buffer) => {
+        child.stderr?.on('data', (c: Buffer) => {
             const remaining = maxBuffer - errLen
             if (remaining <= 0) {
                 truncated = true
@@ -129,23 +201,33 @@ export function exec(command: string, args: readonly string[] = [], opts: ExecOp
             }
         })
 
-        child.on('error', settleReject)
+        child.on('error', (err) => {
+            cleanup()
+            settleReject(err)
+        })
 
         child.on('close', (code, signal) => {
+            cleanup()
             if (settled) {
                 return
             }
             settled = true
+            let stderr = Buffer.concat(errChunks).toString('utf8')
+            if (timedOut) {
+                const line = `${command} timed out after ${(opts.timeoutMs ?? 0) / 1000} s`
+                stderr = stderr.length === 0 || stderr.endsWith('\n') ? `${stderr}${line}\n` : `${stderr}\n${line}\n`
+            }
             resolve({
                 stdout: Buffer.concat(outChunks).toString('utf8'),
-                stderr: Buffer.concat(errChunks).toString('utf8'),
+                stderr,
                 code,
                 signal: signal ?? null,
                 truncated,
+                ...(timedOut ? {timedOut: true} : {}),
             })
         })
 
-        if (opts.input !== undefined) {
+        if (opts.input !== undefined && child.stdin) {
             child.stdin.on('error', (err: NodeJS.ErrnoException) => {
                 if (err.code === 'EPIPE') {
                     return
