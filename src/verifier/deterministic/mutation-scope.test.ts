@@ -79,4 +79,22 @@ describe('DefaultGitProbe.mutationScope (CI scope in a worktree)', () => {
         const scope = await new DefaultGitProbe().mutationScope(base, ['src'], {cwd: repo})
         expect(scope).toEqual(['src/new.ts:8-12'])
     })
+
+    it('keeps a non-ASCII file name as written, even with core.quotePath on', async () => {
+        repo = await mkdtemp(join(tmpdir(), 'factory-mutation-scope-'))
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.email', 't@example.com')
+        git('config', 'user.name', 't')
+        git('config', 'core.quotePath', 'true')
+        await put('src/keep.ts', lines(1))
+        git('add', '.')
+        git('commit', '-q', '-m', 'base')
+        const base = git('rev-parse', 'HEAD').trim()
+        await put('src/café.ts', lines(3))
+        git('add', '.')
+        git('commit', '-q', '-m', 'add')
+
+        const scope = await new DefaultGitProbe().mutationScope(base, ['src'], {cwd: repo})
+        expect(scope).toEqual(['src/café.ts'])
+    })
 })

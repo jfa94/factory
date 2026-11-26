@@ -160,87 +160,26 @@ describe('buildTargetDataDirRules', () => {
 })
 
 describe('mergeTargetSettings', () => {
-    it('from empty: sets only worktree.baseRef:head — no permissions, no statusLine', () => {
-        const {settings, changed} = mergeTargetSettings({})
-        expect(changed).toBe(true)
-        expect(settings).toEqual({worktree: {baseRef: 'head'}})
-    })
-
-    it("adds no allow rule and keeps the user's other keys", () => {
-        const existing = {
-            env: {MY_VAR: '1'},
-            permissions: {allow: ['Bash(docker:*)'], deny: ['Bash(rm -rf /)']},
-            worktree: {baseRef: 'fresh', other: 'keep-me'},
-            statusLine: {type: 'command', command: 'my-own-statusline'},
-        }
-        const {settings} = mergeTargetSettings(existing)
-
-        expect(settings.env).toEqual({MY_VAR: '1'})
-        expect(settings.permissions).toEqual({allow: ['Bash(docker:*)'], deny: ['Bash(rm -rf /)']})
-        const wt = settings.worktree as {baseRef: string; other: string}
-        expect(wt.baseRef).toBe('head')
-        expect(wt.other).toBe('keep-me')
-        expect(settings.statusLine).toEqual({type: 'command', command: 'my-own-statusline'})
+    it('adds nothing: an empty file stays empty, and baseRef is neither added nor removed', () => {
+        expect(mergeTargetSettings({})).toEqual({settings: {}, changed: false})
+        const existing = {worktree: {baseRef: 'head', other: 'keep-me'}, statusLine: {command: 'mine'}}
+        expect(mergeTargetSettings(existing)).toEqual({settings: existing, changed: false})
     })
 
     it('leaves factory entries an older scaffold committed in place (never removes them)', () => {
         const allow = ['Bash(factory:*)', 'Bash(npm:*)', `Read(${TILDE_BASE}/**)`]
-        const {settings, changed} = mergeTargetSettings({permissions: {allow}, worktree: {baseRef: 'head'}})
+        const {settings, changed} = mergeTargetSettings({permissions: {allow}})
         expect(changed).toBe(false)
         expect((settings.permissions as {allow: string[]}).allow).toEqual(allow)
     })
 
-    it('is a no-op on a committed file that keeps allow rules out (permissions.deny + baseRef:head)', () => {
-        const existing = {permissions: {deny: ['Read(.env)']}, worktree: {baseRef: 'head'}}
-        const {settings, changed} = mergeTargetSettings(existing)
-        expect(changed).toBe(false)
-        expect(settings).toEqual(existing)
-    })
-
-    it('is idempotent: merging an already-merged settings reports no change', () => {
-        const {settings: once} = mergeTargetSettings({})
-        const {changed} = mergeTargetSettings(once)
-        expect(changed).toBe(false)
-    })
-
     it('strips a dead path-form Write(...) rule an older scaffold baked, keeping bare Write', () => {
-        // Claude Code matches only Edit(path) rules for file-editing tools; a
-        // Write(path) rule is dead and triggers a session-start warning.
         const existing = {
             permissions: {allow: ['Write', `Write(${TILDE_BASE}/**)`, 'Write(/tmp/**)']},
         }
         const {settings, changed} = mergeTargetSettings(existing)
         expect(changed).toBe(true)
         expect((settings.permissions as {allow: string[]}).allow).toEqual(['Write'])
-    })
-
-    it('NEVER writes permissions.additionalDirectories — that entry belongs ONLY in settings.local.json', () => {
-        // additionalDirectories is always absolute (Claude Code never expands `~/`
-        // there), so it would leak $HOME/username into a COMMITTED file. The
-        // committed-file merge must not add one, nor touch an existing entry.
-        expect(mergeTargetSettings({}).settings).not.toHaveProperty('permissions')
-
-        const withStale = mergeTargetSettings({permissions: {additionalDirectories: ['/my/extra/dir']}}).settings
-        expect((withStale.permissions as {additionalDirectories?: unknown}).additionalDirectories).toEqual([
-            '/my/extra/dir',
-        ])
-    })
-
-    it('reports changed when baseRef was not yet head', () => {
-        const {changed, settings} = mergeTargetSettings({worktree: {baseRef: 'fresh'}})
-        expect(changed).toBe(true)
-        expect((settings.worktree as {baseRef: string}).baseRef).toBe('head')
-    })
-
-    it('REPLACES a non-object worktree value with a fresh {baseRef:head}', () => {
-        // The worktree value is not an object (a corrupt/hand-edited settings): it must
-        // be replaced wholesale, not merged onto. Covers the E3 fresh-object branch for
-        // every non-object shape (string / null / array).
-        for (const bad of ['foo', null, [1, 2]] as const) {
-            const {changed, settings} = mergeTargetSettings({worktree: bad})
-            expect(changed).toBe(true)
-            expect(settings.worktree).toEqual({baseRef: 'head'})
-        }
     })
 })
 
@@ -361,14 +300,10 @@ describe('mergeLocalSettings', () => {
 })
 
 describe('ensureTargetSettings', () => {
-    it('creates .claude/settings.json on a fresh repo and reports it created', async () => {
+    it('never creates the committed .claude/settings.json', async () => {
         const result = await ensureTargetSettings(opts())
-        expect(result.created).toBe(true)
-        expect(existsSync(settingsPath())).toBe(true)
-        const written = await readSettings()
-        // The committed file carries only baseRef: no allow rules, no
-        // additionalDirectories (both live ONLY in settings.local.json), no statusLine.
-        expect(written).toEqual({worktree: {baseRef: 'head'}})
+        expect(result.committed.changed).toBe(false)
+        expect(existsSync(settingsPath())).toBe(false)
     })
 
     it('creates the sibling .claude/settings.local.json with the ABSOLUTE additionalDirectories entry', async () => {
@@ -390,7 +325,7 @@ describe('ensureTargetSettings', () => {
         const raw = JSON.stringify({permissions: {deny: ['Read(.env)']}, worktree: {baseRef: 'head'}}, null, 4) + '\n'
         await writeFile(settingsPath(), raw, 'utf8')
         const result = await ensureTargetSettings(opts())
-        expect(result.changed).toBe(false)
+        expect(result.committed.changed).toBe(false)
         expect(await readFile(settingsPath(), 'utf8')).toBe(raw)
         expect((await readLocalSettings()).permissions).toHaveProperty('allow')
     })
@@ -415,13 +350,12 @@ describe('ensureTargetSettings', () => {
     it('is idempotent on disk for BOTH files: a second run reports no change to either', async () => {
         await ensureTargetSettings(opts())
         const second = await ensureTargetSettings(opts())
-        expect(second.changed).toBe(false)
+        expect(second.committed.changed).toBe(false)
         expect(second.local.changed).toBe(false)
     })
 
     it('writes NO literal ${CLAUDE_PLUGIN_DATA} to disk on a fresh emit', async () => {
         await ensureTargetSettings(opts())
-        expect(await readFile(settingsPath(), 'utf8')).not.toContain('${CLAUDE_PLUGIN_DATA}')
         expect(await readFile(localSettingsPath(), 'utf8')).not.toContain('${CLAUDE_PLUGIN_DATA}')
     })
 
@@ -429,12 +363,11 @@ describe('ensureTargetSettings', () => {
         await mkdir(join(root, '.claude'), {recursive: true})
         await writeFile(
             settingsPath(),
-            JSON.stringify({statusLine: {command: 'mine'}, permissions: {allow: ['Bash(make:*)']}}),
+            JSON.stringify({statusLine: {command: 'mine'}, permissions: {allow: ['Bash(make:*)', 'Write(/tmp/**)']}}),
             'utf8'
         )
         const result = await ensureTargetSettings(opts())
-        expect(result.created).toBe(false)
-        expect(result.changed).toBe(true)
+        expect(result.committed.changed).toBe(true)
         const written = await readSettings()
         expect(written.statusLine).toEqual({command: 'mine'}) // untouched
         expect((written.permissions as {allow: string[]}).allow).toEqual(['Bash(make:*)']) // nothing added
@@ -443,23 +376,17 @@ describe('ensureTargetSettings', () => {
     it('is idempotent on disk: a second run reports no change', async () => {
         await ensureTargetSettings(opts())
         const second = await ensureTargetSettings(opts())
-        expect(second.created).toBe(false)
-        expect(second.changed).toBe(false)
+        expect(second.committed.changed).toBe(false)
     })
 
-    it('WARNS (not silently coerces) when an existing settings.json is valid JSON but not an object', async () => {
-        // A non-object settings.json (here a JSON array) is about to be REPLACED by the
-        // merged object — that destructive overwrite must be surfaced, not swallowed.
+    it('WARNS and leaves an existing settings.json alone when it is valid JSON but not an object', async () => {
         await mkdir(join(root, '.claude'), {recursive: true})
         await writeFile(settingsPath(), JSON.stringify(['not', 'an', 'object']), 'utf8')
         const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
         try {
             const result = await ensureTargetSettings(opts())
-            expect(result.created).toBe(false)
-            // The factory settings object replaced the array.
-            const written = await readSettings()
-            expect((written.worktree as {baseRef: string}).baseRef).toBe('head')
-            // The replacement warned, naming the path + that it's being replaced.
+            expect(result.committed.changed).toBe(false)
+            expect(JSON.parse(await readFile(settingsPath(), 'utf8'))).toEqual(['not', 'an', 'object'])
             const warned = spy.mock.calls.map((c) => String(c[0])).join('')
             expect(warned).toMatch(/not an object/i)
             expect(warned).toContain('settings.json')
@@ -497,7 +424,7 @@ describe('statusline in settings.local.json', () => {
         const local = await readLocalSettings()
         expect(local.statusLine).toEqual({type: 'command', command: OURS})
         expect(local.env).toEqual({FACTORY_DATA_DIR: DATA_DIR})
-        expect(await readSettings()).not.toHaveProperty('statusLine')
+        expect(existsSync(settingsPath())).toBe(false)
     })
 
     it("chains the local file's own statusline and keeps chaining it on a second run", async () => {

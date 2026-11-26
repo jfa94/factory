@@ -6,10 +6,10 @@
  * `/factory:run` in the scaffolded repo runs the CLI + agents WITHOUT a
  * permission prompt per call. It writes (or non-destructively MERGES into) TWO
  * files, split by what is safe to commit:
- *   - `.claude/settings.json` (COMMITTED): only forces `worktree.baseRef: "head"`
- *     (the staging-determinism invariant, Decision 12) and strips dead path-form
- *     `Write(...)` rules. It never gains allow rules: scaffold re-runs before every
- *     run, and repos that keep allow rules out of git had to remove them each time.
+ *   - `.claude/settings.json` (COMMITTED): never created; an existing one only has
+ *     dead path-form `Write(...)` rules stripped. It never gains allow rules: scaffold
+ *     re-runs before every run, and repos that keep allow rules out of git had to
+ *     remove them each time.
  *   - `.claude/settings.local.json` (GITIGNORED, per-machine): unions
  *     {@link targetBaseAllowlist} (package-manager tailored) + the baked, TILDE-form
  *     data-dir allow globs (from {@link buildTargetDataDirRules}) into
@@ -206,7 +206,9 @@ export interface EnsureFileResult extends MergeResult {
 }
 
 /** Result of {@link ensureTargetSettings} (the on-disk wrapper). */
-export interface EnsureResult extends EnsureFileResult {
+export interface EnsureResult {
+    /** The COMMITTED `.claude/settings.json`: rewritten only to strip dead rules, never created. */
+    readonly committed: {readonly path: string; readonly changed: boolean}
     /** The sibling, GITIGNORED `.claude/settings.local.json` (allow rules + additionalDirectories). */
     readonly local: EnsureFileResult
 }
@@ -221,10 +223,10 @@ function allowEntries(permissions: Record<string, unknown>): string[] {
 }
 
 /**
- * Force `worktree.baseRef:"head"` in `existing` (the COMMITTED `.claude/settings.json`)
- * and strip any dead path-form `Write(...)` allow rule an older scaffold baked
- * ({@link DEAD_WRITE_RULE} — bare `Write` is kept). Adds NO allow rule and removes
- * nothing else, so a committed file that keeps allow rules out stays untouched.
+ * Strip any dead path-form `Write(...)` allow rule an older scaffold baked into
+ * `existing` (the COMMITTED `.claude/settings.json`; {@link DEAD_WRITE_RULE} — bare
+ * `Write` is kept). Adds nothing and removes nothing else; an older scaffold's
+ * `worktree.baseRef` is left in place.
  * Pure: clones the input and never mutates it. Idempotent.
  *
  * Deliberately does NOT touch `permissions.additionalDirectories` — that entry is
@@ -244,17 +246,6 @@ export function mergeTargetSettings(existing: Record<string, unknown>): MergeRes
             settings.permissions.allow = keptAllow
             changed = true
         }
-    }
-
-    // worktree.baseRef: "head" — the staging-determinism invariant. Only mutate when
-    // baseRef is not already "head": bind the (possibly fresh) worktree object AND
-    // flip baseRef together inside the change branch, so an existing `{baseRef:"head"}`
-    // is a true no-op (no redundant self-assignment).
-    const worktree = isObject(settings.worktree) ? settings.worktree : {}
-    if (worktree.baseRef !== 'head') {
-        worktree.baseRef = 'head'
-        settings.worktree = worktree
-        changed = true
     }
 
     return {settings, changed}
@@ -349,19 +340,19 @@ async function readExistingSettings(path: string): Promise<Record<string, unknow
     log.warn(
         `${path} is valid JSON but not an object (${
             Array.isArray(parsed) ? 'array' : typeof parsed
-        }); replacing it with the factory settings object`
+        }); leaving it untouched`
     )
     return {}
 }
 
 /**
- * Read the target repo's `.claude/settings.json` + `.claude/settings.local.json`
- * (if any), merge the factory rules into each, and write back atomically. Creates
- * `.claude/` as needed. Idempotent: a second call reports `changed:false` on both
+ * Merge the factory rules into the target repo's `.claude/settings.local.json`
+ * (created as needed) and strip dead rules from an existing `.claude/settings.json`,
+ * writing atomically. Idempotent: a second call reports `changed:false` on both
  * and rewrites nothing.
  *
  * The split (Decision 17, corrected and amended 2026-11-13): `.claude/settings.json`
- * is COMMITTED (`worktree.baseRef` only, via {@link mergeTargetSettings});
+ * is COMMITTED (never created; only cleaned, via {@link mergeTargetSettings});
  * `.claude/settings.local.json` is GITIGNORED and per-machine (the allow-list, the
  * tilde-form data-dir globs and the absolute `additionalDirectories` entry, via
  * {@link mergeLocalSettings}) — Claude Code doesn't expand `~/` in
@@ -390,11 +381,11 @@ export async function ensureTargetSettings(opts: {
     const dir = join(opts.targetRoot, '.claude')
     const path = join(dir, 'settings.json')
     const localPath = join(dir, 'settings.local.json')
-    const created = !existsSync(path)
+    const committedExists = existsSync(path)
     const localCreated = !existsSync(localPath)
 
     const [existing, existingLocal, user] = await Promise.all([
-        readExistingSettings(path),
+        committedExists ? readExistingSettings(path) : Promise.resolve({}),
         readExistingSettings(localPath),
         readUserSettings(opts.home),
     ])
@@ -420,7 +411,7 @@ export async function ensureTargetSettings(opts: {
 
     // Write when creating OR when the merge altered something. A no-op merge of an
     // existing file leaves the file byte-for-byte untouched (idempotent on disk).
-    if (created || changed) {
+    if (committedExists && changed) {
         await writer.write(path, stringifyJson(settings))
     }
     if (localCreated || localChanged) {
@@ -428,10 +419,7 @@ export async function ensureTargetSettings(opts: {
     }
 
     return {
-        settings,
-        changed,
-        created,
-        path,
+        committed: {path, changed: committedExists && changed},
         local: {settings: localSettings, changed: localChanged, created: localCreated, path: localPath},
     }
 }

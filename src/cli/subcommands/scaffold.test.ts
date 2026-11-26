@@ -264,12 +264,8 @@ describe('runScaffold', () => {
         // additionalDirectories (Decision 17, corrected + 2026-11-13 amendment: allow
         // rules and the absolute data-dir entry live ONLY in the gitignored
         // settings.local.json).
-        expect(report.settings.created).toBe(true)
-        const settingsRaw = await readFile(join(root, '.claude', 'settings.json'), 'utf8')
-        expect(settingsRaw).not.toContain('${CLAUDE_PLUGIN_DATA}') // the bug we fixed
-        const settings = JSON.parse(settingsRaw) as Record<string, unknown>
-        expect(settings).toEqual({worktree: {baseRef: 'head'}})
-        expect(report.files_created).toContain('.claude/settings.json')
+        expect(existsSync(join(root, '.claude', 'settings.json'))).toBe(false)
+        expect(report.files_created).not.toContain('.claude/settings.json')
         // settings.local.json is gitignored — never listed as a committable file.
         expect(report.files_created).not.toContain('.claude/settings.local.json')
 
@@ -292,7 +288,7 @@ describe('runScaffold', () => {
         await mkdir(join(root, '.claude'), {recursive: true})
         await writeFile(
             join(root, '.claude', 'settings.json'),
-            JSON.stringify({statusLine: {command: 'mine'}, permissions: {allow: ['Bash(make:*)']}}),
+            JSON.stringify({statusLine: {command: 'mine'}, permissions: {allow: ['Bash(make:*)', 'Write(/x/**)']}}),
             'utf8'
         )
         const report = await runScaffold({
@@ -307,15 +303,13 @@ describe('runScaffold', () => {
             ghClient: new FakeGhClient({protection: {[BASE]: PROTECTED}}),
             provision: false,
         })
-        expect(report.settings.created).toBe(false)
-        expect(report.settings.changed).toBe(true)
         const settings = JSON.parse(await readFile(join(root, '.claude', 'settings.json'), 'utf8')) as Record<
             string,
             unknown
         >
         expect(settings.statusLine).toEqual({command: 'mine'}) // user's own kept
         expect((settings.permissions as {allow: string[]}).allow).toEqual(['Bash(make:*)']) // nothing added
-        expect(report.files_present).toContain('.claude/settings.json')
+        expect(report.files_updated).toContain('.claude/settings.json')
         const local = JSON.parse(await readFile(join(root, '.claude', 'settings.local.json'), 'utf8')) as {
             permissions: {allow: string[]}
         }
@@ -1649,7 +1643,13 @@ describe('runScaffold --dry-run', () => {
     it('writes nothing on a fresh repo and plans exactly what the real run writes', async () => {
         const before = await treeHashes(root)
         const recorder = new RecordingWriter()
-        await runScaffold(scaffoldOptions({writer: recorder, pluginVersion: '9.9.9'}))
+        const cap = captureStream(process.stderr)
+        try {
+            await runScaffold(scaffoldOptions({writer: recorder, pluginVersion: '9.9.9'}))
+        } finally {
+            cap.restore()
+        }
+        expect(cap.read()).not.toMatch(/\bwrote\b/)
         expect(await treeHashes(root)).toEqual(before)
         const planned = await plannedChanges(recorder)
         expect(await describePlan(root, recorder)).toMatch(/^create \.factory\/gates\.json$/m)

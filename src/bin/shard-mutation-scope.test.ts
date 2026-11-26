@@ -99,6 +99,8 @@ describe('mutation scope computation', () => {
             path === 'app/quarantined.ts' ? '// Stryker disable all: debt\n' : 'export const ok = true\n'
         const diffGit = (args: readonly string[]): string => {
             expect(args).toEqual([
+                '-c',
+                'core.quotePath=false',
                 'diff',
                 '-U0',
                 '--diff-filter=AMR',
@@ -115,6 +117,8 @@ describe('mutation scope computation', () => {
 
         const fullGit = (args: readonly string[]): string => {
             expect(args).toEqual([
+                '-c',
+                'core.quotePath=false',
                 'ls-files',
                 '--',
                 ':(glob)app/**/*.ts',

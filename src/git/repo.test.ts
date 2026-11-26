@@ -10,51 +10,52 @@
  * conflict or a no-explicit/no-origin dead end.
  */
 import {describe, it, expect} from 'vitest'
+import fc from 'fast-check'
 import {parseRemoteUrl, resolveRepo, validateRepoSlug} from './repo.js'
 import {FakeGitClient} from './fakes.js'
 import {isUsageError} from '../shared/usage-error.js'
 
 describe('parseRemoteUrl', () => {
     it('parses the scp-like SSH form, stripping .git', () => {
-        expect(parseRemoteUrl('git@github.com:acme/widgets.git')).toBe('acme/widgets')
+        expect(parseRemoteUrl('git@github.com:acme/widgets.git')?.slug).toBe('acme/widgets')
     })
 
     it('parses the scp-like SSH form without a .git suffix', () => {
-        expect(parseRemoteUrl('git@github.com:acme/widgets')).toBe('acme/widgets')
+        expect(parseRemoteUrl('git@github.com:acme/widgets')?.slug).toBe('acme/widgets')
     })
 
     it('parses the HTTPS form, stripping .git', () => {
-        expect(parseRemoteUrl('https://github.com/acme/widgets.git')).toBe('acme/widgets')
+        expect(parseRemoteUrl('https://github.com/acme/widgets.git')?.slug).toBe('acme/widgets')
     })
 
     it('parses the HTTPS form without a .git suffix and a trailing slash', () => {
-        expect(parseRemoteUrl('https://github.com/acme/widgets/')).toBe('acme/widgets')
+        expect(parseRemoteUrl('https://github.com/acme/widgets/')?.slug).toBe('acme/widgets')
     })
 
     it('parses an HTTPS URL carrying credentials and a port', () => {
-        expect(parseRemoteUrl('https://user:token@github.com:443/acme/widgets.git')).toBe('acme/widgets')
+        expect(parseRemoteUrl('https://user:token@github.com:443/acme/widgets.git')?.slug).toBe('acme/widgets')
     })
 
     it('parses the ssh:// URL form (with a port)', () => {
-        expect(parseRemoteUrl('ssh://git@github.com:22/acme/widgets.git')).toBe('acme/widgets')
+        expect(parseRemoteUrl('ssh://git@github.com:22/acme/widgets.git')?.slug).toBe('acme/widgets')
     })
 
     it('parses the git:// protocol form', () => {
-        expect(parseRemoteUrl('git://github.com/acme/widgets.git')).toBe('acme/widgets')
+        expect(parseRemoteUrl('git://github.com/acme/widgets.git')?.slug).toBe('acme/widgets')
     })
 
     it('collapses a nested subgroup path to the LAST two segments (owner/name)', () => {
         // GitLab-style group/subgroup/project → owner = the immediate parent group.
-        expect(parseRemoteUrl('https://gitlab.com/group/subgroup/widgets.git')).toBe('subgroup/widgets')
-        expect(parseRemoteUrl('git@gitlab.com:group/subgroup/widgets.git')).toBe('subgroup/widgets')
+        expect(parseRemoteUrl('https://gitlab.com/group/subgroup/widgets.git')?.slug).toBe('subgroup/widgets')
+        expect(parseRemoteUrl('git@gitlab.com:group/subgroup/widgets.git')?.slug).toBe('subgroup/widgets')
     })
 
     it('tolerates trailing whitespace/newline (git CLI output)', () => {
-        expect(parseRemoteUrl('git@github.com:acme/widgets.git\n')).toBe('acme/widgets')
+        expect(parseRemoteUrl('git@github.com:acme/widgets.git\n')?.slug).toBe('acme/widgets')
     })
 
     it('strips a trailing .git suffix case-insensitively', () => {
-        expect(parseRemoteUrl('https://github.com/acme/widgets.GIT')).toBe('acme/widgets')
+        expect(parseRemoteUrl('https://github.com/acme/widgets.GIT')?.slug).toBe('acme/widgets')
     })
 
     it('returns null for an unparseable / single-segment URL', () => {
@@ -62,6 +63,46 @@ describe('parseRemoteUrl', () => {
         expect(parseRemoteUrl('not-a-url')).toBeNull()
         expect(parseRemoteUrl('https://github.com/onlyowner')).toBeNull()
         expect(parseRemoteUrl('git@github.com:onlyowner.git')).toBeNull()
+    })
+})
+
+describe('parseRemoteUrl host', () => {
+    it('returns the lower-cased host without user or port, and flags SSH forms', () => {
+        expect(parseRemoteUrl('git@GitHub.com:acme/widgets.git')).toEqual({
+            slug: 'acme/widgets',
+            host: 'github.com',
+            ssh: true,
+        })
+        expect(parseRemoteUrl('https://user:t@ghe.corp:8443/acme/widgets')).toEqual({
+            slug: 'acme/widgets',
+            host: 'ghe.corp',
+            ssh: false,
+        })
+        expect(parseRemoteUrl('ssh://git@gitlab.com:22/acme/widgets.git')).toEqual({
+            slug: 'acme/widgets',
+            host: 'gitlab.com',
+            ssh: true,
+        })
+        expect(parseRemoteUrl('git://example.org/acme/widgets')?.host).toBe('example.org')
+    })
+
+    it('round-trips slug and host for every URL form (property)', () => {
+        const seg = fc.stringMatching(/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,15}$/).filter((x) => !/\.git$/i.test(x))
+        const label = fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,10}$/)
+        const host = fc.array(label, {minLength: 2, maxLength: 3}).map((l) => l.join('.'))
+        const form = fc.constantFrom(
+            (h: string, s: string) => [`git@${h}:${s}.git`, true] as const,
+            (h: string, s: string) => [`https://${h}/${s}`, false] as const,
+            (h: string, s: string) => [`https://u:tok@${h}:443/${s}.git/`, false] as const,
+            (h: string, s: string) => [`ssh://git@${h}:22/${s}.git`, true] as const,
+            (h: string, s: string) => [`git://${h}/${s}.git`, false] as const
+        )
+        fc.assert(
+            fc.property(seg, seg, host, form, (owner, name, h, make) => {
+                const [url, ssh] = make(h, `${owner}/${name}`)
+                expect(parseRemoteUrl(url)).toEqual({slug: `${owner}/${name}`, host: h, ssh})
+            })
+        )
     })
 })
 
@@ -207,6 +248,30 @@ describe('resolveRepo', () => {
             git.setRemoteUrl('origin', badUrl)
             await expect(resolveRepo({cwd: '/repo', gitClient: git})).rejects.toThrow(/owner.*name/i)
         }
+    })
+
+    it('an https remote on another host fails naming the host, --repo and GH_HOST', async () => {
+        const git = new FakeGitClient()
+        git.setRemoteUrl('origin', 'https://gitlab.com/acme/widgets.git')
+        await expect(resolveRepo({cwd: '/repo', gitClient: git, ghHost: ''})).rejects.toThrow(
+            /gitlab\.com.*--repo.*GH_HOST/
+        )
+        // an explicit override is trusted, as for any non-derivable remote
+        await expect(resolveRepo({explicit: 'acme/other', cwd: '/repo', gitClient: git, ghHost: ''})).resolves.toBe(
+            'acme/other'
+        )
+    })
+
+    it('an https remote on $GH_HOST derives normally', async () => {
+        const git = new FakeGitClient()
+        git.setRemoteUrl('origin', 'https://GHE.corp/acme/widgets.git')
+        await expect(resolveRepo({cwd: '/repo', gitClient: git, ghHost: 'ghe.corp'})).resolves.toBe('acme/widgets')
+    })
+
+    it('an SSH remote on another host still derives (possible github.com alias)', async () => {
+        const git = new FakeGitClient()
+        git.setRemoteUrl('origin', 'git@gh-work:acme/widgets.git')
+        await expect(resolveRepo({cwd: '/repo', gitClient: git, ghHost: ''})).resolves.toBe('acme/widgets')
     })
 
     it('a remote-url probe that throws (not-a-git-repo) is treated as not-derivable', async () => {

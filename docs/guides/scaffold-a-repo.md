@@ -97,12 +97,12 @@ This is idempotent. It:
   keeps them byte-identical to their templates. The seeded `eslint.config.mjs`
   likewise ignores `.claude/**` (agent worktrees), `.stryker-tmp/**` (mutation
   sandboxes) and `.github/scripts/**` (the generated bundle);
-- emits / idempotently merges TWO target settings files, split by what is safe to
+- emits / idempotently merges the target settings, split by what is safe to
   commit:
-    - `.claude/settings.json` (**committed**): only `worktree.baseRef:"head"`. It
-      never gains allow rules or `additionalDirectories`. Factory allow rules an older
-      scaffold wrote here are left alone; delete them by hand if you want, scaffold no
-      longer re-adds them.
+    - `.claude/settings.json` (**committed**): never created. In an existing file
+      scaffold only strips dead path-form `Write(...)` rules; it never adds allow rules
+      or `additionalDirectories`. Factory allow rules or a `worktree.baseRef` key an
+      older scaffold wrote here are left alone; delete them by hand if you want.
     - `.claude/settings.local.json` (**gitignored**, per-machine): the factory
       allow-list (`Bash(pnpm:*)` in a pnpm repo, `Bash(npm:*)`/`Bash(npx:*)`
       otherwise) + `Read|Edit(<data-dir>/**)` rules (tilde form when the data dir is

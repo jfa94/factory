@@ -197,6 +197,9 @@ function assertRoots(roots: readonly string[]): void {
     }
 }
 
+// Unquoted paths: with quotePath on, git octal-escapes non-ASCII names in diff headers and lists.
+const RAW_PATHS = ['-c', 'core.quotePath=false']
+
 function pathspecs(roots: readonly string[]): string[] {
     assertRoots(roots)
     // :(glob) makes ** match zero dirs too, so top-level `<root>/x.ts` is included.
@@ -213,7 +216,7 @@ export function diffScope(
     if (baseRef === '') {
         throw new Error('diff mode requires a base ref')
     }
-    const diff = git(['diff', '-U0', '--diff-filter=AMR', `${baseRef}...HEAD`, '--', ...pathspecs(roots)])
+    const diff = git([...RAW_PATHS, 'diff', '-U0', '--diff-filter=AMR', `${baseRef}...HEAD`, '--', ...pathspecs(roots)])
     return filterMutablePatterns(parseDiffToRanges(diff), readText, excluded)
 }
 
@@ -223,7 +226,7 @@ export function fullScope(
     readText?: ReadText,
     excluded?: ReadonlySet<string>
 ): string[] {
-    const files = git(['ls-files', '--', ...pathspecs(roots)])
+    const files = git([...RAW_PATHS, 'ls-files', '--', ...pathspecs(roots)])
     return parseFullFileList(files, readText, excluded)
 }
 

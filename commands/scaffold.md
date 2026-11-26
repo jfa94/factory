@@ -68,8 +68,7 @@ This is idempotent. It:
   `bun.lock` without a pnpm or npm lockfile, and a `pnpm-lock.yaml` whose `package.json` has no
   `packageManager: "pnpm@…"` field (`corepack use pnpm@<version>` adds it);
 - guarantees the `.gitignore` entries that keep factory state un-committed;
-- emits (or non-destructively MERGES into) the target repo's committed `.claude/settings.json`
-  (only `worktree.baseRef:"head"`) and its gitignored `.claude/settings.local.json` (the factory
+- emits (or non-destructively MERGES into) the target repo's gitignored `.claude/settings.local.json` (the factory
   permission allow-list: the `factory` CLI, git/gh, the repo's package manager, the agent tools,
   the data dir) so an interactive `/factory:run` in this repo runs without a permission prompt
   per call. Factory allow rules an older scaffold put in the committed file are left alone; you

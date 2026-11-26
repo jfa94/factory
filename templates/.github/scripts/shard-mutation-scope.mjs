@@ -173,6 +173,7 @@ function assertRoots(roots) {
     throw new Error("mutation roots must be non-empty relative directory paths");
   }
 }
+var RAW_PATHS = ["-c", "core.quotePath=false"];
 function pathspecs(roots) {
   assertRoots(roots);
   return roots.flatMap((root) => [`:(glob)${root}/**/*.ts`, `:(glob)${root}/**/*.tsx`]);
@@ -181,11 +182,11 @@ function diffScope(baseRef, roots, git = defaultGit, readText, excluded) {
   if (baseRef === "") {
     throw new Error("diff mode requires a base ref");
   }
-  const diff = git(["diff", "-U0", "--diff-filter=AMR", `${baseRef}...HEAD`, "--", ...pathspecs(roots)]);
+  const diff = git([...RAW_PATHS, "diff", "-U0", "--diff-filter=AMR", `${baseRef}...HEAD`, "--", ...pathspecs(roots)]);
   return filterMutablePatterns(parseDiffToRanges(diff), readText, excluded);
 }
 function fullScope(roots, git = defaultGit, readText, excluded) {
-  const files = git(["ls-files", "--", ...pathspecs(roots)]);
+  const files = git([...RAW_PATHS, "ls-files", "--", ...pathspecs(roots)]);
   return parseFullFileList(files, readText, excluded);
 }
 function shardScope(patterns) {

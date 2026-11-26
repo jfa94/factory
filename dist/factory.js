@@ -6899,21 +6899,29 @@ var DefaultGitClient = class {
 };
 
 // src/git/repo.ts
+var log5 = createLogger("git");
 function parseRemoteUrl(url) {
   const trimmed = url.trim();
   if (trimmed.length === 0) {
     return null;
   }
   let path3;
-  const scp = /^[^/@]+@[^/:]+:(.+)$/.exec(trimmed);
+  let host = "";
+  let ssh = false;
+  const scp = /^[^/@]+@([^/:]+):(.+)$/.exec(trimmed);
   if (scp && !trimmed.includes("://")) {
-    path3 = scp[1];
+    host = nonNull(scp[1]);
+    path3 = scp[2];
+    ssh = true;
   } else {
-    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(.+)$/.exec(trimmed);
+    const withScheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.+)$/.exec(trimmed);
     if (withScheme) {
-      const afterScheme = nonNull(withScheme[1]);
+      ssh = nonNull(withScheme[1]).toLowerCase().includes("ssh");
+      const afterScheme = nonNull(withScheme[2]);
       const firstSlash = afterScheme.indexOf("/");
       if (firstSlash >= 0) {
+        const authority = afterScheme.slice(0, firstSlash);
+        host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
         path3 = afterScheme.slice(firstSlash + 1);
       }
     }
@@ -6932,7 +6940,7 @@ function parseRemoteUrl(url) {
   if (owner.length === 0 || name.length === 0) {
     return null;
   }
-  return `${owner}/${name}`;
+  return { slug: `${owner}/${name}`, host: host.toLowerCase(), ssh };
 }
 var REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
 function isValidRepoSlug(slug) {
@@ -6954,7 +6962,13 @@ function splitRepoSlug(slug) {
 async function resolveRepo(args) {
   const remote = args.remote ?? "origin";
   const explicit = typeof args.explicit === "string" && args.explicit.length > 0 ? validateRepoSlug(args.explicit) : void 0;
-  const derived = await deriveRepo(args.gitClient, remote, args.cwd);
+  const parsed = await deriveRepo(args.gitClient, remote, args.cwd);
+  const ghHost = (args.ghHost ?? process.env.GH_HOST ?? "").toLowerCase();
+  const foreignHost = parsed !== null && parsed.host !== "github.com" && parsed.host !== ghHost ? parsed.host : void 0;
+  if (foreignHost !== void 0 && parsed?.ssh === true) {
+    log5.warn(`the '${remote}' remote is on '${foreignHost}', not github.com; assuming it is a GitHub SSH alias`);
+  }
+  const derived = parsed === null || foreignHost !== void 0 && !parsed.ssh ? null : parsed.slug;
   if (explicit !== void 0) {
     if (derived === null) {
       return explicit;
@@ -6964,6 +6978,11 @@ async function resolveRepo(args) {
     }
     throw new UsageError(
       `--repo '${explicit}' disagrees with the '${remote}' remote ('${derived}'); omit --repo to use the remote, or fix the value`
+    );
+  }
+  if (derived === null && foreignHost !== void 0) {
+    throw new UsageError(
+      `--repo is required: the '${remote}' remote is on '${foreignHost}', not github.com; pass --repo <owner/name>, or set GH_HOST to '${foreignHost}' if it is GitHub Enterprise`
     );
   }
   if (derived === null) {
@@ -6982,7 +7001,7 @@ async function deriveRepo(gitClient, remote, cwd) {
 }
 
 // src/git/gh-client.ts
-var log5 = createLogger("gh");
+var log6 = createLogger("gh");
 var GhProtectionSchema = external_exports.object({
   required_status_checks: external_exports.object({ strict: external_exports.boolean().optional(), contexts: external_exports.array(external_exports.string()).optional() }).nullish(),
   enforce_admins: external_exports.object({ enabled: external_exports.boolean() }).nullish()
@@ -7113,7 +7132,7 @@ var DefaultGhClient = class {
       // own teardown always deletes protection first), so keep leftovers deletable.
       allow_deletions: true
     });
-    log5.info(`provisioning branch protection for ${owner}/${repo}@${branch}`);
+    log6.info(`provisioning branch protection for ${owner}/${repo}@${branch}`);
     await runOrThrow("gh", this.runner, ["api", "--method", "PUT", path3, "--input", "-"], {
       ...this.execOpts(opts),
       input: payload
@@ -7123,7 +7142,7 @@ var DefaultGhClient = class {
 
 // src/git/provision.ts
 import path from "node:path";
-var log6 = createLogger("provision");
+var log7 = createLogger("provision");
 var LOCKFILE_INSTALL = [
   ["pnpm-lock.yaml", "pnpm install --frozen-lockfile"],
   ["yarn.lock", "yarn install --frozen-lockfile"],
@@ -7151,10 +7170,10 @@ async function provisionWorktree(args) {
   const run4 = args.run ?? defaultRun;
   const command = await resolveSetupCommand(args.path, args.setupCommand, fileExists);
   if (command === null) {
-    log6.debug(`no setupCommand and no lockfile in ${args.path} \u2014 skipping worktree provisioning`);
+    log7.debug(`no setupCommand and no lockfile in ${args.path} \u2014 skipping worktree provisioning`);
     return;
   }
-  log6.info(`provisioning worktree: ${command} (cwd=${args.path})`);
+  log7.info(`provisioning worktree: ${command} (cwd=${args.path})`);
   const res = await run4(command, args.path);
   if (res.code !== 0) {
     const detail = [res.stdout ?? "", res.stderr].map((text) => text.trim()).filter(Boolean).join("\n");
@@ -8797,7 +8816,7 @@ function renderLedger(run4, live = {}) {
 import { readFile as readFile5 } from "node:fs/promises";
 import { existsSync as existsSync6 } from "node:fs";
 import { join as join6 } from "node:path";
-var log7 = createLogger("cli:target-settings");
+var log8 = createLogger("cli:target-settings");
 var FACTORY_TARGET_BASE_ALLOWLIST = [
   "Bash(factory:*)",
   "Bash(git:*)",
@@ -8874,12 +8893,6 @@ function mergeTargetSettings(existing) {
       changed = true;
     }
   }
-  const worktree = isObject(settings.worktree) ? settings.worktree : {};
-  if (worktree.baseRef !== "head") {
-    worktree.baseRef = "head";
-    settings.worktree = worktree;
-    changed = true;
-  }
   return { settings, changed };
 }
 function staleLocalDirs(dataDirRules) {
@@ -8914,7 +8927,7 @@ async function readUserSettings(home) {
   try {
     return await readExistingSettings(join6(home, ".claude", "settings.json"));
   } catch (error) {
-    log7.warn(`~/.claude/settings.json is unreadable; no user statusline to chain: ${error.message}`);
+    log8.warn(`~/.claude/settings.json is unreadable; no user statusline to chain: ${error.message}`);
     return {};
   }
 }
@@ -8927,8 +8940,8 @@ async function readExistingSettings(path3) {
   if (isObject(parsed)) {
     return parsed;
   }
-  log7.warn(
-    `${path3} is valid JSON but not an object (${Array.isArray(parsed) ? "array" : typeof parsed}); replacing it with the factory settings object`
+  log8.warn(
+    `${path3} is valid JSON but not an object (${Array.isArray(parsed) ? "array" : typeof parsed}); leaving it untouched`
   );
   return {};
 }
@@ -8937,10 +8950,10 @@ async function ensureTargetSettings(opts) {
   const dir = join6(opts.targetRoot, ".claude");
   const path3 = join6(dir, "settings.json");
   const localPath = join6(dir, "settings.local.json");
-  const created = !existsSync6(path3);
+  const committedExists = existsSync6(path3);
   const localCreated = !existsSync6(localPath);
   const [existing, existingLocal, user] = await Promise.all([
-    readExistingSettings(path3),
+    committedExists ? readExistingSettings(path3) : Promise.resolve({}),
     readExistingSettings(localPath),
     readUserSettings(opts.home)
   ]);
@@ -8963,17 +8976,14 @@ async function ensureTargetSettings(opts) {
   });
   const localSettings = statusLine.settings;
   const localChanged = permissions.changed || statusLine.changed;
-  if (created || changed) {
+  if (committedExists && changed) {
     await writer.write(path3, stringifyJson(settings));
   }
   if (localCreated || localChanged) {
     await writer.write(localPath, stringifyJson(localSettings));
   }
   return {
-    settings,
-    changed,
-    created,
-    path: path3,
+    committed: { path: path3, changed: committedExists && changed },
     local: { settings: localSettings, changed: localChanged, created: localCreated, path: localPath }
   };
 }
@@ -9195,6 +9205,7 @@ function assertRoots(roots) {
     throw new Error("mutation roots must be non-empty relative directory paths");
   }
 }
+var RAW_PATHS = ["-c", "core.quotePath=false"];
 function pathspecs(roots) {
   assertRoots(roots);
   return roots.flatMap((root) => [`:(glob)${root}/**/*.ts`, `:(glob)${root}/**/*.tsx`]);
@@ -9203,7 +9214,7 @@ function diffScope(baseRef, roots, git = defaultGit, readText, excluded) {
   if (baseRef === "") {
     throw new Error("diff mode requires a base ref");
   }
-  const diff = git(["diff", "-U0", "--diff-filter=AMR", `${baseRef}...HEAD`, "--", ...pathspecs(roots)]);
+  const diff = git([...RAW_PATHS, "diff", "-U0", "--diff-filter=AMR", `${baseRef}...HEAD`, "--", ...pathspecs(roots)]);
   return filterMutablePatterns(parseDiffToRanges(diff), readText, excluded);
 }
 
@@ -9606,12 +9617,12 @@ var DefaultGitProbe = class {
     );
   }
   async commits(base, taskId, opts) {
-    const log14 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
-    if (log14.code !== 0) {
-      throw new Error(`git log ${base}..HEAD failed (code=${log14.code ?? "null"}): ${log14.stderr.trim()}`);
+    const log15 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
+    if (log15.code !== 0) {
+      throw new Error(`git log ${base}..HEAD failed (code=${log15.code ?? "null"}): ${log15.stderr.trim()}`);
     }
-    assertNotTruncated(log14, "git log (tdd classification)");
-    const shas = splitLines(log14.stdout).reverse();
+    assertNotTruncated(log15, "git log (tdd classification)");
+    const shas = splitLines(log15.stdout).reverse();
     const out = [];
     for (const sha of shas) {
       const parents = await this.git(["show", "-s", "--format=%P", sha], opts.cwd);
@@ -10015,7 +10026,7 @@ function renderScaffoldLock(lock2) {
 }
 
 // src/cli/subcommands/scaffold.ts
-var log8 = createLogger("scaffold");
+var log9 = createLogger("scaffold");
 var HELP2 = `factory scaffold \u2014 prepare a repo for Factory v2
 
 Usage:
@@ -10112,7 +10123,7 @@ async function applyTemplate(entry, ctx, transform) {
   const src = join9(ctx.templatesDir, ...segs);
   const dest = join9(ctx.targetRoot, ...segs);
   if (!existsSync9(src)) {
-    log8.warn(`template missing, skipping: ${src}`);
+    log9.warn(`template missing, skipping: ${src}`);
     return;
   }
   const render = async () => {
@@ -10314,10 +10325,10 @@ async function preflightManagedFiles(opts, lock2, contract2, lockInvalid) {
   const nightlyNote = `Note: ${MUTATION_NIGHTLY_REL} is STALE (mutation is uncontracted) and its bytes don't match the recorded scaffold hash \u2014 --force-managed cannot authorize DELETING unproven content; restore it (git checkout) or delete the file yourself.`;
   if (opts.forceManaged === true) {
     if (conflicts.length > 0) {
-      log8.warn(`--force-managed: re-adopting customized managed file(s): ${conflicts.join(", ")}`);
+      log9.warn(`--force-managed: re-adopting customized managed file(s): ${conflicts.join(", ")}`);
     }
     if (nightlyConflict) {
-      log8.warn(`--force-managed: ${nightlyNote}`);
+      log9.warn(`--force-managed: ${nightlyNote}`);
     }
     return void 0;
   }
@@ -10367,7 +10378,7 @@ async function runScaffold(opts) {
   const lockLoad = await loadScaffoldLock(opts.targetRoot);
   const previousVersion = lockLoad.lock.plugin_version;
   if (lockLoad.existed && previousVersion !== opts.pluginVersion) {
-    log8.info(
+    log9.info(
       `${SCAFFOLD_LOCK_REL} was written by plugin ${previousVersion ?? "(unknown)"}; this is ${opts.pluginVersion ?? "(unknown)"}`
     );
   }
@@ -10416,7 +10427,9 @@ async function runScaffold(opts) {
         lists.present.push(SCAFFOLD_LOCK_REL);
       } else {
         lists.created.push(SCAFFOLD_LOCK_REL);
-        log8.info(`wrote ${SCAFFOLD_LOCK_REL} (pristine-tracking) \u2014 COMMIT it alongside the seeds`);
+        if (!dryRun) {
+          log9.info(`wrote ${SCAFFOLD_LOCK_REL} (pristine-tracking) \u2014 COMMIT it alongside the seeds`);
+        }
       }
     } else if (lockLoad.existed) {
       lists.present.push(SCAFFOLD_LOCK_REL);
@@ -10440,7 +10453,7 @@ async function runScaffold(opts) {
       continue;
     }
     if (entry.requires !== void 0 && !declared(entry.requires)) {
-      log8.info(`not seeding ${entry.rel}: ${entry.requires} is not declared; install it and re-scaffold`);
+      log9.info(`not seeding ${entry.rel}: ${entry.requires} is not declared; install it and re-scaffold`);
       continue;
     }
     await applyTemplate(entry, ctx);
@@ -10450,14 +10463,18 @@ async function runScaffold(opts) {
   const gates = await ensureGateContract(contractOptions, writer);
   if (gates.seeded.length > 0) {
     lists.updated.push(GATE_CONTRACT_REL);
-    log8.info(
-      `seeded ${gates.seeded.join(", ")} into ${GATE_CONTRACT_REL} from the retired install-wide config \u2014 COMMIT it, then remove those config keys`
-    );
+    if (!dryRun) {
+      log9.info(
+        `seeded ${gates.seeded.join(", ")} into ${GATE_CONTRACT_REL} from the retired install-wide config \u2014 COMMIT it, then remove those config keys`
+      );
+    }
   } else if (gates.status === "created") {
     lists.created.push(GATE_CONTRACT_REL);
-    log8.info(
-      `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) \u2014 COMMIT it; 'factory run' requires the contract tracked`
-    );
+    if (!dryRun) {
+      log9.info(
+        `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) \u2014 COMMIT it; 'factory run' requires the contract tracked`
+      );
+    }
   } else {
     lists.present.push(GATE_CONTRACT_REL);
   }
@@ -10465,7 +10482,7 @@ async function runScaffold(opts) {
     const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync9(join9(opts.targetRoot, b)));
     const others = present.filter((b) => b !== STRYKER_SEED_REL);
     if (others.length > 0) {
-      log8.warn(
+      log9.warn(
         `not seeding ${STRYKER_SEED_REL}: found existing Stryker config(s) ${others.join(", ")} \u2014 discovery order loads '${nonNull(present[0])}'; consolidate into ONE config (shadowed siblings are silently ignored by Stryker)`
       );
     } else {
@@ -10478,7 +10495,7 @@ async function runScaffold(opts) {
   if (gates.contract.stack === "npm") {
     const facts = await readWorkflowFacts(opts.targetRoot);
     if (!facts.hasLockfile) {
-      log8.info("no committed lockfile: the CI audit step is off until one is committed");
+      log9.info("no committed lockfile: the CI audit step is off until one is committed");
     }
     for (const entry of TEMPLATE_MANIFEST) {
       if (!CI_NET_RELS.includes(entry.rel)) {
@@ -10495,19 +10512,19 @@ async function runScaffold(opts) {
     }
     await ensurePrettierignore(opts.targetRoot, lists, writer);
   } else {
-    log8.info(
+    log9.info(
       `skipping the CI net (${CI_NET_RELS.join(", ")}) \u2014 the quality-gate workflow renders for npm-stack repos only; stack '${gates.stack}' relies on the local GateRunner`
     );
   }
   await persistLock();
   if (lists.updated.length > 0) {
-    log8.info(`auto-updated ${lists.updated.length} outdated scaffold file(s): ${lists.updated.join(", ")}`);
+    log9.info(`auto-updated ${lists.updated.length} outdated scaffold file(s): ${lists.updated.join(", ")}`);
   }
   if (lists.removed.length > 0) {
-    log8.info(`removed ${lists.removed.length} stale scaffold file(s): ${lists.removed.join(", ")}`);
+    log9.info(`removed ${lists.removed.length} stale scaffold file(s): ${lists.removed.join(", ")}`);
   }
   if (await recommendFastCheck(opts.targetRoot)) {
-    log8.info(
+    log9.info(
       "property-based testing: fast-check not installed \u2014 consider 'npm i -D fast-check' so the test-writer can write property tests (advisory only)"
     );
   }
@@ -10520,11 +10537,8 @@ async function runScaffold(opts) {
     home: opts.home,
     writer
   });
-  const settingsRel = relative2(opts.targetRoot, settings.path);
-  if (settings.created) {
-    lists.created.push(settingsRel);
-  } else {
-    lists.present.push(settingsRel);
+  if (settings.committed.changed) {
+    lists.updated.push(relative2(opts.targetRoot, settings.committed.path));
   }
   if (opts.provision && !dryRun) {
     state = await provisionStableProtection({
@@ -10551,8 +10565,6 @@ async function runScaffold(opts) {
       ...protectionRefusal === void 0 ? {} : { refusal: protectionRefusal }
     },
     settings: {
-      created: settings.created,
-      changed: settings.changed,
       local: { created: settings.local.created, changed: settings.local.changed }
     },
     stack: gates.stack,
@@ -10703,7 +10715,7 @@ function specBuildDir(root, repo, issueNumber) {
 // src/quota/usage-source.ts
 import { existsSync as existsSync10, readFileSync as readFileSync5 } from "node:fs";
 import { join as join11 } from "node:path";
-var log9 = createLogger("quota:usage");
+var log10 = createLogger("quota:usage");
 var STALE_CEILING_SECONDS = 3600;
 var STALE_WARN_SECONDS = 120;
 var RawWindowSchema = external_exports.object({
@@ -10742,7 +10754,7 @@ function readingFromCache(raw, nowEpoch2) {
     return unavailable("usage-cache-too-stale");
   }
   if (sevenAge > STALE_WARN_SECONDS) {
-    log9.warn(`usage-cache.json is ${sevenAge}s old (>${STALE_WARN_SECONDS}s) \u2014 data may be stale`);
+    log10.warn(`usage-cache.json is ${sevenAge}s old (>${STALE_WARN_SECONDS}s) \u2014 data may be stale`);
   }
   const sevenPct = asFiniteNumber(seven.used_percentage);
   if (sevenPct === null) {
@@ -10799,14 +10811,14 @@ var StatuslineUsageSignal = class {
     }
     const file = usageCachePath(dataDir);
     if (!existsSync10(file)) {
-      log9.warn(`usage-cache.json not found at ${file}; emitting unavailable sentinel`);
+      log10.warn(`usage-cache.json not found at ${file}; emitting unavailable sentinel`);
       return unavailable("usage-cache-missing");
     }
     let raw;
     try {
       raw = parseJson(readFileSync5(file, "utf8"), file);
     } catch (err) {
-      log9.warn(
+      log10.warn(
         `usage-cache.json is malformed at ${file}: ${err.message}; emitting unavailable sentinel`
       );
       return unavailable("usage-cache-malformed");
@@ -10901,7 +10913,7 @@ function evaluate(reading, config, nowEpoch2) {
 // src/spec/store.ts
 import { readFile as readFile10, readdir as readdir2, rm as rm3 } from "node:fs/promises";
 import { join as join12 } from "node:path";
-var log10 = createLogger("spec:store");
+var log11 = createLogger("spec:store");
 var SPEC_MD_FILE = "spec.md";
 var TASKS_FILE = "tasks.json";
 var PRD_FILE = "prd.json";
@@ -10993,7 +11005,7 @@ var SpecStore = class {
     for (const specId of matches) {
       await rm3(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
     }
-    log10.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
+    log11.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
     return true;
   }
   /** Read + validate the request for a known `(repo, spec_id)`. */
@@ -11035,7 +11047,7 @@ var SpecStore = class {
         generated_at: parsed.generated_at
       })
     );
-    log10.info(`wrote spec ${parsed.spec_id} (${parsed.tasks.length} tasks) to ${dir}`);
+    log11.info(`wrote spec ${parsed.spec_id} (${parsed.tasks.length} tasks) to ${dir}`);
     return this.toPointer(parsed);
   }
   /** Build the run-facing {@link SpecPointer} from a request. */
@@ -11061,7 +11073,7 @@ var SpecStore = class {
 var META_FILE = "spec.meta.json";
 
 // src/spec/gh.ts
-var log11 = createLogger("spec:gh");
+var log12 = createLogger("spec:gh");
 var GhAuthError = class extends Error {
   constructor(message) {
     super(message);
@@ -11120,7 +11132,7 @@ var RealGhClient = class {
     const { body: body2, body_truncated } = this.capBody(rawBody);
     const bodyBytes = Buffer.byteLength(rawBody, "utf8");
     if (body_truncated) {
-      log11.warn(`PRD body for issue #${issueNumber} exceeded ${this.bodyMaxBytes} bytes; truncated`);
+      log12.warn(`PRD body for issue #${issueNumber} exceeded ${this.bodyMaxBytes} bytes; truncated`);
     }
     const labels = Array.isArray(parsed.labels) ? parsed.labels.map(
       (l) => l != null && typeof l === "object" && "name" in l && typeof l.name === "string" ? l.name : typeof l === "string" ? l : null
@@ -13344,7 +13356,7 @@ var buildStrategy = procStrategy(
 );
 
 // src/verifier/deterministic/gate-runner.ts
-var log12 = createLogger("gate-runner");
+var log13 = createLogger("gate-runner");
 function strategyFor(id) {
   switch (id) {
     case "test":
@@ -13395,7 +13407,7 @@ var GateRunner = class {
         const reason = `uncontracted: ${entry.reason}`;
         report.push({ gate: id, outcome: { kind: "skip", gate: id, reason } });
         skipped.push({ gate: id, reason });
-        log12.debug(`gate ${id} skipped: ${reason}`);
+        log13.debug(`gate ${id} skipped: ${reason}`);
         continue;
       }
       const strategy = strategyFor(id);
@@ -13413,14 +13425,14 @@ var GateRunner = class {
       let outcome = await strategy.run(sctx);
       if (outcome.kind === "skip" && classifySkip(outcome.reason) === "tooling") {
         outcome = ran(id, false, `contracted-but-unrunnable: ${outcome.reason}`);
-        log12.warn(`gate ${id} contracted but unrunnable \u2014 failing loud`);
+        log13.warn(`gate ${id} contracted but unrunnable \u2014 failing loud`);
       }
       report.push({ gate: id, outcome });
       if (outcome.kind === "ran") {
         evidence.push(outcome.evidence);
       } else {
         skipped.push({ gate: outcome.gate, reason: outcome.reason });
-        log12.debug(`gate ${id} skipped: ${outcome.reason}`);
+        log13.debug(`gate ${id} skipped: ${outcome.reason}`);
       }
     }
     const verdict = deriveAllGatesVerdict(evidence);
@@ -14591,7 +14603,7 @@ async function readStdin(stream = process.stdin) {
 }
 
 // src/cli/subcommands/statusline.ts
-var log13 = createLogger("cli:statusline");
+var log14 = createLogger("cli:statusline");
 var HELP4 = `factory statusline \u2014 capture Claude Code rate limits + chain the statusline
 
 Wire this as the Claude Code statusLine.command. On every statusline update it
@@ -14673,7 +14685,7 @@ async function writeCache(rateLimits, deps) {
   try {
     dataDir = resolveDataDir(deps.dataDirOptions ?? {});
   } catch {
-    log13.warn("CLAUDE_PLUGIN_DATA unresolvable; skipping usage-cache.json write");
+    log14.warn("CLAUDE_PLUGIN_DATA unresolvable; skipping usage-cache.json write");
     return "usage-cache skipped: CLAUDE_PLUGIN_DATA unresolvable";
   }
   const now = (deps.now ?? nowEpoch)();
@@ -14695,7 +14707,7 @@ async function writeCache(rateLimits, deps) {
     await atomicWriteFile(file, stringifyJson(cache));
     return null;
   } catch (err) {
-    log13.warn(`failed to write usage-cache.json: ${err.message}`);
+    log14.warn(`failed to write usage-cache.json: ${err.message}`);
     return `usage-cache unwritable: ${err.message}`;
   }
 }
@@ -14709,12 +14721,12 @@ async function passthrough(payload, deps) {
     const result = await run4(original, [], { shell: true, input: payload, timeoutMs: 3e3 });
     if (result.code !== 0) {
       const why = result.code === null ? `was killed by signal ${result.signal ?? "unknown"} (likely the 3s timeout)` : `exited ${result.code}`;
-      log13.warn(`FACTORY_ORIGINAL_STATUSLINE ${why}; statusline left empty`);
+      log14.warn(`FACTORY_ORIGINAL_STATUSLINE ${why}; statusline left empty`);
       return "";
     }
     return result.stdout;
   } catch (err) {
-    log13.warn(`FACTORY_ORIGINAL_STATUSLINE failed to run: ${err.message}`);
+    log14.warn(`FACTORY_ORIGINAL_STATUSLINE failed to run: ${err.message}`);
     return "";
   }
 }

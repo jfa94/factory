@@ -21,13 +21,16 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 | `factory state --run <id> [--ledger]`                                                                        | Print run state as JSON, or the Markdown audit ledger.                      |
 | `factory state --list`                                                                                       | List readable v2 runs.                                                      |
 | `factory debug create --base <ref> [--ignore-quota]`                                                         | Review and repair a clean committed diff; ends ready for review.            |
-| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed] [--dry-run]`                    | Write the gate contract and managed workflows; check branch protection.     |
+| `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed] [--dry-run]`                  | Write the gate contract and managed workflows; check branch protection.     |
 | `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`                                          | Inspect or edit the global config overlay.                                  |
 | `factory statusline`                                                                                         | Statusline writer: caches piped rate limits and shows feature progress.     |
 | `factory wait --seconds <n>`                                                                                 | Sleep n seconds (1–3600), then exit 0; the runner's `wait` timer.           |
 
 `spec`, `run create`, `debug create` and `scaffold` accept `--repo <owner/name>`.
 It defaults to the `origin` remote; a mismatch with the remote fails.
+An http(s) or git:// remote on a host other than github.com or `$GH_HOST` cannot
+supply the default: pass `--repo`, or set `GH_HOST` for GitHub Enterprise. An SSH
+remote on another host only warns, because it may be an alias for github.com.
 `run create` and `debug create` accept `--run-id <id>`; otherwise a UUID is used.
 
 Unknown flags and unknown subcommands fail with a usage error.
@@ -172,11 +175,11 @@ creates a single TDD-exempt task covering the changed files, uses ship mode
 
 ## `scaffold`
 
-| Flag                         | Effect                                                                        |
-| ---------------------------- | ----------------------------------------------------------------------------- |
-| `--provision`                | Create or strengthen strict protection on the base branch (external write).   |
-| `--waive mutation\|coverage` | Record the gate as waived in a new gate contract instead of refusing.         |
-| `--force-managed`            | Re-adopt customized managed files. Never deletes a customized stale workflow. |
+| Flag                         | Effect                                                                                         |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| `--provision`                | Create or strengthen strict protection on the base branch (external write).                    |
+| `--waive mutation\|coverage` | Record the gate as waived in a new gate contract instead of refusing.                          |
+| `--force-managed`            | Re-adopt customized managed files. Never deletes a customized stale workflow.                  |
 | `--dry-run`                  | Print planned creates, updates (with diffs), removes and the protection result; write nothing. |
 
 Scaffold renders the PR trigger and the manual mutation checkout from the resolved

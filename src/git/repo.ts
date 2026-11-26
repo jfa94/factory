@@ -7,8 +7,8 @@
  * the explicit-vs-derived policy in ONE chokepoint ({@link resolveRepo}) that every
  * `--repo` consumer (run / spec / scaffold) calls.
  *
- *   - {@link parseRemoteUrl} — pure URL→`owner/name` parser (ssh / https / ssh:// /
- *     git:// forms, ports, credentials, trailing slash, `.git`, nested subgroups).
+ *   - {@link parseRemoteUrl} — pure URL→`owner/name` + host parser (ssh / https /
+ *     ssh:// / git:// forms, ports, credentials, trailing slash, `.git`, subgroups).
  *   - {@link validateRepoSlug} — the ONE `owner/name` validator (loud UsageError on
  *     a malformed slug). Replaces the per-call copies in scaffold.ts.
  *   - {@link resolveRepo} — the chokepoint: derive when omitted, MATCH (case-
@@ -17,11 +17,21 @@
  */
 import {UsageError} from '../shared/usage-error.js'
 import {at, nonNull} from '../shared/assert.js'
+import {createLogger} from '../shared/index.js'
 import type {GitClient} from './git-client.js'
 
+const log = createLogger('git')
+
+/** A parsed remote: the slug, the lower-cased host, and whether it is an SSH form. */
+export interface ParsedRemote {
+    readonly slug: string
+    readonly host: string
+    readonly ssh: boolean
+}
+
 /**
- * Parse a git remote URL into a canonical `owner/name` slug, or `null` when it does
- * not carry an owner+name pair. Handles the wire forms a real `origin` can take:
+ * Parse a git remote URL into a canonical `owner/name` slug and its host, or `null`
+ * when it does not carry an owner+name pair. Handles the wire forms a real `origin` can take:
  *   - scp-like SSH:  `git@github.com:owner/name(.git)?`
  *   - HTTPS:         `https://[user[:token]@]host[:port]/owner/name(.git)?[/]`
  *   - ssh:// URL:    `ssh://git@host[:port]/owner/name(.git)?`
@@ -29,7 +39,7 @@ import type {GitClient} from './git-client.js'
  * A trailing `.git` is stripped; a nested subgroup path collapses to its LAST two
  * segments (`owner` = the immediate parent of the repo). Pure — no IO.
  */
-export function parseRemoteUrl(url: string): string | null {
+export function parseRemoteUrl(url: string): ParsedRemote | null {
     const trimmed = url.trim()
     if (trimmed.length === 0) {
         return null
@@ -37,19 +47,26 @@ export function parseRemoteUrl(url: string): string | null {
 
     // Extract the "path" portion (everything after host[:port]) for each form.
     let path: string | undefined
+    let host = ''
+    let ssh = false
 
     // scp-like SSH: user@host:owner/name  (no scheme, single colon before the path)
-    const scp = /^[^/@]+@[^/:]+:(.+)$/.exec(trimmed)
+    const scp = /^[^/@]+@([^/:]+):(.+)$/.exec(trimmed)
     if (scp && !trimmed.includes('://')) {
-        path = scp[1]
+        host = nonNull(scp[1])
+        path = scp[2]
+        ssh = true
     } else {
         // URL forms with a scheme (https / ssh / git / http). Strip the scheme, any
         // credentials, and host[:port], leaving the path.
-        const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(.+)$/.exec(trimmed)
+        const withScheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.+)$/.exec(trimmed)
         if (withScheme) {
-            const afterScheme = nonNull(withScheme[1])
+            ssh = nonNull(withScheme[1]).toLowerCase().includes('ssh')
+            const afterScheme = nonNull(withScheme[2])
             const firstSlash = afterScheme.indexOf('/')
             if (firstSlash >= 0) {
+                const authority = afterScheme.slice(0, firstSlash)
+                host = authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '')
                 path = afterScheme.slice(firstSlash + 1)
             }
         }
@@ -72,7 +89,7 @@ export function parseRemoteUrl(url: string): string | null {
     if (owner.length === 0 || name.length === 0) {
         return null
     }
-    return `${owner}/${name}`
+    return {slug: `${owner}/${name}`, host: host.toLowerCase(), ssh}
 }
 
 /**
@@ -136,6 +153,8 @@ export interface ResolveRepoArgs {
     readonly gitClient: GitClient
     /** The remote to derive from (defaults to `origin`). */
     readonly remote?: string
+    /** The GitHub Enterprise host gh targets (defaults to `$GH_HOST`). */
+    readonly ghHost?: string | undefined
 }
 
 /**
@@ -150,6 +169,9 @@ export interface ResolveRepoArgs {
  *   - no explicit + derivable → use the derived slug.
  *   - no explicit + NOT derivable → LOUD {@link UsageError}: pass `--repo` or run
  *     from a checkout with an `origin` remote.
+ *   - an http(s)/git:// remote on a host other than github.com or `$GH_HOST` is not
+ *     derivable (it names some other forge); an SSH remote there only warns, since
+ *     SSH host aliases for github.com are common.
  * A malformed explicit slug always fails loud (via {@link validateRepoSlug}).
  */
 export async function resolveRepo(args: ResolveRepoArgs): Promise<string> {
@@ -157,7 +179,14 @@ export async function resolveRepo(args: ResolveRepoArgs): Promise<string> {
     const explicit =
         typeof args.explicit === 'string' && args.explicit.length > 0 ? validateRepoSlug(args.explicit) : undefined
 
-    const derived = await deriveRepo(args.gitClient, remote, args.cwd)
+    const parsed = await deriveRepo(args.gitClient, remote, args.cwd)
+    const ghHost = (args.ghHost ?? process.env.GH_HOST ?? '').toLowerCase()
+    const foreignHost =
+        parsed !== null && parsed.host !== 'github.com' && parsed.host !== ghHost ? parsed.host : undefined
+    if (foreignHost !== undefined && parsed?.ssh === true) {
+        log.warn(`the '${remote}' remote is on '${foreignHost}', not github.com; assuming it is a GitHub SSH alias`)
+    }
+    const derived = parsed === null || (foreignHost !== undefined && !parsed.ssh) ? null : parsed.slug
 
     if (explicit !== undefined) {
         if (derived === null) {
@@ -172,6 +201,12 @@ export async function resolveRepo(args: ResolveRepoArgs): Promise<string> {
         )
     }
 
+    if (derived === null && foreignHost !== undefined) {
+        throw new UsageError(
+            `--repo is required: the '${remote}' remote is on '${foreignHost}', not github.com; ` +
+                `pass --repo <owner/name>, or set GH_HOST to '${foreignHost}' if it is GitHub Enterprise`
+        )
+    }
     if (derived === null) {
         throw new UsageError(
             `--repo is required: could not derive it from the '${remote}' remote ` +
@@ -191,7 +226,7 @@ export async function resolveRepo(args: ResolveRepoArgs): Promise<string> {
  * (probe returns null) OR an unparseable URL yields `null` — a NORMAL answer the
  * caller branches on, never an exception.
  */
-async function deriveRepo(gitClient: GitClient, remote: string, cwd: string): Promise<string | null> {
+async function deriveRepo(gitClient: GitClient, remote: string, cwd: string): Promise<ParsedRemote | null> {
     const url = await gitClient.remoteUrl(remote, {cwd})
     if (url === null) {
         return null

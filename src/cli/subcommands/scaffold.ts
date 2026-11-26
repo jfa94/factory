@@ -212,14 +212,11 @@ export interface ScaffoldReport {
         readonly refusal?: string
     }
     /**
-     * E1 (F-perm): the target `.claude/settings.json` (committed) +
-     * `.claude/settings.local.json` (gitignored, `local`) emit/merge — whether
-     * each file was freshly created and whether its merge altered it. Stops the
-     * per-call permission prompts for interactive `/factory:run` in this repo.
+     * E1 (F-perm): the gitignored `.claude/settings.local.json` emit/merge — whether
+     * it was freshly created and whether its merge altered it. Stops the per-call
+     * permission prompts for interactive `/factory:run` in this repo.
      */
     readonly settings: {
-        readonly created: boolean
-        readonly changed: boolean
         readonly local: {readonly created: boolean; readonly changed: boolean}
     }
     /** Detected stack driving the gate-contract resolution (S7, Decision 46). */
@@ -819,7 +816,9 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
                 lists.present.push(SCAFFOLD_LOCK_REL)
             } else {
                 lists.created.push(SCAFFOLD_LOCK_REL)
-                log.info(`wrote ${SCAFFOLD_LOCK_REL} (pristine-tracking) — COMMIT it alongside the seeds`)
+                if (!dryRun) {
+                    log.info(`wrote ${SCAFFOLD_LOCK_REL} (pristine-tracking) — COMMIT it alongside the seeds`)
+                }
             }
         } else if (lockLoad.existed) {
             lists.present.push(SCAFFOLD_LOCK_REL)
@@ -860,15 +859,19 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
     const gates = await ensureGateContract(contractOptions, writer)
     if (gates.seeded.length > 0) {
         lists.updated.push(GATE_CONTRACT_REL)
-        log.info(
-            `seeded ${gates.seeded.join(', ')} into ${GATE_CONTRACT_REL} from the retired install-wide config — ` +
-                'COMMIT it, then remove those config keys'
-        )
+        if (!dryRun) {
+            log.info(
+                `seeded ${gates.seeded.join(', ')} into ${GATE_CONTRACT_REL} from the retired install-wide config — ` +
+                    'COMMIT it, then remove those config keys'
+            )
+        }
     } else if (gates.status === 'created') {
         lists.created.push(GATE_CONTRACT_REL)
-        log.info(
-            `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) — COMMIT it; 'factory run' requires the contract tracked`
-        )
+        if (!dryRun) {
+            log.info(
+                `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) — COMMIT it; 'factory run' requires the contract tracked`
+            )
+        }
     } else {
         lists.present.push(GATE_CONTRACT_REL)
     }
@@ -951,11 +954,8 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         home: opts.home,
         writer,
     })
-    const settingsRel = relative(opts.targetRoot, settings.path)
-    if (settings.created) {
-        lists.created.push(settingsRel)
-    } else {
-        lists.present.push(settingsRel)
+    if (settings.committed.changed) {
+        lists.updated.push(relative(opts.targetRoot, settings.committed.path))
     }
 
     // One stable strict profile; provisioning never downgrades existing policy.
@@ -984,8 +984,6 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             ...(protectionRefusal === undefined ? {} : {refusal: protectionRefusal}),
         },
         settings: {
-            created: settings.created,
-            changed: settings.changed,
             local: {created: settings.local.created, changed: settings.local.changed},
         },
         stack: gates.stack,
