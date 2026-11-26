@@ -179,7 +179,7 @@ describe('v2 CLI contract', () => {
         )
         await call('next-action', '--run', 'run', '--driver', 'driver')
         await call('resume', '--run', 'run', '--answer', 'Use 5')
-        await call('next-task', '--run', 'run', '--driver', 'next-driver')
+        await call('next-action', '--run', 'run', '--driver', 'next-driver')
         await call('run', 'stop', '--run', 'run')
         output = ''
         await call('state', '--run', 'run', '--ledger')
@@ -245,10 +245,6 @@ describe('v2 CLI contract', () => {
             expect(await new FeatureStore(dataDir).list()).toEqual([])
         }
     )
-    it.each(['rescue', 'reconcile', 'score', 'miss'])('rejects retired commands: %s', async (name) => {
-        expect(await call(name, '--help')).toBe(2)
-        expect(errors).toContain('retired')
-    })
     it('rejects malformed flags and unsupported operations while retaining help', async () => {
         expect(await call('run', '--help')).toBe(0)
         expect(output).toContain('Factory v2')

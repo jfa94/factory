@@ -10,12 +10,11 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 
 | Command                                                                          | Purpose                                                                            |
 | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `factory spec resolve --issue <n> [--supersede] [--ignore-quota]`                | Reuse the stored spec for the issue, or fetch the PRD and emit the generate spawn. |
+| `factory spec resolve --issue <n> [--ignore-quota]`                              | Fetch the PRD and emit the generate spawn.                                         |
 | `factory spec gate --issue <n>`                                                  | Run the deterministic spec gates; emit revise blockers or the review spawn.        |
 | `factory spec store --issue <n>`                                                 | Adjudicate the review; emit revise or persist the v2 feature spec.                 |
 | `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]` | Create a fresh sequential feature run from the stored spec.                        |
 | `factory next-action --run <id> --driver <session>`                              | Consume staged results, advance, or return the outstanding attempt.                |
-| `factory next-task --run <id> --driver <session>`                                | Alias of `next-action`.                                                            |
 | `factory run stop --run <id>`                                                    | Park the run explicitly (`operator`) without discarding work.                      |
 | `factory resume --run <id> [--answer <text>] [--recover] [--ship live\|no-ship]` | Resume a parked run.                                                               |
 | `factory run cancel --run <id>`                                                  | Cancel, retaining artifacts and Git work.                                          |
@@ -24,7 +23,6 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 | `factory debug create --base <ref> [--ignore-quota]`                             | Review and repair a clean committed diff; ends ready for review.                   |
 | `factory scaffold [--provision] [--waive mutation\|coverage] [--force-managed]`  | Write the gate contract and managed workflows; check branch protection.            |
 | `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`              | Inspect or edit the global config overlay.                                         |
-| `factory config-defaults`                                                        | Print the resolved config (defaults plus `config.json`).                           |
 | `factory autonomy ensure \| status [--json] \| preflight`                        | Build the autonomous relaunch command or report autonomous mode.                   |
 | `factory statusline`                                                             | Statusline writer: caches piped rate limits and shows feature progress.            |
 
@@ -32,8 +30,7 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 It defaults to the `origin` remote; a mismatch with the remote fails.
 `run create` and `debug create` accept `--run-id <id>`; otherwise a UUID is used.
 
-Unknown flags fail with a usage error. `rescue`, `reconcile`, `score` and `miss`
-remain registered only to fail with "retired for v2".
+Unknown flags and unknown subcommands fail with a usage error.
 
 ## Base branch resolution
 
@@ -48,7 +45,8 @@ The resolved name is recorded on the run and is never written back to config.
 
 ## `spec`
 
-`resolve` reuses an existing spec for the issue unless `--supersede` is given.
+`resolve` always generates a new spec; a stored spec for the issue is replaced
+only after the new one passes gate and review.
 Generation is bounded by `spec.maxRegenIterations`; exceeding it is a terminal
 spec defect (exit 1). Resolve is quota-gated; `--ignore-quota` overrides.
 Scratch files live in the target repo under

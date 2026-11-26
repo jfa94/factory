@@ -1,8 +1,6 @@
 /**
  * Spec-store path layout. The durable spec store lives OUTSIDE the target repo at
- * `<dataDir>/specs/<repo-key>/<spec-id>/` (keyed by (repo, spec-id), reused across
- * runs); the in-repo reviewable mirror is `docs/factory/<spec-id>`; transient
- * spec-build scratch is rooted at the repo's `.claude/worktrees/` ({@link defaultSpecBuildRoot}).
+ * `<dataDir>/specs/<repo-key>/<spec-id>/` (keyed by (repo, spec-id)); transient spec-build scratch is rooted at the repo's `.claude/worktrees/` ({@link defaultSpecBuildRoot}).
  */
 import {join} from 'node:path'
 import {validateId} from '../shared/ids.js'
@@ -11,8 +9,6 @@ import {validateId} from '../shared/ids.js'
 export const SPECS_DIR = 'specs'
 /** Subdir name for the TRANSIENT spec-build scratch area. */
 export const SPEC_BUILD_DIR = 'spec-build'
-/** Subdir under a target repo's `docs/` for the in-repo reviewable spec copy. */
-export const DOCS_FACTORY_DIR = 'factory'
 
 /**
  * Sanitize a repo id (e.g. "owner/name") into a single safe path segment.
@@ -44,16 +40,6 @@ export function specsRoot(dataDir: string): string {
 export function specDir(dataDir: string, repo: string, specId: string): string {
     validateId(specId, 'spec-id')
     return join(specsRoot(dataDir), repoKey(repo), specId)
-}
-
-/**
- * `<docsRoot>/factory/<spec-id>` — the IN-REPO reviewable spec copy. `docsRoot` is
- * the target repo's `docs/` dir, so there is no repo-key segment. The canonical
- * read path stays {@link specDir}.
- */
-export function docsFactoryDir(docsRoot: string, specId: string): string {
-    validateId(specId, 'spec-id')
-    return join(docsRoot, DOCS_FACTORY_DIR, specId)
 }
 
 /**

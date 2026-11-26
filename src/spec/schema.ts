@@ -5,11 +5,9 @@
  * review-depth fields are rejected. Parsing throws on any invalid field.
  */
 import {z} from 'zod'
-import type {Prd} from './gh.js'
 
 /** Judged difficulty × stakes of a task. */
 export const RiskTierEnum = z.enum(['low', 'medium', 'high'])
-export type RiskTier = z.infer<typeof RiskTierEnum>
 
 /**
  * A run-facing pointer into the durable spec store, keyed by (repo, spec-id).
@@ -99,9 +97,7 @@ export function parseSpecManifest(raw: unknown): SpecManifest {
 /**
  * The persisted PRD snapshot (S9). `.strict()` is load-bearing: the only writer
  * (`SpecStore.write`) serializes EXACTLY these five keys, so an
- * extra/typo'd key on disk is a corrupt/hand-edited snapshot, not a valid PRD. The
- * `: Prd` return annotation on {@link parsePrd} pins the schema to the authored
- * interface — they cannot silently drift.
+ * extra/typo'd key on disk is a corrupt/hand-edited snapshot, not a valid PRD.
  */
 export const PrdSchema = z
     .object({
@@ -112,18 +108,3 @@ export const PrdSchema = z
         body_truncated: z.boolean(),
     })
     .strict()
-
-/**
- * Parse + validate a persisted PRD snapshot. LOUD (source-tagged) on a malformed/
- * hand-edited `prd.json`, mirroring `parseHoldoutRecord`. The traceability gate
- * consumes this snapshot, so a corrupt one must fail closed — never launder through
- * an `as` cast into a typed {@link Prd}.
- */
-export function parsePrd(raw: unknown, source?: string): Prd {
-    const result = PrdSchema.safeParse(raw)
-    if (!result.success) {
-        const where = source != null && source.length > 0 ? ` (${source})` : ''
-        throw new Error(`invalid PRD snapshot${where}: ${result.error.message}`)
-    }
-    return result.data
-}

@@ -2,7 +2,7 @@ import {describe, it, expect, beforeEach, afterEach} from 'vitest'
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {atomicWriteFile, atomicWriteFileSync} from './atomic-write.js'
+import {atomicWriteFile} from './atomic-write.js'
 
 let dir: string
 
@@ -19,39 +19,39 @@ function assertNoTempResidue() {
     expect(leftover).toEqual([])
 }
 
-describe('atomicWriteFileSync', () => {
-    it('round-trips content', () => {
+describe('atomicWriteFile', () => {
+    it('round-trips content', async () => {
         const target = join(dir, 'a.json')
-        atomicWriteFileSync(target, '{"hello":"world"}')
+        await atomicWriteFile(target, '{"hello":"world"}')
         expect(readFileSync(target, 'utf8')).toBe('{"hello":"world"}')
         assertNoTempResidue()
     })
 
-    it('creates parent directories', () => {
+    it('creates parent directories', async () => {
         const target = join(dir, 'nested', 'deep', 'f.txt')
-        atomicWriteFileSync(target, 'x')
+        await atomicWriteFile(target, 'x')
         expect(readFileSync(target, 'utf8')).toBe('x')
     })
 
-    it('atomically overwrites an existing file', () => {
+    it('atomically overwrites an existing file', async () => {
         const target = join(dir, 'b.txt')
         writeFileSync(target, 'old')
-        atomicWriteFileSync(target, 'new')
+        await atomicWriteFile(target, 'new')
         expect(readFileSync(target, 'utf8')).toBe('new')
         assertNoTempResidue()
     })
 
-    it('accepts binary (Uint8Array) data', () => {
+    it('accepts binary (Uint8Array) data', async () => {
         const target = join(dir, 'bin')
         const data = new Uint8Array([0, 1, 2, 255])
-        atomicWriteFileSync(target, data)
+        await atomicWriteFile(target, data)
         expect(new Uint8Array(readFileSync(target))).toEqual(data)
     })
 
-    it('leaves no temp residue across many writes', () => {
+    it('leaves no temp residue across many writes', async () => {
         const target = join(dir, 'c.txt')
         for (let i = 0; i < 25; i++) {
-            atomicWriteFileSync(target, `v${i}`)
+            await atomicWriteFile(target, `v${i}`)
         }
         expect(readFileSync(target, 'utf8')).toBe('v24')
         assertNoTempResidue()
@@ -75,13 +75,6 @@ describe('a failed rename', () => {
         mkdirSync(join(target, 'child'), {recursive: true})
         return target
     }
-
-    it('sync: throws and removes the temp file', () => {
-        expect(() => {
-            atomicWriteFileSync(blockedTarget(), 'x')
-        }).toThrow()
-        assertNoTempResidue()
-    })
 
     it('async: rejects and removes the temp file', async () => {
         await expect(atomicWriteFile(blockedTarget(), 'x')).rejects.toThrow()

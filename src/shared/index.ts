@@ -3,25 +3,15 @@
  * WS1+ import from here. Do not break these signatures post-freeze.
  */
 export {createLogger, log} from './logging.js'
-export type {Logger, LogLevel} from './logging.js'
 
 export {exec, execOrThrow, ExecError} from './exec.js'
 export type {ExecResult, ExecOptions} from './exec.js'
 
-export {atomicWriteFile, atomicWriteFileSync} from './atomic-write.js'
-export type {WritableData} from './atomic-write.js'
+export {atomicWriteFile} from './atomic-write.js'
 
-export {
-    parseJson,
-    readJsonFile,
-    readJsonFileSync,
-    writeJsonFile,
-    writeJsonFileSync,
-    stringifyJson,
-    JsonParseError,
-} from './json.js'
+export {parseJson, readJsonFile, stringifyJson, JsonParseError} from './json.js'
 
-export {nowIso, nowEpoch, parseIso8601ToEpoch, epochToIso} from './time.js'
+export {nowIso, nowEpoch} from './time.js'
 
 export {
     SECRET_CONTENT_PATTERNS,
@@ -30,18 +20,17 @@ export {
     redactSecrets,
     detectSecrets,
 } from './secret-patterns.js'
-export type {SecretPattern} from './secret-patterns.js'
 
-export {isValidId, validateId, slugify, makeRunId, ID_PATTERN, SLUG_MAX_LENGTH} from './ids.js'
+export {validateId, slugify} from './ids.js'
 
 export {tildeShorten} from './paths.js'
 
 export {withFileLock, DEFAULT_FILE_LOCK_TUNING} from './file-lock.js'
-export type {FileLockTuning, FileLockOptions} from './file-lock.js'
+export type {FileLockTuning} from './file-lock.js'
 
 export {UsageError, isUsageError} from './usage-error.js'
 
-export {nonNull, at, getOrThrow, assertNever} from './assert.js'
+export {nonNull, at, assertNever} from './assert.js'
 
 export {isEnoent} from './fs-errors.js'
 

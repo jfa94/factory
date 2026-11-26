@@ -62,8 +62,6 @@ export class FakeGhClient implements GhClient {
     readonly protectionPuts: {branch: string; body: ProtectionPutBody}[] = []
     /** When set, putProtection for THIS branch rejects (simulated 401/403/5xx). */
     failPutProtectionFor?: string
-    /** When set, mergeQueueProbe rejects with this (the probe's "couldn't tell" throw). */
-    failMergeQueueProbe?: Error
 
     constructor(opts: FakeGhOptions = {}) {
         for (const [b, p] of Object.entries(opts.protection ?? {})) {
@@ -78,7 +76,6 @@ export class FakeGhClient implements GhClient {
                 enabled: false,
                 requiredStatusChecks: [],
                 strictUpToDate: false,
-                hasMergeQueue: false,
             }
         )
     }
@@ -95,20 +92,11 @@ export class FakeGhClient implements GhClient {
         }
         this.calls.push(`api PUT protection ${branch}`)
         this.protectionPuts.push({branch, body})
-        const existing = this.protection.get(branch)
         this.protection.set(branch, {
             enabled: true,
             requiredStatusChecks: body.requiredStatusChecks,
             strictUpToDate: body.strict,
-            hasMergeQueue: existing?.hasMergeQueue ?? false,
         })
         return Promise.resolve()
-    }
-
-    mergeQueueProbe(_owner: string, _repo: string, branch: string, _opts?: GhOpts): Promise<boolean> {
-        if (this.failMergeQueueProbe) {
-            return Promise.reject(this.failMergeQueueProbe)
-        }
-        return Promise.resolve(this.protection.get(branch)?.hasMergeQueue ?? false)
     }
 }

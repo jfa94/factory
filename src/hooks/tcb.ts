@@ -31,12 +31,6 @@
  *                                     `runs/<run>/holdouts/**` (Δ Y) and must be
  *                                     neither writable nor (via holdout-guard)
  *                                     readable from an implementer worktree.
- *   - `docs/factory/**`              — the IN-REPO reviewable spec copy
- *                                     (F-specloc). `tasks.json` carries the
- *                                     acceptance criteria; an implementer that could
- *                                     edit the in-repo mirror could weaken its own
- *                                     gate, exactly as it could via the dataDir
- *                                     spec store — so this subtree is denied too.
  *   - `e2e/**`                      — the committed critical e2e suite (Decision 39).
  *                                     Only the e2e-author agent writes it; an
  *                                     implementer that could edit a committed spec
@@ -145,22 +139,10 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
         test: (p) => hasAdjacentComponents(p, '.github', 'scripts'),
     })
 
-    // 1b. In-repo reviewable spec copy: any `docs/factory/**` path (F-specloc).
-    //     Anchored to the component pair so a benign `mydocs/factory` is not caught
-    //     by accident and so it fires for both in-repo and absolute forms — exactly
-    //     like the .github/workflows rule. Context-free: the in-repo mirror's
-    //     acceptance criteria are implementer-immutable regardless of where the data
-    //     dir resolves.
-    rules.push({
-        category: 'docs-factory',
-        describe: 'docs/factory/** (in-repo reviewable spec copy — F-specloc)',
-        test: (p) => hasAdjacentComponents(p, 'docs', 'factory'),
-    })
-
     // 1c. The gate contract (S7, Decision 46): `.factory/gates.json`. The committed
     //     scaffold-time agreement on which gates apply — a producer that could edit
     //     it could waive its own gates (the exact silent-skip the contract kills).
-    //     Component-pair anchored like docs/factory so a benign `my.factory/gates.json`
+    //     Component-pair anchored like .github/workflows so a benign `my.factory/gates.json`
     //     is not caught and both in-repo and absolute forms fire.
     rules.push({
         category: 'gate-contract',

@@ -12,7 +12,7 @@
  */
 
 /** A token is safe iff it matches the allowlist charset (no shell metacharacters). */
-export const SAFE_TOKEN = /^[A-Za-z0-9._/=:+-]+$/
+const SAFE_TOKEN = /^[A-Za-z0-9._/=:+-]+$/
 
 /** Command validation outcome (charset + runner-policy allowlists). */
 export type CommandValidation =

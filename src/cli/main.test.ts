@@ -5,42 +5,13 @@ import {EXIT} from '../shared/exit-codes.js'
 describe('cli dispatch', () => {
     afterEach(() => vi.restoreAllMocks())
 
-    it('config-defaults returns OK and emits a parseable, well-shaped config', async () => {
-        // NOTE: this asserts STRUCTURE, not exact values. `config-defaults` runs
-        // loadConfig(), which reads any real <dataDir>/config.json present on the
-        // host and merges it over the schema defaults — so concrete values are
-        // machine-dependent. Pure-default value assertions live in schema.test.ts
-        // (against ConfigSchema.parse({})). That this command picks up a live
-        // override is itself the proof the loader works end-to-end.
-        const chunks: string[] = []
-        vi.spyOn(process.stdout, 'write').mockImplementation((c: unknown) => {
-            chunks.push(String(c))
-            return true
-        })
-
-        const code = await dispatch(['config-defaults'])
-        expect(code).toBe(EXIT.OK)
-
-        interface ConfigDefaultsShape {
-            quota: {
-                hourlyThresholds: unknown[]
-                dailyThresholds: unknown[]
-            }
-            spec: Record<string, unknown>
+    it.each(['config-defaults', 'next-task', 'rescue', 'reconcile', 'score', 'miss'])(
+        'retired command %s is an unknown subcommand',
+        async (name) => {
+            vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+            expect(await dispatch([name, '--help'])).toBe(EXIT.USAGE)
         }
-        const parsed = JSON.parse(chunks.join('')) as ConfigDefaultsShape
-        // The full schema shape must be present (every block defaults).
-        expect(parsed).toHaveProperty('quality.mutationScoreTarget')
-        expect(Array.isArray(parsed.quota.hourlyThresholds)).toBe(true)
-        expect(parsed.quota.hourlyThresholds).toHaveLength(5)
-        expect(parsed.quota.dailyThresholds).toHaveLength(7)
-        // Retired human-gate keys must never appear.
-        expect(parsed).not.toHaveProperty('humanReviewLevel')
-        // Pruned decorative keys (S6) must never appear.
-        expect(parsed.spec).not.toHaveProperty('specModel')
-        expect(parsed.spec).not.toHaveProperty('specEffort')
-        expect(parsed).not.toHaveProperty('e2e')
-    })
+    )
 
     it('--help returns OK', async () => {
         vi.spyOn(process.stdout, 'write').mockImplementation(() => true)

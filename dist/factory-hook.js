@@ -6475,7 +6475,6 @@ var coerce = {
 var NEVER = INVALID;
 
 // src/config/schema.ts
-var EffortEnum = external_exports.enum(["low", "medium", "high", "xhigh", "max"]);
 var QualitySchema = external_exports.object({
   /** Target mutation score (%) for the mutation gate. */
   mutationScoreTarget: external_exports.number().min(0).max(100).default(80),
@@ -6735,11 +6734,6 @@ function buildTcbRules(ctx = {}) {
     category: "ci-scripts",
     describe: ".github/scripts/** (CI helper scripts the managed workflows run)",
     test: (p) => hasAdjacentComponents(p, ".github", "scripts")
-  });
-  rules.push({
-    category: "docs-factory",
-    describe: "docs/factory/** (in-repo reviewable spec copy \u2014 F-specloc)",
-    test: (p) => hasAdjacentComponents(p, "docs", "factory")
   });
   rules.push({
     category: "gate-contract",

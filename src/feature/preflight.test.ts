@@ -14,7 +14,6 @@ const spec = (raw: string | undefined) => ({contracts: raw === undefined ? {} : 
 const protectedBranch: ProtectionApiResult = {
     enabled: true,
     strictUpToDate: true,
-    hasMergeQueue: false,
     requiredStatusChecks: [...config.git.developRequiredStatusChecks],
 }
 

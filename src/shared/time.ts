@@ -18,21 +18,3 @@ export function nowIso(): string {
 export function nowEpoch(): number {
     return Math.floor(Date.now() / 1000)
 }
-
-/**
- * Parse an ISO-8601 timestamp to epoch SECONDS.
- * Throws on an unparseable string (loud-fail, matching the bash `return 1`
- * contract that callers checked).
- */
-export function parseIso8601ToEpoch(iso: string): number {
-    const ms = Date.parse(iso)
-    if (Number.isNaN(ms)) {
-        throw new RangeError(`parseIso8601ToEpoch: unparseable ISO-8601 timestamp: ${iso}`)
-    }
-    return Math.floor(ms / 1000)
-}
-
-/** Convert epoch SECONDS to an ISO-8601 UTC string. */
-export function epochToIso(epochSeconds: number): string {
-    return new Date(epochSeconds * 1000).toISOString()
-}

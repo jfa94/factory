@@ -22,14 +22,11 @@
  */
 /* eslint-disable security/detect-non-literal-fs-filename -- fs seam: paths are internal derived run/spec/state/repo paths, never external input; runtime write-danger is covered by the TCB write-deny hook */
 import {readFile} from 'node:fs/promises'
-import {createLogger} from '../../shared/index.js'
 import {isEnoent} from '../../shared/fs-errors.js'
 import {join} from 'node:path'
 import {z} from 'zod'
 import {runnerName, validateCommand, type CommandValidation} from '../../shared/command-allowlist.js'
 import {GATE_IDS, type GateId} from './gate-id.js'
-
-const log = createLogger('gate-contract')
 
 /** Where the contract lives, relative to the target repo root / worktree. */
 export const GATE_CONTRACT_REL = '.factory/gates.json'
@@ -42,18 +39,18 @@ export const GATE_CONTRACT_REL = '.factory/gates.json'
 export const MUTATION_CHECK_CONTEXT = 'Mutation Testing'
 
 /** The stacks the scaffold resolution table knows how to contract. */
-export const GATE_CONTRACT_STACKS = ['npm', 'deno', 'custom'] as const
+const GATE_CONTRACT_STACKS = ['npm', 'deno', 'custom'] as const
 export type GateContractStack = (typeof GATE_CONTRACT_STACKS)[number]
 
 /** Gates whose strategies EXECUTE a contracted `command` override. */
-export const COMMAND_GATES: readonly GateId[] = ['test', 'type', 'build', 'lint', 'coverage'] as const
+const COMMAND_GATES: readonly GateId[] = ['test', 'type', 'build', 'lint', 'coverage'] as const
 
 /**
  * The RUNNER policy for contracted gate commands (charset validation is the
  * shared allowlist's job). Deliberately modest: the stack runners the scaffold
  * resolution table emits + the bare well-known dev tools.
  */
-export function isAllowedGateRunner(argv: readonly string[]): boolean {
+function isAllowedGateRunner(argv: readonly string[]): boolean {
     const runner = runnerName(argv)
     const a1 = argv[1]
     switch (runner) {
@@ -90,7 +87,7 @@ export function validateGateCommand(command: string): CommandValidation {
  * app-dir: `app/`, `components/`, `utils/`) MUST contract explicit roots or the
  * mutation gate silently never matches a file (the goodbyespy no-op).
  */
-export const MUTATION_DEFAULT_ROOTS: readonly string[] = ['src'] as const
+const MUTATION_DEFAULT_ROOTS: readonly string[] = ['src'] as const
 
 /** One path segment of a plain repo-relative directory path: no globs, no separators. */
 const ROOT_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/
@@ -262,64 +259,6 @@ export async function loadGateContract(rootAbs: string): Promise<GateContractLoa
 }
 
 /**
- * The gates EVERY stack resolver contracts unconditionally (`resolveNpm` /
- * `resolveDeno` in scaffold-gates.ts). If a committed contract leaves one of these
- * `contracted:false`, an operator hand-edited the contract to drop a floor gate —
- * the one misconfig TCB write-protection can't catch (it guards the file's
- * writability, not its content). `run create` warns on each such gate.
- */
-export const DEFAULT_GATES: readonly GateId[] = ['test', 'tdd', 'type'] as const
-
-/**
- * `build` is a floor gate for emit-producing stacks (npm), but deno legitimately
- * waives it (`deno check` covers compilation, there is no emit step). So it is a
- * default gate for every stack EXCEPT deno — folded into the warning set per-stack
- * so a normal deno contract never false-warns.
- */
-function defaultGatesForStack(stack: GateContractStack): readonly GateId[] {
-    return stack === 'deno' ? DEFAULT_GATES : [...DEFAULT_GATES, 'build']
-}
-
-/** One gate the runner will NOT enforce because its contract entry is `contracted:false`. */
-export interface SkippedGate {
-    readonly id: GateId
-    readonly reason: string
-}
-
-/** The enumerated "gates in force" for a contract, plus operator-misconfig warnings. */
-export interface GatesInForce {
-    readonly contracted: readonly GateId[]
-    readonly skipped: readonly SkippedGate[]
-    /** One line per DEFAULT_GATES id that is NOT contracted (a dropped floor gate). */
-    readonly warnings: readonly string[]
-}
-
-/**
- * Enumerate which gates a contract puts in force, and warn when a DEFAULT_GATES
- * floor gate is missing. Pure — derived entirely from the loaded contract.
- */
-export function enumerateGatesInForce(contract: GateContract): GatesInForce {
-    const contracted: GateId[] = []
-    const skipped: SkippedGate[] = []
-    for (const id of GATE_IDS) {
-        const entry = contract.gates[id]
-        if (entry.contracted) {
-            contracted.push(id)
-        } else {
-            skipped.push({id, reason: entry.reason})
-        }
-    }
-    const skippedById = new Map(skipped.map((s) => [s.id, s.reason]))
-    const warnings = defaultGatesForStack(contract.stack)
-        .filter((id) => skippedById.has(id))
-        .map(
-            (id) =>
-                `default-set gate '${id}' is not contracted: ${skippedById.get(id) ?? ''} — the merge gate will not enforce it`
-        )
-    return {contracted, skipped, warnings}
-}
-
-/**
  * The skip-taxonomy split (Decision 46). SCOPE skips are properties of the TASK
  * (nothing in the diff for the gate to act on) — legitimate, excluded from the
  * conjunction even under a contract. TOOLING skips mean the gate COULD NOT RUN
@@ -329,18 +268,12 @@ export function enumerateGatesInForce(contract: GateContract): GatesInForce {
  */
 const SCOPE_SKIP_REASONS: ReadonlySet<string> = new Set(['no-vitest-runnable-tests-in-scope', 'no-mutable-changes'])
 
-export type SkipClass = 'scope' | 'tooling'
+type SkipClass = 'scope' | 'tooling'
 
 export function classifySkip(reason: string): SkipClass {
     return SCOPE_SKIP_REASONS.has(reason) ? 'scope' : 'tooling'
 }
 
-/**
- * Resolve gate `id`'s contracted command override as a validated argv, or
- * undefined when there is no contract / no override. Throws on an invalid
- * command — the loader's schema already rejects those, so reaching one here
- * means a contract bypassed validation (structural, loud).
- */
 /**
  * The mutation gate's mutable-source roots: the contracted `roots` when present,
  * else {@link MUTATION_DEFAULT_ROOTS}. Shared by the local gate's scope filter and
@@ -366,19 +299,11 @@ export function requiredCheckExtras(contract: GateContract | undefined): Require
 }
 
 /**
- * Load the repo's branch-protection extras from its committed contract. NEVER
- * throws: absent → no extras; invalid → no extras + a LOUD warn. Deliberate —
- * the de-escalation paths (finalize/supersede/cancel) call this and a failed
- * de-escalate is worse than a missing extra check.
+ * Resolve gate `id`'s contracted command override as a validated argv, or
+ * undefined when there is no contract / no override. Throws on an invalid
+ * command — the loader's schema already rejects those, so reaching one here
+ * means a contract bypassed validation (structural, loud).
  */
-export async function loadRequiredCheckExtras(rootAbs: string): Promise<RequiredCheckExtras> {
-    const load = await loadGateContract(rootAbs)
-    if (load.state === 'invalid') {
-        log.warn(`${GATE_CONTRACT_REL} at ${rootAbs} is invalid — per-repo required checks ignored: ${load.error}`)
-    }
-    return requiredCheckExtras(load.state === 'ok' ? load.contract : undefined)
-}
-
 export function contractCommand(contract: GateContract | undefined, id: GateId): readonly string[] | undefined {
     const entry = contract?.gates[id]
     if (entry === undefined || !entry.contracted || entry.command === undefined) {

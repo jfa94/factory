@@ -13,7 +13,7 @@
  *   - FACTORY_LOG_LEVEL=...  → one of debug|info|warn|error|silent. Default info.
  */
 
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
+type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
 const LEVEL_RANK: Record<LogLevel | 'silent', number> = {
     debug: 10,
@@ -56,7 +56,7 @@ function safeStringify(value: unknown): string {
     }
 }
 
-export interface Logger {
+interface Logger {
     debug(...args: unknown[]): void
     info(...args: unknown[]): void
     warn(...args: unknown[]): void

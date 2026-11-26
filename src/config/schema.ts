@@ -23,16 +23,6 @@
 import {z} from 'zod'
 import {at} from '../shared/index.js'
 
-/**
- * The closed Agent effort/reasoning domain (weakest→strongest). THE one home for
- * the effort enum: the spawn request (`AgentSpecSchema.effort`) and the producer
- * dial's effort ladder (`model-dial.ts`) reuse it, so an out-of-domain effort is
- * rejected at the boundary instead of flowing through as an open string. Mirrors
- * `RiskTierEnum`.
- */
-export const EffortEnum = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
-export type Effort = z.infer<typeof EffortEnum>
-
 /** Quality gate thresholds (WS6 extends). Defaults from the bash gate scripts. */
 export const QualitySchema = z
     .object({

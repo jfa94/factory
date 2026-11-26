@@ -51,14 +51,6 @@ describe('specExitCode', () => {
         }
         expect(specExitCode(specDefect)).toBe(EXIT.ERROR)
 
-        const reuse: SpecBuildEnvelope = {
-            kind: 'reuse',
-            repo: REPO,
-            issue: 1,
-            pointer: {repo: REPO, spec_id: '1-x', issue_number: 1},
-        }
-        expect(specExitCode(reuse)).toBe(EXIT.OK)
-
         const pause: SpecBuildEnvelope = {
             kind: 'pause',
             repo: REPO,

@@ -23,11 +23,6 @@ export function at<T>(a: readonly T[], i: number): T {
     return nonNull(a[i], `index ${i} out of range (length ${a.length})`)
 }
 
-/** `map.get(k)`, throwing if the key is absent. Replaces `map.get(k)!`. */
-export function getOrThrow<K, V>(m: ReadonlyMap<K, V>, k: K, msg?: string): V {
-    return nonNull(m.get(k), msg ?? 'missing map key')
-}
-
 /** Exhaustiveness check for closed unions: a compile error when a member is unhandled, a throw at runtime. */
 export function assertNever(x: never): never {
     throw new Error(`assertNever: unhandled value ${JSON.stringify(x)}`)

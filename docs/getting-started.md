@@ -71,10 +71,10 @@ The config schema centralizes every default in one place. Print the fully
 resolved config:
 
 ```bash
-node dist/factory.js config-defaults
+node dist/factory.js configure
 ```
 
-This is the all-defaults config (`ConfigSchema.parse({})` under the hood). Every
+With no saved overlay this is the all-defaults config (`ConfigSchema.parse({})`). Every
 gate threshold, the quota curves and the git branch contract are here. See [reference/configuration.md](./reference/configuration.md).
 
 ## 6. Understand the run loop without running it

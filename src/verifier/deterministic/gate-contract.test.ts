@@ -7,9 +7,7 @@ import {
     GateContractSchema,
     classifySkip,
     contractCommand,
-    enumerateGatesInForce,
     loadGateContract,
-    loadRequiredCheckExtras,
     mutationRoots,
     requiredCheckExtras,
     MUTATION_CHECK_CONTEXT,
@@ -282,40 +280,6 @@ describe('contractCommand', () => {
     })
 })
 
-describe('enumerateGatesInForce', () => {
-    it('splits contracted vs skipped, carrying the skip reason', () => {
-        const contract = GateContractSchema.parse(validContract())
-        const inForce = enumerateGatesInForce(contract)
-        expect(inForce.contracted).toEqual(['test', 'tdd', 'type', 'lint', 'build'])
-        expect(inForce.skipped).toEqual([
-            {id: 'coverage', reason: 'coverage not wired yet'},
-            {id: 'mutation', reason: 'waived via --waive mutation'},
-            {id: 'sast', reason: 'no securityCommand configured'},
-        ])
-    })
-
-    it('no warnings when every floor gate is contracted', () => {
-        expect(enumerateGatesInForce(GateContractSchema.parse(validContract())).warnings).toEqual([])
-    })
-
-    it('warns once per dropped floor gate (operator hand-edit TCB cannot catch)', () => {
-        const raw = validContract()
-        ;(raw.gates as Record<string, unknown>).tdd = {contracted: false, reason: 'operator dropped it'}
-        ;(raw.gates as Record<string, unknown>).build = {contracted: false, reason: 'operator dropped it too'}
-        const warnings = enumerateGatesInForce(GateContractSchema.parse(raw)).warnings
-        expect(warnings).toHaveLength(2)
-        expect(warnings[0]).toMatch(/default-set gate 'tdd' is not contracted.*will not enforce it/)
-        expect(warnings[1]).toMatch(/default-set gate 'build' is not contracted/)
-    })
-
-    it('does NOT warn on a deno contract that waives build by stack', () => {
-        const raw = validContract()
-        raw.stack = 'deno'
-        ;(raw.gates as Record<string, unknown>).build = {contracted: false, reason: 'waived-by-stack: no emit step'}
-        expect(enumerateGatesInForce(GateContractSchema.parse(raw)).warnings).toEqual([])
-    })
-})
-
 describe('mutation roots (A4 — the src/ assumption as data)', () => {
     it('accepts contracted mutation with explicit roots', () => {
         const raw = validContract()
@@ -375,21 +339,5 @@ describe('requiredChecks (per-repo protection extras)', () => {
         expect(requiredCheckExtras(GateContractSchema.parse(validContract()))).toEqual({
             requiredChecks: [],
         })
-    })
-
-    it('loadRequiredCheckExtras: absent and invalid both degrade to no extras (never throws)', async () => {
-        const root = await mkdtemp(join(tmpdir(), 'gate-contract-'))
-        expect(await loadRequiredCheckExtras(root)).toEqual({requiredChecks: []})
-        await mkdir(join(root, '.factory'), {recursive: true})
-        await writeFile(join(root, GATE_CONTRACT_REL), '{not json', 'utf8')
-        expect(await loadRequiredCheckExtras(root)).toEqual({requiredChecks: []})
-    })
-
-    it('loadRequiredCheckExtras reads a committed contract', async () => {
-        const root = await mkdtemp(join(tmpdir(), 'gate-contract-'))
-        await mkdir(join(root, '.factory'), {recursive: true})
-        const raw = {...validContract(), requiredChecks: ['pgTAP'], requireMutationAtRest: true}
-        await writeFile(join(root, GATE_CONTRACT_REL), JSON.stringify(raw), 'utf8')
-        expect(await loadRequiredCheckExtras(root)).toEqual({requiredChecks: ['pgTAP']})
     })
 })

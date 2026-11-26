@@ -25,8 +25,7 @@
  * envelope also echoes the concrete paths.
  *
  * Loop (runner-sequenced, ENGINE-bounded):
- *   resolve → reuse(pointer)  → DONE (go straight to `run create`)
- *           → generate(spawn) → [spawn generator → write generated.json] → gate
+ *   resolve → generate(spawn) → [spawn generator → write generated.json] → gate
  *   gate    → revise(blockers)→ [re-spawn generator with blockers] → gate
  *           → review(spawn)   → [spawn reviewer → write verdict.json] → store
  *   store   → revise(reason)  → [re-spawn generator] → gate
@@ -148,23 +147,14 @@ async function dispatch<C>(
 /** The single JSON document each `factory spec` action emits — the runner's contract. */
 export type SpecBuildEnvelope =
     | {
-          /** An existing spec for this issue was reused (Δ X) — no generation needed. */
-          readonly kind: 'reuse'
-          readonly repo: string
-          readonly issue: number
-          readonly pointer: SpecPointer
-      }
-    | {
           /**
-           * Quota stop BEFORE any apex spend (shape-aligned with the next-task pause,
+           * Quota stop BEFORE any apex spend (shape-aligned with the next-action pause,
            * src/orchestrator/quota-gate.ts quotaStopFields). TERMINAL for Phase 1: the
            * runner spawns NOTHING and stops loud. No run exists yet, so nothing is
            * parked and no state is written; a re-run after the window resets (or with
-           * `--ignore-quota`) starts the loop cleanly. Emitted when (a) the pacer says
+           * `--ignore-quota`) starts the loop cleanly. Emitted when the pacer says
            * the 5h/7d window is breached (or the usage signal is unavailable —
-           * fail-closed) before the generate spawn, or (b) `--supersede` targets a
-           * weekly-parked run (mirrors the `resolveOrCreateRun` weekly wall so the
-           * parked run's spec is never replaced out from under it).
+           * fail-closed) before the generate spawn.
            */
           readonly kind: 'pause'
           readonly repo: string
@@ -369,29 +359,17 @@ async function quotaPause(
 // ---------------------------------------------------------------------------
 
 /**
- * Reuse-or-begin: on a store hit return the pointer (Δ X — never regen); else fetch
- * the PRD, persist it to the scratch dir, and emit the apex-pinned generate spawn.
- *
- * Pass `regenerate: true` (from `--supersede`) to SKIP the reuse check and
- * regenerate from the PRD. The old durable spec is NOT deleted here — it survives
- * until `storeSpec` replaces it after the new spec passes gate + review, so a
- * mid-loop failure (or quota pause) leaves the old spec AND any run pointing at it
- * intact. Replacement-at-store also upholds the one-dir-per-issue invariant
- * `resolveByIssue` enforces (delete happens atomically-adjacent to the new write).
+ * Begin generation: fetch the PRD, persist it to the scratch dir, and emit the
+ * apex-pinned generate spawn. An existing spec for the issue is NOT deleted here —
+ * `storeSpec` replaces it only after the new spec passes gate + review, so a
+ * mid-loop failure (or quota pause) leaves it intact.
  */
 export async function resolveSpec(
     deps: SpecBuildDeps,
     repo: string,
     issue: number,
-    {regenerate = false, ignoreQuota = false}: {regenerate?: boolean; ignoreQuota?: boolean} = {}
+    {ignoreQuota = false}: {ignoreQuota?: boolean} = {}
 ): Promise<SpecBuildEnvelope> {
-    if (!regenerate && deps.snapshot === undefined) {
-        const existing = await deps.store.resolveByIssue(repo, issue)
-        if (existing) {
-            return {kind: 'reuse', repo, issue, pointer: deps.store.toPointer(existing)}
-        }
-    }
-
     const prd = await deps.gh.fetchPrd(issue, {repo})
     const {prdPath, generatedPath, attemptsPath} = scratchPaths(deps.scratchRoot, repo, issue)
     await atomicWriteFile(prdPath, stringifyJson(prd))
@@ -417,7 +395,7 @@ export async function resolveSpec(
 
     // ENTRY quota gate (Decision 24 curve, same mapping as applyQuotaGate but with
     // no state write — no run exists yet). Deliberately the ONLY quota check in
-    // the seam: reuse is free, `unspecifiable` beats pause (the author learns the
+    // the seam: `unspecifiable` beats pause (the author learns the
     // PRD is broken even over quota), and a mid-loop gate at gate/store would
     // discard the already-paid generator spawn — continuation is bounded by the
     // attempts counter instead. Fail-closed: an unobservable reading pauses.

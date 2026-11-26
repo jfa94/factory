@@ -103,10 +103,6 @@ Build environment comes from quality.gateEnv.`
  *     (per-machine overrides) is IGNORED.
  *   - Factory + worktree state (`.claude-plugin-data/`, `*.worktree`) must never be
  *     committed.
- *
- * NOTE: `docs/factory/**` (the generated spec.md + tasks.json a run mirrors into the
- * repo) is deliberately NOT ignored — it is tracked as durable, PR-reviewable
- * provenance of the spec that drove each merged PR.
  */
 const GITIGNORE_ENTRIES = [
     '# Claude Code local state (factory scaffold guarantee)',

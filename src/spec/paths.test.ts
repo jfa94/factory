@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest'
 import {join} from 'node:path'
-import {defaultSpecBuildRoot, docsFactoryDir, repoKey, specBuildDir, specDir} from './paths.js'
+import {defaultSpecBuildRoot, repoKey, specBuildDir, specDir} from './paths.js'
 
 describe('repoKey — repo id to one safe path segment', () => {
     it('records the owner/name slash to a dash', () => {
@@ -36,20 +36,6 @@ describe('spec store layout', () => {
     })
     it('rejects an unsafe spec id', () => {
         expect(() => specDir(data, 'acme/x', '../escape')).toThrow()
-    })
-})
-
-describe('docsFactoryDir — the in-repo reviewable spec copy (F-specloc)', () => {
-    it('is keyed by spec-id under <docsRoot>/factory (target-repo, NOT dataDir)', () => {
-        // docsRoot is the target repo's docs/ dir (at process.cwd()), distinct from
-        // the out-of-repo dataDir spec store.
-        expect(docsFactoryDir('/repo/docs', '42-checkout')).toBe(join('/repo/docs', 'factory', '42-checkout'))
-    })
-    it('is NOT keyed by repo (the repo IS the checkout that owns docs/)', () => {
-        expect(docsFactoryDir('/repo/docs', '1-x')).toBe(join('/repo/docs', 'factory', '1-x'))
-    })
-    it('validates the spec-id charset (no traversal into / out of docs/)', () => {
-        expect(() => docsFactoryDir('/repo/docs', '../escape')).toThrow()
     })
 })
 

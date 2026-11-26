@@ -46,7 +46,6 @@ const PROTECTED: ProtectionApiResult = {
     enabled: true,
     requiredStatusChecks: ['Quality', 'Mutation Testing', 'Security Scan'],
     strictUpToDate: true,
-    hasMergeQueue: false,
 }
 
 /** Pragmatic read-back shape for a written gates.json fixture (not the full discriminated union). */
@@ -548,7 +547,6 @@ describe('runScaffold', () => {
                         enabled: true,
                         requiredStatusChecks: ['Quality', 'Security Scan'],
                         strictUpToDate: false, // would REFUSE under the permanent gate
-                        hasMergeQueue: false,
                     },
                 },
             })
@@ -563,7 +561,6 @@ describe('runScaffold', () => {
                         enabled: true,
                         requiredStatusChecks: ['Quality'],
                         strictUpToDate: true,
-                        hasMergeQueue: false,
                     },
                 },
             })

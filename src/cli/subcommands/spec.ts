@@ -17,15 +17,9 @@ import {loadConfig, resolveDataDir} from '../../config/index.js'
 import {defaultSpecBuildRoot} from '../../spec/paths.js'
 import {StatuslineUsageSignal} from '../../quota/index.js'
 import {nowEpoch} from '../../shared/time.js'
-import {
-    SpecStore,
-    RealGhClient,
-    resolveSpec,
-    gateSpec,
-    storeSpec,
-    type SpecBuildDeps,
-    type SpecBuildEnvelope,
-} from '../../spec/index.js'
+import {SpecStore} from '../../spec/store.js'
+import {RealGhClient} from '../../spec/gh.js'
+import {resolveSpec, gateSpec, storeSpec, type SpecBuildDeps, type SpecBuildEnvelope} from '../../spec/build.js'
 import {DefaultGitClient, resolveRepo, type GitClient} from '../../git/index.js'
 import {withUsageGuard, type Subcommand} from '../registry-types.js'
 
@@ -35,7 +29,7 @@ export type {SpecBuildDeps, SpecBuildEnvelope}
 const SPEC_HELP = `factory spec — deterministic spec-build seam (resolve → gate → store)
 
 Usage:
-  factory spec resolve [--repo <owner/name>] --issue <n> [--supersede] [--ignore-quota]
+  factory spec resolve [--repo <owner/name>] --issue <n> [--ignore-quota]
   factory spec gate    [--repo <owner/name>] --issue <n>
   factory spec store   [--repo <owner/name>] --issue <n>
 
@@ -129,7 +123,7 @@ async function run(argv: string[]): Promise<ExitCode> {
         throw new UsageError(`unknown spec action '${action}' (expected resolve | gate | store)`)
     }
 
-    const args = parseArgs(argv.slice(1), {booleans: ['supersede', 'ignore-quota']})
+    const args = parseArgs(argv.slice(1), {booleans: ['ignore-quota']})
     if (args.flag('help') === true) {
         return emitHelp(SPEC_HELP)
     }
@@ -138,14 +132,11 @@ async function run(argv: string[]): Promise<ExitCode> {
     // optional --repo (may probe git) — so a missing/invalid issue stays a fast USAGE.
     const issue = parseIssue(args.requireFlag('issue'))
     const repo = await resolveSpecRepo(args)
-    const supersede = args.flag('supersede') === true
     const ignoreQuota = args.flag('ignore-quota') === true
 
     const deps = wireDeps()
     const envelope =
-        action === 'resolve'
-            ? await resolveSpec(deps, repo, issue, {regenerate: supersede, ignoreQuota})
-            : await handler(deps, repo, issue)
+        action === 'resolve' ? await resolveSpec(deps, repo, issue, {ignoreQuota}) : await handler(deps, repo, issue)
     emitJson(envelope)
     if (envelope.kind === 'unspecifiable') {
         emitError(

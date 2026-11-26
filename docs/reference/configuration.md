@@ -3,8 +3,8 @@
 All configuration lives in one Zod schema, `src/config/schema.ts`, where every
 field carries a default. `ConfigSchema.parse({})` yields a complete, typed config,
 so a missing config file is equivalent to all-defaults. Inspect and edit the
-overlay with `factory configure` (see [cli.md](./cli.md)); print the resolved
-config with `factory config-defaults`.
+overlay with `factory configure` (see [cli.md](./cli.md)); `factory configure`
+with no arguments prints the resolved config.
 
 Edits are persisted as a **sparse overlay** — only the keys you set are written,
 so unset keys continue to track future default changes.

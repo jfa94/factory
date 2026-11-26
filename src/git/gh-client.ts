@@ -21,8 +21,6 @@ export interface ProtectionApiResult {
     requiredStatusChecks: string[]
     /** `required_status_checks.strict` — branches must be up-to-date before merge. */
     strictUpToDate: boolean
-    /** Whether native GitHub merge-queue is configured for this branch. */
-    hasMergeQueue: boolean
 }
 
 /** Per-call gh options. */
@@ -44,8 +42,6 @@ export interface GhClient {
         contexts: readonly string[],
         opts?: GhOpts
     ): Promise<void>
-    /** Detect whether native GitHub merge-queue is available for this branch. */
-    mergeQueueProbe(owner: string, repo: string, branch: string, opts?: GhOpts): Promise<boolean>
 }
 
 /** Body for a branch-protection PUT (the subset WS3 sets). */
@@ -70,9 +66,6 @@ const GhProtectionSchema = z.object({
         .object({strict: z.boolean().optional(), contexts: z.array(z.string()).optional()})
         .nullish(),
 })
-
-/** `gh api …/rules/branches/…` ruleset rows — only `type` is read. */
-const GhRulesSchema = z.array(z.object({type: z.string().optional()}))
 
 /**
  * Parse a `gh --json` payload, FAILING LOUD on truncation. A clipped payload is
@@ -118,7 +111,6 @@ export class DefaultGhClient implements GhClient {
                     enabled: false,
                     requiredStatusChecks: [],
                     strictUpToDate: false,
-                    hasMergeQueue: false,
                 }
             }
             throw ghApiFailure(path, r)
@@ -128,22 +120,10 @@ export class DefaultGhClient implements GhClient {
         }
         const raw = GhProtectionSchema.parse(parseJson(r.stdout, path))
         const rsc = raw.required_status_checks ?? null
-        // hasMergeQueue is ADVISORY metadata here — no consumer reads it for a decision
-        // (the merge path re-probes via the serial writer). The probe now throws on a
-        // "couldn't tell" gh failure; CONTAIN it so a transient ruleset-API blip can't
-        // make this preflight protection read fail-loud and refuse the run.
-        let mq = false
-        try {
-            mq = await this.mergeQueueProbe(owner, repo, branch, opts)
-        } catch (err) {
-            const detail = err instanceof Error ? err.message : String(err)
-            log.warn(`merge-queue probe failed during protection read (${detail}) — assuming no queue`)
-        }
         return {
             enabled: true,
             requiredStatusChecks: rsc?.contexts ?? [],
             strictUpToDate: rsc?.strict === true,
-            hasMergeQueue: mq,
         }
     }
 
@@ -200,32 +180,5 @@ export class DefaultGhClient implements GhClient {
             ...this.execOpts(opts),
             input: payload,
         })
-    }
-
-    async mergeQueueProbe(owner: string, repo: string, branch: string, opts?: GhOpts): Promise<boolean> {
-        // Detect a native merge-queue rule via the branch rulesets API. A 404 / Not
-        // Found (no ruleset record for the branch) is the GENUINE negative → false. Any
-        // OTHER non-zero exit (auth, rate-limit, 5xx) or a truncated body means
-        // "couldn't tell" — THROW rather than lie "absent", so the caller degrades
-        // observably instead of silently downgrading off a real native merge queue
-        // (mirrors repoProtection). A successfully-fetched but oddly-shaped 200 body is
-        // a real negative (no merge_queue rule) → false.
-        const path = `repos/${owner}/${repo}/rules/branches/${branch}`
-        const r = await this.runner(['api', path], this.execOpts(opts))
-        if (r.code !== 0) {
-            if (/404|Not Found/i.test(r.stderr)) {
-                return false
-            }
-            throw ghApiFailure(path, r)
-        }
-        if (r.truncated) {
-            throw new Error(`gh api ${path}: output truncated — refusing to parse clipped ruleset JSON`)
-        }
-        // Unparseable JSON in a 200 body means "couldn't tell" — parseJson throws
-        // rather than silently return false and mask a real native merge queue. A
-        // parseable-but-oddly-shaped body (not the ruleset array) is a real negative:
-        // safeParse fails → false (mirrors comment above).
-        const rules = GhRulesSchema.safeParse(parseJson(r.stdout, path))
-        return rules.success && rules.data.some((rule) => rule.type === 'merge_queue')
     }
 }

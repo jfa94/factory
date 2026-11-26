@@ -25,7 +25,7 @@
  */
 
 /** A named secret pattern. `source` is the raw regex body (no flags). */
-export interface SecretPattern {
+interface SecretPattern {
     /** Human-readable provider/shape name. */
     readonly name: string
     /** Regex body (without flags); compiled global+case-sensitive on use. */

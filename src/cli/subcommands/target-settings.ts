@@ -52,7 +52,7 @@ const log = createLogger('cli:target-settings')
  * an interactive factory run needs in the TARGET repo. Each entry maps to a
  * concrete pipeline action:
  *
- *   - `Bash(factory:*)`        — the runner shells `factory next-task/next-action/…`.
+ *   - `Bash(factory:*)`        — the runner shells `factory next-action/…`.
  *   - `Bash(git:*)` / `Bash(gh:*)` — preflight `git rev-parse`, reviewer
  *                                 `git -C <wt> diff`, scaffold's `gh repo view`,
  *                                 plus producers' commit/branch plumbing.

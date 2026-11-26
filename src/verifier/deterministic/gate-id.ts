@@ -13,11 +13,11 @@
 export type GateId = 'test' | 'tdd' | 'coverage' | 'mutation' | 'sast' | 'type' | 'lint' | 'build'
 
 /**
- * The closed evidence-label domain for a gate verdict: a deterministic gate, the
- * holdout check, or a panel reviewer. Keep it a closed union so a typo'd label
+ * The closed evidence-label domain for a gate verdict: a deterministic gate or a
+ * panel reviewer. Keep it a closed union so a typo'd label
  * (e.g. `"tests"`) is a compile error.
  */
-export type EvidenceGate = GateId | 'holdout' | `panel:${string}`
+export type EvidenceGate = GateId | `panel:${string}`
 
 /** All gate ids, in canonical order (drives default enablement + iteration). */
 export const GATE_IDS: readonly GateId[] = [

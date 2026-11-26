@@ -15,9 +15,7 @@
  * rather than per-call. Route JSON fs through here instead of raw node:fs.
  */
 /* eslint-disable security/detect-non-literal-fs-filename */
-import {readFileSync} from 'node:fs'
 import {readFile} from 'node:fs/promises'
-import {atomicWriteFile, atomicWriteFileSync} from './atomic-write.js'
 
 /** Thrown when JSON text cannot be parsed. Carries the offending source path. */
 export class JsonParseError extends Error {
@@ -55,11 +53,6 @@ export async function readAgentJsonFile(path: string): Promise<unknown> {
     return parseJson(unwrapJson(await readFile(path, 'utf8')), path)
 }
 
-/** Synchronously read+parse a JSON file (lock-free). Returns `unknown` — validate before use. */
-export function readJsonFileSync(path: string): unknown {
-    return parseJson(readFileSync(path, 'utf8'), path)
-}
-
 /**
  * Asynchronously read+parse a JSON file (lock-free). The optional `<T>` is a
  * caller-asserted shape for reading our OWN serialized files (state/spec/debug);
@@ -72,14 +65,4 @@ export async function readJsonFile<T = unknown>(path: string): Promise<T> {
 /** Stable, pretty (2-space) JSON serialization with a trailing newline. */
 export function stringifyJson(value: unknown): string {
     return JSON.stringify(value, null, 2) + '\n'
-}
-
-/** Atomically (and durably) write `value` as pretty JSON. Sync variant. */
-export function writeJsonFileSync(path: string, value: unknown): void {
-    atomicWriteFileSync(path, stringifyJson(value))
-}
-
-/** Atomically (and durably) write `value` as pretty JSON. Async variant. */
-export async function writeJsonFile(path: string, value: unknown): Promise<void> {
-    await atomicWriteFile(path, stringifyJson(value))
 }

@@ -83,7 +83,7 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
     })
 
     it('Decision 39: the e2e deny is context-free (fires even without a wired repo dir)', () => {
-        // Like .github/workflows/** and docs/factory/**, component-anchored and
+        // Like .github/workflows/**, component-anchored and
         // unconditional — an implementer touching e2e/** is denied even before a
         // repoRoot is wired into ctx.
         const p = join(repoRoot, 'e2e', 'checkout.spec.ts')
@@ -127,30 +127,12 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
         expect(isTcbProtected(p, ctx())).toBeNull()
     })
 
-    it('F-specloc: ADVERSARIAL — an implementer write to docs/factory/<spec-id>/tasks.json is DENIED', () => {
-        // The in-repo reviewable spec copy is implementer-immutable, exactly like
-        // .github/workflows/** — an implementer that could edit it would weaken its own
-        // acceptance criteria. Mirrors the ci-workflows deny.
-        const p = join(repoRoot, 'docs', 'factory', '1-x', 'tasks.json')
-        writeFileSync(p, 'x')
-        expect(isTcbProtected(p, ctx())?.rule.category).toBe('docs-factory')
-    })
-
-    it('F-specloc: the docs/factory deny is context-free (fires even without a wired repo/data dir)', () => {
-        // Like .github/workflows/**, the rule is component-anchored and unconditional:
-        // it does not need ctx to fire, so a Bash absolute-path write is still denied.
-        const p = join(repoRoot, 'docs', 'factory', '1-x', 'spec.md')
-        writeFileSync(p, 'x')
-        expect(isTcbProtected(p)?.rule.category).toBe('docs-factory')
-    })
-
-    it('F-specloc: a non-factory docs path (e.g. docs/guide.md) is NOT protected', () => {
-        // Scoped, not 'all of docs/'. Only docs/factory/** is the implementer-immutable
-        // spec artifact; ordinary in-repo docs stay writable.
-        const p = join(repoRoot, 'docs', 'guide.md')
-        mkdirSync(join(repoRoot, 'docs'), {recursive: true})
-        writeFileSync(p, 'x')
-        expect(isTcbProtected(p, ctx())).toBeNull()
+    it('in-repo docs paths are NOT protected (docs/guide.md, docs/factory/1-x/tasks.json)', () => {
+        mkdirSync(join(repoRoot, 'docs', 'factory', '1-x'), {recursive: true})
+        for (const p of [join(repoRoot, 'docs', 'guide.md'), join(repoRoot, 'docs', 'factory', '1-x', 'tasks.json')]) {
+            writeFileSync(p, 'x')
+            expect(isTcbProtected(p, ctx())).toBeNull()
+        }
     })
 
     it('D46: ADVERSARIAL — a producer write to .factory/gates.json is DENIED', () => {
@@ -280,7 +262,6 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
         expect(categories).toContain('data-runs')
         expect(categories).toContain('data-specs')
         expect(categories).toContain('data-config')
-        expect(categories).toContain('docs-factory')
         expect(categories).toContain('e2e-suite')
         expect(categories).toContain('gate-contract')
         expect(categories).toContain('scaffold-lock')

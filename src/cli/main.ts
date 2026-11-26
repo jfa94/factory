@@ -3,7 +3,7 @@
  *
  * The registry is a FROZEN seam: downstream workstreams register their
  * subcommands by importing {@link cliRegistry} and adding entries (e.g.
- * `factory next-task`, `factory state`, `factory next-action`). `dispatch()`
+ * `factory state`, `factory next-action`). `dispatch()`
  * returns a numeric {@link ExitCode}; the thin entry `src/bin/factory.ts` is the
  * ONLY place that calls `process.exit` with it.
  *
@@ -15,8 +15,6 @@
  */
 import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 import type {Subcommand} from './registry-types.js'
-import {loadConfig} from '../config/index.js'
-import {stringifyJson} from '../shared/json.js'
 import {nonNull} from '../shared/index.js'
 import {configureCommand} from './subcommands/configure.js'
 import {scaffoldCommand} from './subcommands/scaffold.js'
@@ -27,29 +25,14 @@ import {statuslineCommand} from './subcommands/statusline.js'
 
 /** The mutable subcommand registry. Downstream WS add entries to this object. */
 export const cliRegistry: Record<string, Subcommand> = {
-    'config-defaults': {
-        describe: 'Print the resolved config (defaults + any config.json) as JSON',
-        run: () => {
-            // Doubles as a live smoke test of the config schema + loader. loadConfig
-            // returns all-defaults when no data dir / config file is present.
-            const cfg = loadConfig()
-            process.stdout.write(stringifyJson(cfg))
-            return EXIT.OK
-        },
-    },
     configure: configureCommand,
     debug: featureCommand('debug'),
     resume: featureCommand('resume'),
     run: featureCommand('run'),
     spec: specCommand,
-    rescue: featureCommand('rescue'),
-    reconcile: featureCommand('reconcile'),
-    score: featureCommand('score'),
-    miss: featureCommand('miss'),
     state: featureCommand('state'),
     scaffold: scaffoldCommand,
     'next-action': featureCommand('next-action'),
-    'next-task': featureCommand('next-task'),
     statusline: statuslineCommand,
     autonomy: autonomyCommand,
 }

@@ -10,9 +10,10 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
 import {resolveSpec, gateSpec, storeSpec, buildManifest, type SpecBuildDeps} from './build.js'
-import {SpecStore, SPEC_DEFAULTS, type GhClient, type Prd} from './index.js'
+import {SpecStore} from './store.js'
+import type {GhClient, Prd} from './gh.js'
 import {fakeUsageSignal, type UsageReading} from '../quota/index.js'
-import {loadConfig} from '../config/index.js'
+import {loadConfig, SPEC_DEFAULTS} from '../config/index.js'
 import {stringifyJson} from '../shared/json.js'
 import {specBuildDir} from './paths.js'
 import {at} from '../shared/index.js'
@@ -144,7 +145,7 @@ const fakeGh: GhClient = {
 
 function deps(): SpecBuildDeps {
     return {
-        store: new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')}),
+        store: new SpecStore({dataDir}),
         gh: fakeGh,
         config: loadConfig({dataDir}),
         usage: fakeUsageSignal(USAGE_OK),
@@ -204,19 +205,6 @@ afterEach(async () => {
 })
 
 describe('resolveSpec', () => {
-    it('reuses an existing spec by issue number (Δ X — no generation)', async () => {
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
-
-        const env = await resolveSpec(deps(), REPO, ISSUE)
-        expect(env.kind).toBe('reuse')
-        if (env.kind !== 'reuse') {
-            throw new Error('unreachable')
-        }
-        expect(env.pointer.issue_number).toBe(ISSUE)
-        expect(env.pointer.spec_id).toBe(`${ISSUE}-email-login`)
-    })
-
     it('emits the apex-pinned generate spawn + writes prd.json when no spec exists', async () => {
         const env = await resolveSpec(deps(), REPO, ISSUE)
         expect(env.kind).toBe('generate')
@@ -265,55 +253,34 @@ describe('resolveSpec specifiability refusal (S9 — Δ pre-generation, zero age
         const prd = JSON.parse(await readFile(env.prd_path, 'utf8')) as Prd
         expect(prd.body).toBe(TRIVIAL_BODY)
     })
-
-    it('Δ the reuse path never runs the gate (an existing spec wins)', async () => {
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
-
-        const env = await resolveSpec(depsWithBody(TRIVIAL_BODY), REPO, ISSUE)
-        expect(env.kind).toBe('reuse')
-    })
 })
 
-describe('resolveSpec with regenerate:true (--supersede)', () => {
-    it('skips the reuse check and emits generate — never reuse', async () => {
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
+describe('resolveSpec over an existing spec', () => {
+    it('emits generate even when a spec is already stored', async () => {
+        const store = new SpecStore({dataDir})
         await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
 
-        const env = await resolveSpec(deps(), REPO, ISSUE, {regenerate: true})
+        const env = await resolveSpec(deps(), REPO, ISSUE)
         expect(env.kind).toBe('generate')
     })
 
     it('the old durable spec SURVIVES resolve — replaced only when store persists the new one', async () => {
         // A mid-loop failure (crash, quota pause) must leave the old spec — and any
         // active run pointing at it — intact. Deletion happens at storeSpec time.
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
+        const store = new SpecStore({dataDir})
         await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
 
-        await resolveSpec(deps(), REPO, ISSUE, {regenerate: true})
+        await resolveSpec(deps(), REPO, ISSUE)
         expect((await store.resolveByIssue(REPO, ISSUE))?.spec_id).toBe(`${ISSUE}-email-login`)
-    })
-
-    it('regenerate:false still reuses an existing spec', async () => {
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
-
-        const env = await resolveSpec(deps(), REPO, ISSUE, {regenerate: false})
-        expect(env.kind).toBe('reuse')
-    })
-
-    it('regenerate:true with no existing spec is a no-op — still emits generate', async () => {
-        const env = await resolveSpec(deps(), REPO, ISSUE, {regenerate: true})
-        expect(env.kind).toBe('generate')
     })
 
     it('storeSpec replaces a different-slug old spec — no two-dirs integrity error', async () => {
         // Regen slug drift: the old spec is `123-email-login`, the regenerated one
         // comes back `123-login-rework`. Store must atomically-adjacently swap them.
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
+        const store = new SpecStore({dataDir})
         await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
 
-        await resolveSpec(deps(), REPO, ISSUE, {regenerate: true}) // writes scratch prd.json
+        await resolveSpec(deps(), REPO, ISSUE) // writes scratch prd.json
         await writeScratch('generated.json', {...PASS_GENERATED, slug: 'login-rework'})
         await writeScratch('verdict.json', PASS_VERDICT)
 
@@ -573,18 +540,11 @@ describe('storeSpec', () => {
         }
         expect(env.pointer.spec_id).toBe(`${ISSUE}-email-login`)
 
-        // The durable spec is now readable + a subsequent resolve reuses it.
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
+        // The durable spec is now readable.
+        const store = new SpecStore({dataDir})
         const request = await store.read(REPO, env.pointer.spec_id)
         expect(request.tasks).toHaveLength(1)
         expect(at(request.tasks, 0).task_id).toBe('T1')
-
-        // Δ S9: the PRD snapshot landed durably beside the spec.
-        expect(await store.hasPrd(REPO, env.pointer.spec_id)).toBe(true)
-        expect((await store.readPrd(REPO, env.pointer.spec_id)).body).toBe(PRD_BODY)
-
-        const reResolve = await resolveSpec(deps(), REPO, ISSUE)
-        expect(reResolve.kind).toBe('reuse')
     })
 
     it('a reviewer that wrote no verdict is re-dispatched within the regen bound', async () => {
@@ -642,14 +602,6 @@ describe('resolveSpec quota gate (entry-only)', () => {
         expect(env.scope).toBe('unavailable')
         expect(env.resets_at_epoch).toBeUndefined()
         expect(Object.keys(env).sort()).toEqual(['issue', 'kind', 'reason', 'repo', 'scope'])
-    })
-
-    it('an existing spec still REUSES over quota (reuse is free — never pauses)', async () => {
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
-
-        const env = await resolveSpec(depsWithUsage(USAGE_OVER_7D), REPO, ISSUE)
-        expect(env.kind).toBe('reuse')
     })
 
     it('an unspecifiable PRD beats the pause (the author learns the PRD is broken even over quota)', async () => {
@@ -843,14 +795,9 @@ describe('envelope exact shapes (runner contract)', () => {
         // from the durable store alone.
         await rm(specBuildDir(dataDir, REPO, ISSUE), {recursive: true, force: true})
 
-        const store = new SpecStore({dataDir, docsRoot: join(dataDir, '_docs')})
+        const store = new SpecStore({dataDir})
         const request = await store.read(REPO, env.pointer.spec_id)
         expect(request.tasks).toHaveLength(1)
         expect(at(request.tasks, 0).task_id).toBe('T1')
-        // Δ S9: the PRD snapshot is durable too — traceability reads it at finalize.
-        expect((await store.readPrd(REPO, env.pointer.spec_id)).body).toBe(PRD_BODY)
-
-        const reResolve = await resolveSpec(deps(), REPO, ISSUE)
-        expect(reResolve.kind).toBe('reuse')
     })
 })

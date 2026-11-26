@@ -47,7 +47,7 @@ export const DEFAULT_FILE_LOCK_TUNING: FileLockTuning = {
     retryMaxTimeout: 500,
 }
 
-export interface FileLockOptions {
+interface FileLockOptions {
     /** Parent dir of the lockfile. */
     dir: string
     /** The lockfile path (proper-lockfile creates a sibling `<path>.lock`). */

@@ -1,16 +1,8 @@
 import {describe, it, expect, beforeEach, afterEach} from 'vitest'
-import {mkdtempSync, readdirSync, rmSync} from 'node:fs'
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {
-    parseJson,
-    JsonParseError,
-    readJsonFileSync,
-    writeJsonFileSync,
-    writeJsonFile,
-    readJsonFile,
-    stringifyJson,
-} from './json.js'
+import {parseJson, JsonParseError, readJsonFile, stringifyJson} from './json.js'
 
 let dir: string
 beforeEach(() => {
@@ -35,19 +27,12 @@ describe('parseJson', () => {
     })
 })
 
-describe('json file round-trip (atomic write)', () => {
-    it('writeJsonFileSync then readJsonFileSync round-trips', () => {
+describe('json file round-trip', () => {
+    it('readJsonFile reads what stringifyJson wrote', async () => {
         const p = join(dir, 'x.json')
         const value = {nested: {arr: [1, 2, 3]}, s: 'hi'}
-        writeJsonFileSync(p, value)
-        expect(readJsonFileSync(p)).toEqual(value)
-    })
-
-    it('async variant round-trips and leaves no temp residue', async () => {
-        const p = join(dir, 'y.json')
-        await writeJsonFile(p, {ok: true})
-        expect(await readJsonFile(p)).toEqual({ok: true})
-        expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([])
+        writeFileSync(p, stringifyJson(value))
+        expect(await readJsonFile(p)).toEqual(value)
     })
 
     it('stringifyJson is pretty with a trailing newline', () => {

@@ -26,7 +26,6 @@ export type TcbCategory =
     | 'data-runs'
     | 'data-specs'
     | 'data-config'
-    | 'docs-factory'
     | 'e2e-suite'
 
 /** One compiled denylist rule. `test(absPath)` decides membership. */

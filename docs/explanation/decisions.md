@@ -513,6 +513,11 @@ takes `unknown` and renders the offending value with `JSON.stringify` so the mes
 distinguishes `2` from `"2"`. Missing-key and non-object locks still degrade fail-safe to an
 empty lock, unchanged — unreadable bytes carry nothing to destroy.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - spec mirror removed).** Runs no longer write
+`docs/factory/<spec-id>/`; nothing read it. The TCB `docs-factory` rule is deleted, so a
+target repo's `docs/factory/` is ordinary documentation. Existing mirror directories in target
+repositories are left for their owners.
+
 ---
 
 ## Decision 16: Asymmetric Auto-Merge Strategy
@@ -1776,6 +1781,12 @@ before any agent runs; a run whose shipped diff does not satisfy the PRD's
 requirements cannot merge to develop; and a human can opt into signing off the
 spec before the pipeline spends anything. Cost: +1 Opus audit per completed run.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - stored specs are regenerated, not reused).** `spec resolve`
+always emits `generate`; the reuse branch was unreachable in production and `--supersede` is
+removed. `storeSpec` still replaces the old spec only after the new one passes gate and review.
+The `prd.json` snapshot is still written beside the spec; its unused readers (`hasPrd`,
+`readPrd`, `parsePrd`) are deleted. The `docs/factory/<spec-id>/` mirror is no longer written.
+
 ---
 
 ## Decision 48 — `factory recover` + Bounded Auto-Rescue (Self-Heal)
@@ -2370,6 +2381,8 @@ warnings}`. `run create` warns on stderr per dropped floor gate and carries `gat
   deno (deno waives build by stack, so no false-warn). A dropped floor gate is the one
   misconfig TCB write-protection can't catch — it guards the file's writability, not its
   content. Extends [Decision 46](#decision-46--the-gate-contract-scaffold-time-applicability-committed-and-enforced).
+  *(v2.0.0-rc.16: the v2 engine never called it; `enumerateGatesInForce` and `DEFAULT_GATES`
+  are deleted.)*
   See [Gates in force](../reference/automated-gates.md#gates-in-force-s3).
 
 - **S4 — `--e2e` testDir preflight.** `assertE2ePrereqs`
@@ -3222,6 +3235,10 @@ provenance; the verification reuses the Decision 5 checkpoint tip and the gate-s
 seam. Complements Decision 72 (`run stop`) — together they remove both halves of the
 cancel→blind-recreate failure chain.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - spec ledger removed).** The v2 engine never wrote or
+read `ledger.json`; the reader module and its store method are deleted. The v2 `already-satisfied`
+result and `factory state --ledger` are unrelated and remain.
+
 ---
 
 ## Decision 71 — Dead Spawns Spend Redrives, Not Rungs; Repeated Identical Gate Failures Rederive the Tests
@@ -3429,8 +3446,8 @@ Testing"` is rejected here (it is owned by the profiles).
   profile too (reversing this decision's default that the baseline drops exactly mutation); a
   no-op when the run profile dropped the context entirely.
 
-Both never throw at load (`loadRequiredCheckExtras`, `requiredCheckExtras` in
-`gate-contract.ts`): absent → no extras, invalid → no extras + a loud warn — the
+Both never throw at load (`requiredCheckExtras` in `gate-contract.ts`; the v1 file
+loader `loadRequiredCheckExtras` was deleted in v2.0.0-rc.16): absent → no extras, invalid → no extras + a loud warn — the
 de-escalation paths (finalize / supersede / `cancel --cleanup`) must not fail on a broken
 contract. All six protection PUT sites merge the extras: scaffold provisioning, run-start
 escalate + supersede, resume re-escalate + `cancel --cleanup`, and finalize de-escalate (the

@@ -9,7 +9,6 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {detectMutationRoots, detectStack, resolveGateContract, recommendFastCheck} from './scaffold-gates.js'
-import {DEFAULT_GATES} from '../../verifier/deterministic/gate-contract.js'
 
 let root: string
 
@@ -174,19 +173,20 @@ describe('resolveGateContract — refusals', () => {
     })
 })
 
-describe('DEFAULT_GATES ↔ resolver reality', () => {
-    it('every resolver contracts every DEFAULT_GATES id (pins the floor constant to scaffold)', async () => {
+describe('floor gates ↔ resolver reality', () => {
+    const FLOOR_GATES = ['test', 'tdd', 'type'] as const
+    it('every resolver contracts every floor gate', async () => {
         await npmFixture({'@stryker-mutator/core': '1', '@vitest/coverage-v8': '1'})
         await mkdir(join(root, 'src'), {recursive: true})
         await writeFile(join(root, 'src', 'main.ts'), 'export const one = 1\n', 'utf8')
         const npm = await resolveGateContract({targetRoot: root, waiveMutation: false, waiveCoverage: false})
-        for (const id of DEFAULT_GATES) {
+        for (const id of FLOOR_GATES) {
             expect(npm.gates[id].contracted, `npm must contract '${id}'`).toBe(true)
         }
         await rm(join(root, 'package.json'), {force: true})
         await writeFile(join(root, 'deno.json'), JSON.stringify({tasks: {build: 'deno run -A build.ts'}}), 'utf8')
         const deno = await resolveGateContract({targetRoot: root, waiveMutation: true, waiveCoverage: true})
-        for (const id of DEFAULT_GATES) {
+        for (const id of FLOOR_GATES) {
             expect(deno.gates[id].contracted, `deno must contract '${id}'`).toBe(true)
         }
     })

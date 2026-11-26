@@ -18,22 +18,16 @@ const PRD: Prd = {
 }
 
 let dataDir: string
-// A throwaway docs root so the F-specloc in-repo reviewable copy never lands in
-// the real repo's docs/ during tests (test isolation — no shared mutable state).
-let docsRoot: string
 
 beforeEach(async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'ws5-store-'))
-    docsRoot = await mkdtemp(join(tmpdir(), 'ws5-store-docs-'))
 })
 afterEach(async () => {
     await rm(dataDir, {recursive: true, force: true})
-    await rm(docsRoot, {recursive: true, force: true})
 })
 
-/** Construct a store with both the dataDir and a throwaway docs root injected. */
 function newStore(): SpecStore {
-    return new SpecStore({dataDir, docsRoot})
+    return new SpecStore({dataDir})
 }
 
 function request(over: Partial<SpecManifest> = {}): SpecManifest {
@@ -93,99 +87,8 @@ describe('SpecStore.write — durable bare-array tasks.json + pointer', () => {
     })
 })
 
-describe('SpecStore.write — F-specloc: in-repo reviewable copy under docs/factory/<spec-id>/', () => {
-    it('ALSO writes spec.md + tasks.json to <docsRoot>/factory/<spec-id>/ (PR-reviewable)', async () => {
-        const docsRoot = await mkdtemp(join(tmpdir(), 'ws5-docs-'))
-        try {
-            const store = new SpecStore({dataDir, docsRoot})
-            const m = request()
-            await store.write(m, '# Checkout spec', PRD)
-
-            const reviewDir = join(docsRoot, 'factory', m.spec_id)
-            expect(await readFile(join(reviewDir, 'spec.md'), 'utf8')).toBe('# Checkout spec')
-            const reviewTasks = JSON.parse(await readFile(join(reviewDir, 'tasks.json'), 'utf8')) as SpecTask[]
-            expect(Array.isArray(reviewTasks)).toBe(true)
-            expect(at(reviewTasks, 0).task_id).toBe('task_1')
-        } finally {
-            await rm(docsRoot, {recursive: true, force: true})
-        }
-    })
-
-    it('keeps the CANONICAL read-path in the dataDir — read() never touches docsRoot', async () => {
-        const docsRoot = await mkdtemp(join(tmpdir(), 'ws5-docs-'))
-        try {
-            const store = new SpecStore({dataDir, docsRoot})
-            const m = request()
-            await store.write(m, '# spec', PRD)
-            // Blow away the in-repo copy: the canonical read still resolves from dataDir.
-            await rm(join(docsRoot, 'factory'), {recursive: true, force: true})
-            const read = await store.read(m.repo, m.spec_id)
-            expect(at(read.tasks, 0).task_id).toBe('task_1')
-            // And rerun-by-issue still resolves from the dataDir scan (not docsRoot).
-            const found = await store.resolveByIssue(m.repo, m.issue_number)
-            expect(nonNull(found).spec_id).toBe(m.spec_id)
-        } finally {
-            await rm(docsRoot, {recursive: true, force: true})
-        }
-    })
-
-    it('mirror-write failure does NOT abort the canonical store (best-effort-but-loud)', async () => {
-        // Force the in-repo mirror write to fail deterministically: point docsRoot at
-        // an existing FILE. docsFactoryDir() resolves to <docsRoot>/factory/<spec-id>,
-        // so atomicWriteFile's `mkdir(..., {recursive:true})` hits an existing file as
-        // an ancestor and throws ENOTDIR — cross-platform-safe, no perms juggling.
-        const docsFile = join(await mkdtemp(join(tmpdir(), 'ws5-docsfile-')), 'docs')
-        await writeFile(docsFile, 'i am a file, not a dir')
-
-        const store = new SpecStore({dataDir, docsRoot: docsFile})
-        const m = request()
-
-        // write() must RESOLVE — the mirror failure is swallowed-but-warned, not fatal.
-        const pointer = await store.write(m, '# Checkout spec', PRD)
-        expect(SpecPointerSchema.parse(pointer)).toEqual({
-            repo: 'owner/name',
-            spec_id: '123-checkout',
-            issue_number: 123,
-        })
-
-        // The CANONICAL spec is fully + correctly persisted in the dataDir.
-        const dir = specDir(dataDir, m.repo, m.spec_id)
-        expect(await readFile(join(dir, 'spec.md'), 'utf8')).toBe('# Checkout spec')
-        const tasksRaw = JSON.parse(await readFile(join(dir, 'tasks.json'), 'utf8')) as SpecTask[]
-        expect(Array.isArray(tasksRaw)).toBe(true)
-        expect(at(tasksRaw, 0).task_id).toBe('task_1')
-        expect(await readFile(join(dir, 'spec.meta.json'), 'utf8')).toContain('generated_at')
-
-        // read / resolveByIssue still resolve from the canonical dataDir store.
-        const read = await store.read(m.repo, m.spec_id)
-        expect(at(read.tasks, 0).task_id).toBe('task_1')
-        const found = await store.resolveByIssue(m.repo, m.issue_number)
-        expect(nonNull(found).spec_id).toBe(m.spec_id)
-
-        // And the in-repo copy is ABSENT (the mirror never landed).
-        await expect(readFile(join(docsFile, 'factory', m.spec_id, 'spec.md'), 'utf8')).rejects.toThrow()
-    })
-
-    it('does NOT leak run/spec internals into docs/: no spec.meta.json holdout in the copy', async () => {
-        const docsRoot = await mkdtemp(join(tmpdir(), 'ws5-docs-'))
-        try {
-            const store = new SpecStore({dataDir, docsRoot})
-            const m = request()
-            await store.write(m, '# spec', PRD)
-            const reviewDir = join(docsRoot, 'factory', m.spec_id)
-            // Sidecar is a dataDir reconstruction detail — keep it out of the repo copy.
-            await expect(readFile(join(reviewDir, 'spec.meta.json'), 'utf8')).rejects.toThrow()
-            // The dataDir copy DOES carry the holdout (canonical reconstruction).
-            const canonicalDir = specDir(dataDir, m.repo, m.spec_id)
-            expect(await readFile(join(canonicalDir, 'spec.meta.json'), 'utf8')).toContain('generated_at')
-        } finally {
-            await rm(docsRoot, {recursive: true, force: true})
-        }
-    })
-})
-
 describe('SpecStore PRD snapshot (S9, Decision 47)', () => {
-    it('write persists prd.json beside spec.md — canonical only, NOT mirrored to docs/', async () => {
+    it('write persists prd.json beside spec.md', async () => {
         const store = newStore()
         const m = request()
         await store.write(m, '# spec', PRD)
@@ -193,38 +96,10 @@ describe('SpecStore PRD snapshot (S9, Decision 47)', () => {
         const dir = specDir(dataDir, m.repo, m.spec_id)
         const persisted = JSON.parse(await readFile(join(dir, 'prd.json'), 'utf8')) as Prd
         expect(persisted).toEqual(PRD)
-        // The PRD is already public on the issue — no in-repo mirror copy.
-        await expect(readFile(join(docsRoot, 'factory', m.spec_id, 'prd.json'), 'utf8')).rejects.toThrow()
-    })
-
-    it('hasPrd: false before write, true after; readPrd round-trips', async () => {
-        const store = newStore()
-        const m = request()
-        expect(await store.hasPrd(m.repo, m.spec_id)).toBe(false)
-        await store.write(m, '# spec', PRD)
-        expect(await store.hasPrd(m.repo, m.spec_id)).toBe(true)
-        expect(await store.readPrd(m.repo, m.spec_id)).toEqual(PRD)
-    })
-
-    it('readPrd fails loud with the --supersede remedy on a snapshot-less spec dir', async () => {
-        const store = newStore()
-        const m = request()
-        await store.write(m, '# spec', PRD)
-        await rm(join(specDir(dataDir, m.repo, m.spec_id), 'prd.json')) // fabricate an older-factory dir
-        await expect(store.readPrd(m.repo, m.spec_id)).rejects.toThrow(/has no PRD snapshot.*--supersede/s)
-    })
-
-    it('readPrd fails loud (source-tagged) on a malformed/hand-edited snapshot — never laundered', async () => {
-        const store = newStore()
-        const m = request()
-        await store.write(m, '# spec', PRD)
-        const path = join(specDir(dataDir, m.repo, m.spec_id), 'prd.json')
-        await writeFile(path, JSON.stringify({issue_number: 123, body: 'x', labels: [], body_truncated: false})) // no title
-        await expect(store.readPrd(m.repo, m.spec_id)).rejects.toThrow(/invalid PRD snapshot.*prd\.json/s)
     })
 })
 
-describe('SpecStore.resolveByIssue — Δ X reuse-by-issue-number', () => {
+describe('SpecStore.resolveByIssue — lookup by issue number', () => {
     it('Δ X: returns an existing request for a known issue number', async () => {
         const store = newStore()
         await store.write(request(), '# spec', PRD)
@@ -298,7 +173,7 @@ describe('SpecStore.read — round-trips through the durable store', () => {
     })
 })
 
-describe('SpecStore.deleteByIssue — supersede spec deletion', () => {
+describe('SpecStore.deleteByIssue — spec replacement', () => {
     it('deletes the canonical spec dir and returns true when a spec exists', async () => {
         const store = newStore()
         await store.write(request(), '# spec', PRD)

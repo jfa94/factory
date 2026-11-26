@@ -1,5 +1,5 @@
 import {describe, it, expect} from 'vitest'
-import {nonNull, at, getOrThrow, assertNever} from './assert.js'
+import {nonNull, at, assertNever} from './assert.js'
 
 describe('nonNull', () => {
     it('returns the value when present', () => {
@@ -28,15 +28,6 @@ describe('at', () => {
     })
     it('throws with a located message when out of range', () => {
         expect(() => at(['a'], 3)).toThrow(/index 3 out of range \(length 1\)/)
-    })
-})
-
-describe('getOrThrow', () => {
-    it('returns the mapped value', () => {
-        expect(getOrThrow(new Map([['k', 42]]), 'k')).toBe(42)
-    })
-    it('throws when the key is absent', () => {
-        expect(() => getOrThrow(new Map<string, number>(), 'missing')).toThrow(/missing map key/)
     })
 })
 

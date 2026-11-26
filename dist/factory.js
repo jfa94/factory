@@ -529,8 +529,8 @@ var require_graceful_fs = __commonJS({
       fs2.createReadStream = createReadStream;
       fs2.createWriteStream = createWriteStream;
       var fs$readFile = fs2.readFile;
-      fs2.readFile = readFile14;
-      function readFile14(path3, options, cb) {
+      fs2.readFile = readFile13;
+      function readFile13(path3, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$readFile(path3, options, cb);
@@ -1624,11 +1624,6 @@ var EXIT = {
   USAGE: 2
 };
 
-// src/config/load.ts
-import { existsSync as existsSync2, readFileSync } from "node:fs";
-import { basename as basename2, dirname as dirname2, join as join2, resolve, sep } from "node:path";
-import { homedir } from "node:os";
-
 // src/shared/logging.ts
 var LEVEL_RANK = {
   debug: 10,
@@ -1685,8 +1680,110 @@ function createLogger(scope) {
 }
 var log = createLogger("factory");
 
-// src/shared/json.ts
-import { readFile } from "node:fs/promises";
+// src/shared/exec.ts
+import { spawn } from "node:child_process";
+var DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
+function exec(command, args = [], opts = {}) {
+  const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
+  return new Promise((resolve3, reject) => {
+    const child = spawn(command, args, {
+      cwd: opts.cwd,
+      env: opts.envMode === "replace" ? opts.env ?? {} : opts.env ? { ...process.env, ...opts.env } : process.env,
+      shell: opts.shell ?? false,
+      timeout: opts.timeoutMs,
+      killSignal: opts.killSignal ?? "SIGTERM"
+    });
+    const outChunks = [];
+    const errChunks = [];
+    let outLen = 0;
+    let errLen = 0;
+    let truncated = false;
+    let settled = false;
+    const settleReject = (err) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(err);
+    };
+    child.stdout.on("data", (c) => {
+      const remaining = maxBuffer - outLen;
+      if (remaining <= 0) {
+        truncated = true;
+        return;
+      }
+      if (c.length > remaining) {
+        outChunks.push(c.subarray(0, remaining));
+        outLen = maxBuffer;
+        truncated = true;
+      } else {
+        outChunks.push(c);
+        outLen += c.length;
+      }
+    });
+    child.stderr.on("data", (c) => {
+      const remaining = maxBuffer - errLen;
+      if (remaining <= 0) {
+        truncated = true;
+        return;
+      }
+      if (c.length > remaining) {
+        errChunks.push(c.subarray(0, remaining));
+        errLen = maxBuffer;
+        truncated = true;
+      } else {
+        errChunks.push(c);
+        errLen += c.length;
+      }
+    });
+    child.on("error", settleReject);
+    child.on("close", (code, signal) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve3({
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+        code,
+        signal: signal ?? null,
+        truncated
+      });
+    });
+    if (opts.input !== void 0) {
+      child.stdin.on("error", (err) => {
+        if (err.code === "EPIPE") {
+          return;
+        }
+        settleReject(err);
+      });
+      child.stdin.end(opts.input);
+    }
+  });
+}
+var ExecError = class extends Error {
+  result;
+  command;
+  args;
+  constructor(command, args, result) {
+    const where = [command, ...args].join(" ");
+    super(
+      `command failed (code=${result.code ?? "null"}` + (result.signal ? `, signal=${result.signal}` : "") + `): ${where}
+${result.stderr.trim()}`
+    );
+    this.name = "ExecError";
+    this.command = command;
+    this.args = args;
+    this.result = result;
+  }
+};
+async function execOrThrow(command, args = [], opts = {}) {
+  const result = await exec(command, args, opts);
+  if (result.code !== 0) {
+    throw new ExecError(command, args, result);
+  }
+  return result;
+}
 
 // src/shared/atomic-write.ts
 import { mkdir, open, rename, unlink } from "node:fs/promises";
@@ -1736,6 +1833,7 @@ async function bestEffortUnlink(p) {
 }
 
 // src/shared/json.ts
+import { readFile } from "node:fs/promises";
 var JsonParseError = class extends Error {
   path;
   cause;
@@ -1766,6 +1864,276 @@ async function readJsonFile(path3) {
 function stringifyJson(value) {
   return JSON.stringify(value, null, 2) + "\n";
 }
+
+// src/shared/time.ts
+function nowIso() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function nowEpoch() {
+  return Math.floor(Date.now() / 1e3);
+}
+
+// src/shared/secret-patterns.ts
+var SECRET_CONTENT_PATTERNS = [
+  { name: "aws-access-key-id", source: "AKIA[0-9A-Z]{16}" },
+  { name: "github-pat-classic", source: "ghp_[A-Za-z0-9]{36}" },
+  { name: "github-server-token", source: "ghs_[A-Za-z0-9]{36}" },
+  { name: "github-oauth-token", source: "gho_[A-Za-z0-9]{36}" },
+  { name: "github-refresh-token", source: "ghr_[A-Za-z0-9]{36}" },
+  { name: "anthropic-api-key", source: "sk-ant-(api03-)?[A-Za-z0-9_-]{20,}" },
+  { name: "openai-style-key", source: "sk-[A-Za-z0-9]{20,}" },
+  { name: "slack-token", source: "xox[bpars]-[A-Za-z0-9-]{10,}" },
+  { name: "google-api-key", source: "AIza[A-Za-z0-9_-]{35}" },
+  { name: "stripe-live-secret", source: "sk_live_[A-Za-z0-9]{20,}" },
+  { name: "stripe-live-restricted", source: "rk_live_[A-Za-z0-9]{20,}" },
+  {
+    name: "jwt",
+    source: "eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]+"
+  },
+  {
+    name: "aws-secret-access-key",
+    source: "aws_secret_access_key\\s*=\\s*[A-Za-z0-9/+=]{40}"
+  },
+  // Quote-anchored detector — EXCLUDED from redaction (see header note).
+  { name: "json-private-key", source: '"private_key"\\s*:\\s*"-----BEGIN' },
+  { name: "pem-private-key", source: "-----BEGIN ([A-Z]+ )?PRIVATE KEY-----" },
+  { name: "github-pat-fine-grained", source: "github_pat_[A-Za-z0-9_]{60,}" },
+  { name: "openai-project-key", source: "sk-proj-[A-Za-z0-9_-]{40,}" },
+  { name: "nvidia-api-key", source: "nvapi-[A-Za-z0-9_-]{40,}" },
+  { name: "xai-api-key", source: "xai-[A-Za-z0-9]{40,}" }
+];
+function hasLiteralQuote(p) {
+  return p.source.includes('"');
+}
+var SECRET_REDACTION_PATTERNS = SECRET_CONTENT_PATTERNS.filter(
+  (p) => !hasLiteralQuote(p)
+);
+var REDACTION_TOKEN = "[REDACTED]";
+function redactSecrets(text) {
+  if (SECRET_REDACTION_PATTERNS.length === 0) {
+    return text;
+  }
+  const combined = SECRET_REDACTION_PATTERNS.map((p) => p.source).join("|");
+  const re = new RegExp(combined, "g");
+  return text.replace(re, REDACTION_TOKEN);
+}
+var _KNOWN_PUBLIC_TOKEN_PARTS = [
+  // anon role
+  [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9",
+    "CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0"
+  ],
+  // service_role
+  [
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0",
+    "EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU"
+  ]
+];
+var KNOWN_PUBLIC_TOKENS = _KNOWN_PUBLIC_TOKEN_PARTS.map((p) => p.join("."));
+
+// src/shared/ids.ts
+var ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+var SLUG_MAX_LENGTH = 50;
+function validateId(id, label = "id") {
+  if (id.length === 0) {
+    throw new Error(`${label}: empty`);
+  }
+  if (!ID_PATTERN.test(id)) {
+    throw new Error(`${label}: invalid (must match ${ID_PATTERN.source}): ${id}`);
+  }
+  return id;
+}
+function slugify(input) {
+  return input.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+/, "").replace(/-+$/, "").slice(0, SLUG_MAX_LENGTH);
+}
+
+// src/shared/paths.ts
+function tildeShorten(absPath, home) {
+  if (home.length === 0) {
+    return absPath;
+  }
+  if (absPath === home) {
+    return "~";
+  }
+  const base = home.endsWith("/") ? home.slice(0, -1) : home;
+  if (absPath.startsWith(base + "/")) {
+    return "~" + absPath.slice(base.length);
+  }
+  return absPath;
+}
+
+// src/shared/file-lock.ts
+var import_proper_lockfile = __toESM(require_proper_lockfile(), 1);
+import { mkdir as mkdir2 } from "node:fs/promises";
+import { existsSync } from "node:fs";
+var log2 = createLogger("lock");
+var DEFAULT_FILE_LOCK_TUNING = {
+  stale: 15e3,
+  // Enough attempts that ≥3 concurrent writers all eventually win their turn.
+  retries: 50,
+  retryMinTimeout: 20,
+  retryMaxTimeout: 500
+};
+async function withFileLock(opts, fn) {
+  if (opts.dirPolicy === "create") {
+    await mkdir2(opts.dir, { recursive: true });
+  } else if (!existsSync(opts.dir)) {
+    throw new Error(`cannot lock ${opts.label} \u2014 dir '${opts.dir}' does not exist`);
+  }
+  const release = await (0, import_proper_lockfile.lock)(opts.lockfile, {
+    realpath: false,
+    stale: opts.tuning.stale,
+    retries: {
+      retries: opts.tuning.retries,
+      minTimeout: opts.tuning.retryMinTimeout,
+      maxTimeout: opts.tuning.retryMaxTimeout,
+      factor: 1.5
+    },
+    onCompromised: (err) => {
+      log2.error(`lock for ${opts.label} was compromised: ${err.message}`);
+      throw err;
+    }
+  });
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
+
+// src/shared/usage-error.ts
+var UsageError = class extends Error {
+  isUsageError = true;
+  constructor(message) {
+    super(message);
+    this.name = "UsageError";
+  }
+};
+function isUsageError(err) {
+  return err instanceof UsageError || typeof err === "object" && err !== null && "isUsageError" in err;
+}
+
+// src/shared/assert.ts
+function nonNull(x, msg) {
+  if (x == null) {
+    throw new Error(msg ?? "unexpected nullish value");
+  }
+  return x;
+}
+function at(a, i) {
+  return nonNull(a[i], `index ${i} out of range (length ${a.length})`);
+}
+function assertNever(x) {
+  throw new Error(`assertNever: unhandled value ${JSON.stringify(x)}`);
+}
+
+// src/shared/fs-errors.ts
+function isEnoent(err) {
+  return err instanceof Error && err.code === "ENOENT";
+}
+
+// src/shared/fs.ts
+import { access } from "node:fs/promises";
+async function pathExists(absPath) {
+  try {
+    await access(absPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// src/cli/args.ts
+function parseArgs(argv, opts = {}) {
+  const booleans = /* @__PURE__ */ new Set(["help", "h", ...opts.booleans ?? []]);
+  const positionals = [];
+  const values = /* @__PURE__ */ new Map();
+  const push = (name, value) => {
+    if (opts.allowed !== void 0 && !["help", "h", ...opts.allowed].includes(name)) {
+      throw new UsageError(`unsupported --${name}`);
+    }
+    const list2 = values.get(name) ?? [];
+    list2.push(value);
+    values.set(name, list2);
+  };
+  let i = 0;
+  let optionsEnded = false;
+  while (i < argv.length) {
+    const tok = at(argv, i);
+    if (optionsEnded || !tok.startsWith("-")) {
+      positionals.push(tok);
+      i += 1;
+      continue;
+    }
+    if (tok === "--") {
+      optionsEnded = true;
+      i += 1;
+      continue;
+    }
+    const dashless = tok.replace(/^-+/, "");
+    const eq = dashless.indexOf("=");
+    if (eq >= 0) {
+      push(dashless.slice(0, eq), dashless.slice(eq + 1));
+      i += 1;
+      continue;
+    }
+    if (booleans.has(dashless)) {
+      push(dashless, true);
+      i += 1;
+      continue;
+    }
+    const next = argv[i + 1];
+    if (next === void 0 || next.startsWith("-") && next !== "-") {
+      push(dashless, true);
+      i += 1;
+    } else {
+      push(dashless, next);
+      i += 2;
+    }
+  }
+  const lastOf = (name) => {
+    const list2 = values.get(name);
+    return list2 === void 0 ? void 0 : list2[list2.length - 1];
+  };
+  return {
+    positionals,
+    flag: lastOf,
+    all: (name) => (values.get(name) ?? []).map(String),
+    has: (name) => values.has(name),
+    requireFlag(name) {
+      const v = lastOf(name);
+      if (typeof v !== "string" || v.length === 0) {
+        throw new UsageError(`missing required --${name}`);
+      }
+      return v;
+    }
+  };
+}
+function optionalString(raw) {
+  return typeof raw === "string" && raw.length > 0 ? raw : void 0;
+}
+
+// src/cli/io.ts
+function emitJson(value) {
+  process.stdout.write(stringifyJson(value) + "\n");
+}
+function emitLine(line) {
+  process.stdout.write(line + "\n");
+}
+function emitHelp(text) {
+  emitLine(text);
+  return EXIT.OK;
+}
+function emitError(line) {
+  process.stderr.write(line + "\n");
+}
+
+// src/config/load.ts
+import { existsSync as existsSync2, readFileSync } from "node:fs";
+import { basename as basename2, dirname as dirname2, join as join2, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -5808,293 +6176,7 @@ var coerce = {
 };
 var NEVER = INVALID;
 
-// src/shared/exec.ts
-import { spawn } from "node:child_process";
-var DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
-function exec(command, args = [], opts = {}) {
-  const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
-  return new Promise((resolve3, reject) => {
-    const child = spawn(command, args, {
-      cwd: opts.cwd,
-      env: opts.envMode === "replace" ? opts.env ?? {} : opts.env ? { ...process.env, ...opts.env } : process.env,
-      shell: opts.shell ?? false,
-      timeout: opts.timeoutMs,
-      killSignal: opts.killSignal ?? "SIGTERM"
-    });
-    const outChunks = [];
-    const errChunks = [];
-    let outLen = 0;
-    let errLen = 0;
-    let truncated = false;
-    let settled = false;
-    const settleReject = (err) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      reject(err);
-    };
-    child.stdout.on("data", (c) => {
-      const remaining = maxBuffer - outLen;
-      if (remaining <= 0) {
-        truncated = true;
-        return;
-      }
-      if (c.length > remaining) {
-        outChunks.push(c.subarray(0, remaining));
-        outLen = maxBuffer;
-        truncated = true;
-      } else {
-        outChunks.push(c);
-        outLen += c.length;
-      }
-    });
-    child.stderr.on("data", (c) => {
-      const remaining = maxBuffer - errLen;
-      if (remaining <= 0) {
-        truncated = true;
-        return;
-      }
-      if (c.length > remaining) {
-        errChunks.push(c.subarray(0, remaining));
-        errLen = maxBuffer;
-        truncated = true;
-      } else {
-        errChunks.push(c);
-        errLen += c.length;
-      }
-    });
-    child.on("error", settleReject);
-    child.on("close", (code, signal) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      resolve3({
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: Buffer.concat(errChunks).toString("utf8"),
-        code,
-        signal: signal ?? null,
-        truncated
-      });
-    });
-    if (opts.input !== void 0) {
-      child.stdin.on("error", (err) => {
-        if (err.code === "EPIPE") {
-          return;
-        }
-        settleReject(err);
-      });
-      child.stdin.end(opts.input);
-    }
-  });
-}
-var ExecError = class extends Error {
-  result;
-  command;
-  args;
-  constructor(command, args, result) {
-    const where = [command, ...args].join(" ");
-    super(
-      `command failed (code=${result.code ?? "null"}` + (result.signal ? `, signal=${result.signal}` : "") + `): ${where}
-${result.stderr.trim()}`
-    );
-    this.name = "ExecError";
-    this.command = command;
-    this.args = args;
-    this.result = result;
-  }
-};
-async function execOrThrow(command, args = [], opts = {}) {
-  const result = await exec(command, args, opts);
-  if (result.code !== 0) {
-    throw new ExecError(command, args, result);
-  }
-  return result;
-}
-
-// src/shared/time.ts
-function nowIso() {
-  return (/* @__PURE__ */ new Date()).toISOString();
-}
-function nowEpoch() {
-  return Math.floor(Date.now() / 1e3);
-}
-
-// src/shared/secret-patterns.ts
-var SECRET_CONTENT_PATTERNS = [
-  { name: "aws-access-key-id", source: "AKIA[0-9A-Z]{16}" },
-  { name: "github-pat-classic", source: "ghp_[A-Za-z0-9]{36}" },
-  { name: "github-server-token", source: "ghs_[A-Za-z0-9]{36}" },
-  { name: "github-oauth-token", source: "gho_[A-Za-z0-9]{36}" },
-  { name: "github-refresh-token", source: "ghr_[A-Za-z0-9]{36}" },
-  { name: "anthropic-api-key", source: "sk-ant-(api03-)?[A-Za-z0-9_-]{20,}" },
-  { name: "openai-style-key", source: "sk-[A-Za-z0-9]{20,}" },
-  { name: "slack-token", source: "xox[bpars]-[A-Za-z0-9-]{10,}" },
-  { name: "google-api-key", source: "AIza[A-Za-z0-9_-]{35}" },
-  { name: "stripe-live-secret", source: "sk_live_[A-Za-z0-9]{20,}" },
-  { name: "stripe-live-restricted", source: "rk_live_[A-Za-z0-9]{20,}" },
-  {
-    name: "jwt",
-    source: "eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]+"
-  },
-  {
-    name: "aws-secret-access-key",
-    source: "aws_secret_access_key\\s*=\\s*[A-Za-z0-9/+=]{40}"
-  },
-  // Quote-anchored detector — EXCLUDED from redaction (see header note).
-  { name: "json-private-key", source: '"private_key"\\s*:\\s*"-----BEGIN' },
-  { name: "pem-private-key", source: "-----BEGIN ([A-Z]+ )?PRIVATE KEY-----" },
-  { name: "github-pat-fine-grained", source: "github_pat_[A-Za-z0-9_]{60,}" },
-  { name: "openai-project-key", source: "sk-proj-[A-Za-z0-9_-]{40,}" },
-  { name: "nvidia-api-key", source: "nvapi-[A-Za-z0-9_-]{40,}" },
-  { name: "xai-api-key", source: "xai-[A-Za-z0-9]{40,}" }
-];
-function hasLiteralQuote(p) {
-  return p.source.includes('"');
-}
-var SECRET_REDACTION_PATTERNS = SECRET_CONTENT_PATTERNS.filter(
-  (p) => !hasLiteralQuote(p)
-);
-var REDACTION_TOKEN = "[REDACTED]";
-function redactSecrets(text) {
-  if (SECRET_REDACTION_PATTERNS.length === 0) {
-    return text;
-  }
-  const combined = SECRET_REDACTION_PATTERNS.map((p) => p.source).join("|");
-  const re = new RegExp(combined, "g");
-  return text.replace(re, REDACTION_TOKEN);
-}
-var _KNOWN_PUBLIC_TOKEN_PARTS = [
-  // anon role
-  [
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-    "eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9",
-    "CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0"
-  ],
-  // service_role
-  [
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-    "eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0",
-    "EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU"
-  ]
-];
-var KNOWN_PUBLIC_TOKENS = _KNOWN_PUBLIC_TOKEN_PARTS.map((p) => p.join("."));
-
-// src/shared/ids.ts
-var ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
-var SLUG_MAX_LENGTH = 50;
-function validateId(id, label = "id") {
-  if (id.length === 0) {
-    throw new Error(`${label}: empty`);
-  }
-  if (!ID_PATTERN.test(id)) {
-    throw new Error(`${label}: invalid (must match ${ID_PATTERN.source}): ${id}`);
-  }
-  return id;
-}
-function slugify(input) {
-  return input.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-").replace(/^-+/, "").replace(/-+$/, "").slice(0, SLUG_MAX_LENGTH);
-}
-
-// src/shared/paths.ts
-function tildeShorten(absPath, home) {
-  if (home.length === 0) {
-    return absPath;
-  }
-  if (absPath === home) {
-    return "~";
-  }
-  const base = home.endsWith("/") ? home.slice(0, -1) : home;
-  if (absPath.startsWith(base + "/")) {
-    return "~" + absPath.slice(base.length);
-  }
-  return absPath;
-}
-
-// src/shared/file-lock.ts
-var import_proper_lockfile = __toESM(require_proper_lockfile(), 1);
-import { mkdir as mkdir2 } from "node:fs/promises";
-import { existsSync } from "node:fs";
-var log2 = createLogger("lock");
-var DEFAULT_FILE_LOCK_TUNING = {
-  stale: 15e3,
-  // Enough attempts that ≥3 concurrent writers all eventually win their turn.
-  retries: 50,
-  retryMinTimeout: 20,
-  retryMaxTimeout: 500
-};
-async function withFileLock(opts, fn) {
-  if (opts.dirPolicy === "create") {
-    await mkdir2(opts.dir, { recursive: true });
-  } else if (!existsSync(opts.dir)) {
-    throw new Error(`cannot lock ${opts.label} \u2014 dir '${opts.dir}' does not exist`);
-  }
-  const release = await (0, import_proper_lockfile.lock)(opts.lockfile, {
-    realpath: false,
-    stale: opts.tuning.stale,
-    retries: {
-      retries: opts.tuning.retries,
-      minTimeout: opts.tuning.retryMinTimeout,
-      maxTimeout: opts.tuning.retryMaxTimeout,
-      factor: 1.5
-    },
-    onCompromised: (err) => {
-      log2.error(`lock for ${opts.label} was compromised: ${err.message}`);
-      throw err;
-    }
-  });
-  try {
-    return await fn();
-  } finally {
-    await release();
-  }
-}
-
-// src/shared/usage-error.ts
-var UsageError = class extends Error {
-  isUsageError = true;
-  constructor(message) {
-    super(message);
-    this.name = "UsageError";
-  }
-};
-function isUsageError(err) {
-  return err instanceof UsageError || typeof err === "object" && err !== null && "isUsageError" in err;
-}
-
-// src/shared/assert.ts
-function nonNull(x, msg) {
-  if (x == null) {
-    throw new Error(msg ?? "unexpected nullish value");
-  }
-  return x;
-}
-function at(a, i) {
-  return nonNull(a[i], `index ${i} out of range (length ${a.length})`);
-}
-function assertNever(x) {
-  throw new Error(`assertNever: unhandled value ${JSON.stringify(x)}`);
-}
-
-// src/shared/fs-errors.ts
-function isEnoent(err) {
-  return err instanceof Error && err.code === "ENOENT";
-}
-
-// src/shared/fs.ts
-import { access } from "node:fs/promises";
-async function pathExists(absPath) {
-  try {
-    await access(absPath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // src/config/schema.ts
-var EffortEnum = external_exports.enum(["low", "medium", "high", "xhigh", "max"]);
 var QualitySchema = external_exports.object({
   /** Target mutation score (%) for the mutation gate. */
   mutationScoreTarget: external_exports.number().min(0).max(100).default(80),
@@ -6435,91 +6517,6 @@ function getAtPath(config, path3) {
   return cursor;
 }
 
-// src/cli/args.ts
-function parseArgs(argv, opts = {}) {
-  const booleans = /* @__PURE__ */ new Set(["help", "h", ...opts.booleans ?? []]);
-  const positionals = [];
-  const values = /* @__PURE__ */ new Map();
-  const push = (name, value) => {
-    if (opts.allowed !== void 0 && !["help", "h", ...opts.allowed].includes(name)) {
-      throw new UsageError(`unsupported --${name}`);
-    }
-    const list2 = values.get(name) ?? [];
-    list2.push(value);
-    values.set(name, list2);
-  };
-  let i = 0;
-  let optionsEnded = false;
-  while (i < argv.length) {
-    const tok = at(argv, i);
-    if (optionsEnded || !tok.startsWith("-")) {
-      positionals.push(tok);
-      i += 1;
-      continue;
-    }
-    if (tok === "--") {
-      optionsEnded = true;
-      i += 1;
-      continue;
-    }
-    const dashless = tok.replace(/^-+/, "");
-    const eq = dashless.indexOf("=");
-    if (eq >= 0) {
-      push(dashless.slice(0, eq), dashless.slice(eq + 1));
-      i += 1;
-      continue;
-    }
-    if (booleans.has(dashless)) {
-      push(dashless, true);
-      i += 1;
-      continue;
-    }
-    const next = argv[i + 1];
-    if (next === void 0 || next.startsWith("-") && next !== "-") {
-      push(dashless, true);
-      i += 1;
-    } else {
-      push(dashless, next);
-      i += 2;
-    }
-  }
-  const lastOf = (name) => {
-    const list2 = values.get(name);
-    return list2 === void 0 ? void 0 : list2[list2.length - 1];
-  };
-  return {
-    positionals,
-    flag: lastOf,
-    all: (name) => (values.get(name) ?? []).map(String),
-    has: (name) => values.has(name),
-    requireFlag(name) {
-      const v = lastOf(name);
-      if (typeof v !== "string" || v.length === 0) {
-        throw new UsageError(`missing required --${name}`);
-      }
-      return v;
-    }
-  };
-}
-function optionalString(raw) {
-  return typeof raw === "string" && raw.length > 0 ? raw : void 0;
-}
-
-// src/cli/io.ts
-function emitJson(value) {
-  process.stdout.write(stringifyJson(value) + "\n");
-}
-function emitLine(line) {
-  process.stdout.write(line + "\n");
-}
-function emitHelp(text) {
-  emitLine(text);
-  return EXIT.OK;
-}
-function emitError(line) {
-  process.stderr.write(line + "\n");
-}
-
 // src/cli/registry-types.ts
 function withUsageGuard(prefix, fn) {
   return async (argv) => {
@@ -6618,8 +6615,7 @@ async function probeProtection(args) {
   return {
     enabled: result.enabled,
     requiredStatusChecks: result.requiredStatusChecks,
-    strictUpToDate: result.strictUpToDate,
-    hasMergeQueue: result.hasMergeQueue
+    strictUpToDate: result.strictUpToDate
   };
 }
 function requireProtectionOrRefuse(state, requiredChecks, branch) {
@@ -6817,7 +6813,6 @@ var log5 = createLogger("gh");
 var GhProtectionSchema = external_exports.object({
   required_status_checks: external_exports.object({ strict: external_exports.boolean().optional(), contexts: external_exports.array(external_exports.string()).optional() }).nullish()
 });
-var GhRulesSchema = external_exports.array(external_exports.object({ type: external_exports.string().optional() }));
 function parseGhJson(result, schema, where) {
   if (result.truncated) {
     throw new Error(
@@ -6847,8 +6842,7 @@ var DefaultGhClient = class {
         return {
           enabled: false,
           requiredStatusChecks: [],
-          strictUpToDate: false,
-          hasMergeQueue: false
+          strictUpToDate: false
         };
       }
       throw ghApiFailure(path3, r);
@@ -6858,18 +6852,10 @@ var DefaultGhClient = class {
     }
     const raw = GhProtectionSchema.parse(parseJson(r.stdout, path3));
     const rsc = raw.required_status_checks ?? null;
-    let mq = false;
-    try {
-      mq = await this.mergeQueueProbe(owner, repo, branch, opts);
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      log5.warn(`merge-queue probe failed during protection read (${detail}) \u2014 assuming no queue`);
-    }
     return {
       enabled: true,
       requiredStatusChecks: rsc?.contexts ?? [],
-      strictUpToDate: rsc?.strict === true,
-      hasMergeQueue: mq
+      strictUpToDate: rsc?.strict === true
     };
   }
   async strengthenStatusChecks(owner, repo, branch, contexts, opts) {
@@ -6912,21 +6898,6 @@ var DefaultGhClient = class {
       ...this.execOpts(opts),
       input: payload
     });
-  }
-  async mergeQueueProbe(owner, repo, branch, opts) {
-    const path3 = `repos/${owner}/${repo}/rules/branches/${branch}`;
-    const r = await this.runner(["api", path3], this.execOpts(opts));
-    if (r.code !== 0) {
-      if (/404|Not Found/i.test(r.stderr)) {
-        return false;
-      }
-      throw ghApiFailure(path3, r);
-    }
-    if (r.truncated) {
-      throw new Error(`gh api ${path3}: output truncated \u2014 refusing to parse clipped ruleset JSON`);
-    }
-    const rules = GhRulesSchema.safeParse(parseJson(r.stdout, path3));
-    return rules.success && rules.data.some((rule) => rule.type === "merge_queue");
   }
 };
 
@@ -7059,7 +7030,6 @@ var GATE_IDS = [
 ];
 
 // src/verifier/deterministic/gate-contract.ts
-var log7 = createLogger("gate-contract");
 var GATE_CONTRACT_REL = ".factory/gates.json";
 var MUTATION_CHECK_CONTEXT = "Mutation Testing";
 var GATE_CONTRACT_STACKS = ["npm", "deno", "custom"];
@@ -7591,14 +7561,6 @@ var PrdSchema = external_exports.object({
   labels: external_exports.array(external_exports.string()),
   body_truncated: external_exports.boolean()
 }).strict();
-function parsePrd(raw, source) {
-  const result = PrdSchema.safeParse(raw);
-  if (!result.success) {
-    const where = source != null && source.length > 0 ? ` (${source})` : "";
-    throw new Error(`invalid PRD snapshot${where}: ${result.error.message}`);
-  }
-  return result.data;
-}
 
 // src/spec/execution.ts
 function safeRepoPath(path3) {
@@ -8466,7 +8428,7 @@ function renderLedger(run5, live = {}) {
 import { mkdir as mkdir5, readFile as readFile4 } from "node:fs/promises";
 import { existsSync as existsSync4 } from "node:fs";
 import { join as join5 } from "node:path";
-var log8 = createLogger("cli:target-settings");
+var log7 = createLogger("cli:target-settings");
 var FACTORY_TARGET_BASE_ALLOWLIST = [
   "Bash(factory:*)",
   "Bash(git:*)",
@@ -8555,7 +8517,7 @@ async function readExistingSettings(path3) {
   if (isObject(parsed)) {
     return parsed;
   }
-  log8.warn(
+  log7.warn(
     `${path3} is valid JSON but not an object (${Array.isArray(parsed) ? "array" : typeof parsed}); replacing it with the factory settings object`
   );
   return {};
@@ -9024,7 +8986,7 @@ async function saveScaffoldLock(targetRoot, lock2) {
 }
 
 // src/cli/subcommands/scaffold.ts
-var log9 = createLogger("scaffold");
+var log8 = createLogger("scaffold");
 var HELP2 = `factory scaffold \u2014 prepare a repo for Factory v2
 
 Usage:
@@ -9130,7 +9092,7 @@ async function applyTemplate(entry, templatesDir, targetRoot, lists, lock2, tran
   const src = join8(templatesDir, ...segs);
   const dest = join8(targetRoot, ...segs);
   if (!existsSync7(src)) {
-    log9.warn(`template missing, skipping: ${src}`);
+    log8.warn(`template missing, skipping: ${src}`);
     return;
   }
   const render = async () => {
@@ -9349,10 +9311,10 @@ async function preflightManagedFiles(opts, lock2, contract2) {
   const nightlyNote = `Note: ${MUTATION_NIGHTLY_REL} is STALE (mutation is uncontracted) and its bytes don't match the recorded scaffold hash \u2014 --force-managed cannot authorize DELETING unproven content; restore it (git checkout) or delete the file yourself.`;
   if (opts.forceManaged === true) {
     if (conflicts.length > 0) {
-      log9.warn(`--force-managed: re-adopting customized managed file(s): ${conflicts.join(", ")}`);
+      log8.warn(`--force-managed: re-adopting customized managed file(s): ${conflicts.join(", ")}`);
     }
     if (nightlyConflict) {
-      log9.warn(`--force-managed: ${nightlyNote}`);
+      log8.warn(`--force-managed: ${nightlyNote}`);
     }
     return void 0;
   }
@@ -9407,7 +9369,7 @@ async function runScaffold(opts) {
         lists.present.push(SCAFFOLD_LOCK_REL);
       } else {
         lists.created.push(SCAFFOLD_LOCK_REL);
-        log9.info(`wrote ${SCAFFOLD_LOCK_REL} (pristine-tracking) \u2014 COMMIT it alongside the seeds`);
+        log8.info(`wrote ${SCAFFOLD_LOCK_REL} (pristine-tracking) \u2014 COMMIT it alongside the seeds`);
       }
     } else if (lockLoad.existed) {
       lists.present.push(SCAFFOLD_LOCK_REL);
@@ -9428,7 +9390,7 @@ async function runScaffold(opts) {
       continue;
     }
     if (!hasPlaywright && (entry.rel === "playwright.config.ts" || entry.rel === "e2e/example.spec.ts")) {
-      log9.info(`not seeding ${entry.rel}: @playwright/test is not declared; install it before opting into e2e`);
+      log8.info(`not seeding ${entry.rel}: @playwright/test is not declared; install it before opting into e2e`);
       continue;
     }
     if (entry.nodeOnly === true && !isNodePackage) {
@@ -9446,7 +9408,7 @@ async function runScaffold(opts) {
   });
   if (gates.status === "created") {
     lists.created.push(GATE_CONTRACT_REL);
-    log9.info(
+    log8.info(
       `wrote ${GATE_CONTRACT_REL} (stack: ${gates.stack}) \u2014 COMMIT it; 'factory run' requires the contract tracked`
     );
   } else {
@@ -9456,7 +9418,7 @@ async function runScaffold(opts) {
     const present = STRYKER_CONFIG_BASENAMES.filter((b) => existsSync7(join8(opts.targetRoot, b)));
     const others = present.filter((b) => b !== STRYKER_SEED_REL);
     if (others.length > 0) {
-      log9.warn(
+      log8.warn(
         `not seeding ${STRYKER_SEED_REL}: found existing Stryker config(s) ${others.join(", ")} \u2014 discovery order loads '${nonNull(present[0])}'; consolidate into ONE config (shadowed siblings are silently ignored by Stryker)`
       );
     } else {
@@ -9498,18 +9460,18 @@ async function runScaffold(opts) {
     await persistLock();
     await ensurePrettierignore(opts.targetRoot, lists);
   } else {
-    log9.info(
+    log8.info(
       `skipping the CI net (${CI_NET_RELS.join(", ")}) \u2014 the quality-gate workflow renders for npm-stack repos only; stack '${gates.stack}' relies on the local GateRunner`
     );
   }
   if (lists.updated.length > 0) {
-    log9.info(`auto-updated ${lists.updated.length} outdated scaffold file(s): ${lists.updated.join(", ")}`);
+    log8.info(`auto-updated ${lists.updated.length} outdated scaffold file(s): ${lists.updated.join(", ")}`);
   }
   if (lists.removed.length > 0) {
-    log9.info(`removed ${lists.removed.length} stale scaffold file(s): ${lists.removed.join(", ")}`);
+    log8.info(`removed ${lists.removed.length} stale scaffold file(s): ${lists.removed.join(", ")}`);
   }
   if (await recommendFastCheck(opts.targetRoot)) {
-    log9.info(
+    log8.info(
       "property-based testing: fast-check not installed \u2014 consider 'npm i -D fast-check' so the test-writer can write property tests (advisory only)"
     );
   }
@@ -9612,7 +9574,7 @@ var scaffoldCommand = {
 
 // src/cli/subcommands/spec.ts
 import { execFileSync } from "node:child_process";
-import { join as join14 } from "node:path";
+import { join as join13 } from "node:path";
 
 // src/spec/snapshot.ts
 async function repositorySnapshot(root, baseBranch) {
@@ -9641,7 +9603,6 @@ async function repositorySnapshot(root, baseBranch) {
 import { join as join9 } from "node:path";
 var SPECS_DIR = "specs";
 var SPEC_BUILD_DIR = "spec-build";
-var DOCS_FACTORY_DIR = "factory";
 function repoKey(repo) {
   const key = repo.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-+/, "").replace(/-+$/, "");
   if (key.length === 0) {
@@ -9659,10 +9620,6 @@ function specDir(dataDir, repo, specId) {
   validateId(specId, "spec-id");
   return join9(specsRoot(dataDir), repoKey(repo), specId);
 }
-function docsFactoryDir(docsRoot, specId) {
-  validateId(specId, "spec-id");
-  return join9(docsRoot, DOCS_FACTORY_DIR, specId);
-}
 function defaultSpecBuildRoot(repoRoot) {
   return join9(repoRoot, ".claude", "worktrees");
 }
@@ -9679,7 +9636,7 @@ function specBuildDir(root, repo, issueNumber) {
 // src/quota/usage-source.ts
 import { existsSync as existsSync8, readFileSync as readFileSync3 } from "node:fs";
 import { join as join10 } from "node:path";
-var log10 = createLogger("quota:usage");
+var log9 = createLogger("quota:usage");
 var STALE_CEILING_SECONDS = 3600;
 var STALE_WARN_SECONDS = 120;
 var RawWindowSchema = external_exports.object({
@@ -9712,7 +9669,7 @@ function readingFromCache(raw, nowEpoch2) {
     return unavailable("usage-cache-too-stale");
   }
   if (age2 > STALE_WARN_SECONDS) {
-    log10.warn(`usage-cache.json is ${age2}s old (>${STALE_WARN_SECONDS}s) \u2014 data may be stale`);
+    log9.warn(`usage-cache.json is ${age2}s old (>${STALE_WARN_SECONDS}s) \u2014 data may be stale`);
   }
   const fivePct = asFiniteNumber(cache.five_hour?.used_percentage);
   const sevenPct = asFiniteNumber(cache.seven_day?.used_percentage);
@@ -9758,14 +9715,14 @@ var StatuslineUsageSignal = class {
     }
     const file = usageCachePath(dataDir);
     if (!existsSync8(file)) {
-      log10.warn(`usage-cache.json not found at ${file}; emitting unavailable sentinel`);
+      log9.warn(`usage-cache.json not found at ${file}; emitting unavailable sentinel`);
       return unavailable("usage-cache-missing");
     }
     let raw;
     try {
       raw = parseJson(readFileSync3(file, "utf8"), file);
     } catch (err) {
-      log10.warn(
+      log9.warn(
         `usage-cache.json is malformed at ${file}: ${err.message}; emitting unavailable sentinel`
       );
       return unavailable("usage-cache-malformed");
@@ -9857,6 +9814,168 @@ function evaluate(reading, config, nowEpoch2) {
   return { kind: "proceed" };
 }
 
+// src/spec/store.ts
+import { readFile as readFile8, readdir as readdir2, rm as rm2 } from "node:fs/promises";
+import { join as join11 } from "node:path";
+var log10 = createLogger("spec:store");
+var SPEC_MD_FILE = "spec.md";
+var TASKS_FILE = "tasks.json";
+var PRD_FILE = "prd.json";
+function makeSpecId(issueNumber, slug) {
+  if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+    throw new Error(`makeSpecId: issue number must be a positive integer, got ${issueNumber}`);
+  }
+  const safeSlug = slugify(slug);
+  if (safeSlug.length === 0) {
+    throw new Error(`makeSpecId: slug '${slug}' has no usable characters`);
+  }
+  const specId = `${issueNumber}-${safeSlug}`;
+  validateId(specId, "spec-id");
+  return specId;
+}
+function issueOf(specId) {
+  const m = /^(\d+)-/.exec(specId);
+  if (!m) {
+    return null;
+  }
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+var SpecStore = class {
+  dataDir;
+  constructor(opts = {}) {
+    this.dataDir = resolveDataDir(opts);
+  }
+  /**
+   * Resolve an existing spec for `(repo, issueNumber)`. Scans the repo's spec
+   * dir for a `spec_id` starting with `<issue>-` and returns its parsed
+   * request, else null. The issue number (not the slug) is the lookup key.
+   *
+   * @throws if a matching dir exists but its request/tasks are unreadable or
+   *         invalid (a corrupt durable spec is loud, never silently a miss).
+   */
+  async resolveByIssue(repo, issueNumber) {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new Error(`resolveByIssue: issue number must be a positive integer, got ${issueNumber}`);
+    }
+    const repoRoot = join11(specsRoot(this.dataDir), repoKey(repo));
+    let entries;
+    try {
+      entries = await readdir2(repoRoot);
+    } catch (err) {
+      if (isEnoent(err)) {
+        return null;
+      }
+      throw err;
+    }
+    const prefix = `${issueNumber}-`;
+    const matches = entries.filter((e) => issueOf(e) === issueNumber && e.startsWith(prefix));
+    if (matches.length === 0) {
+      return null;
+    }
+    if (matches.length > 1) {
+      throw new Error(
+        `resolveByIssue: multiple specs for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`
+      );
+    }
+    const specId = at(matches, 0);
+    return this.read(repo, specId);
+  }
+  /**
+   * Delete the canonical spec dir for `(repo, issueNumber)`, if one exists.
+   * Called by `storeSpec` immediately before writing a spec, so a regeneration
+   * replaces the old spec only AFTER the new one passed gate + review (the old
+   * spec, and any run pointing at it, survives the whole regen loop). Returns
+   * `true` when a dir was deleted, `false` when nothing matched.
+   */
+  async deleteByIssue(repo, issueNumber) {
+    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
+      throw new Error(`deleteByIssue: issue number must be a positive integer, got ${issueNumber}`);
+    }
+    const repoRoot = join11(specsRoot(this.dataDir), repoKey(repo));
+    let entries;
+    try {
+      entries = await readdir2(repoRoot);
+    } catch (err) {
+      if (isEnoent(err)) {
+        return false;
+      }
+      throw err;
+    }
+    const matches = entries.filter((e) => issueOf(e) === issueNumber);
+    if (matches.length === 0) {
+      return false;
+    }
+    for (const specId of matches) {
+      await rm2(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
+    }
+    log10.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
+    return true;
+  }
+  /** Read + validate the request for a known `(repo, spec_id)`. */
+  async read(repo, specId) {
+    const dir = specDir(this.dataDir, repo, specId);
+    const tasksRaw = await readFile8(join11(dir, TASKS_FILE), "utf8");
+    const tasks = parseSpecTasks(parseJson(tasksRaw, join11(dir, TASKS_FILE)));
+    const meta = await this.readMeta(dir);
+    return parseSpecManifest({
+      spec_id: specId,
+      issue_number: issueOf(specId) ?? meta.issue_number,
+      slug: specId.replace(/^\d+-/, ""),
+      repo,
+      generated_at: meta.generated_at,
+      tasks
+    });
+  }
+  /**
+   * Durably write a spec: `spec.md` + the bare `tasks.json` array. The request
+   * header is persisted as a holdout so {@link read} can reconstruct
+   * `generated_at` without re-running the generator.
+   *
+   * `prd` is REQUIRED: the PRD snapshot the spec was generated from is kept
+   * beside it as an audit record.
+   */
+  async write(request, specMd2, prd2) {
+    const parsed = parseSpecManifest(request);
+    const dir = specDir(this.dataDir, parsed.repo, parsed.spec_id);
+    const tasksJson = stringifyJson(parsed.tasks);
+    await atomicWriteFile(join11(dir, SPEC_MD_FILE), specMd2);
+    await atomicWriteFile(join11(dir, TASKS_FILE), tasksJson);
+    await atomicWriteFile(join11(dir, PRD_FILE), stringifyJson(prd2));
+    await atomicWriteFile(
+      join11(dir, META_FILE),
+      stringifyJson({
+        issue_number: parsed.issue_number,
+        slug: parsed.slug,
+        repo: parsed.repo,
+        generated_at: parsed.generated_at
+      })
+    );
+    log10.info(`wrote spec ${parsed.spec_id} (${parsed.tasks.length} tasks) to ${dir}`);
+    return this.toPointer(parsed);
+  }
+  /** Build the run-facing {@link SpecPointer} from a request. */
+  toPointer(request) {
+    return {
+      repo: request.repo,
+      spec_id: request.spec_id,
+      issue_number: request.issue_number
+    };
+  }
+  async readMeta(dir) {
+    const raw = await readFile8(join11(dir, META_FILE), "utf8");
+    const parsed = parseJson(raw, join11(dir, META_FILE));
+    const meta = parsed !== null && typeof parsed === "object" ? parsed : {};
+    const issueNumber = typeof meta.issue_number === "number" ? meta.issue_number : 0;
+    const generatedAt = typeof meta.generated_at === "string" ? meta.generated_at : "";
+    if (generatedAt.length === 0) {
+      throw new Error(`spec meta at ${dir} is missing generated_at`);
+    }
+    return { issue_number: issueNumber, generated_at: generatedAt };
+  }
+};
+var META_FILE = "spec.meta.json";
+
 // src/spec/gh.ts
 var log11 = createLogger("spec:gh");
 var GhAuthError = class extends Error {
@@ -9940,263 +10059,9 @@ var RealGhClient = class {
   }
 };
 
-// src/spec/store.ts
-import { access as access3, readFile as readFile9, readdir as readdir2, rm as rm2 } from "node:fs/promises";
-import { join as join12 } from "node:path";
-
-// src/spec/ledger.ts
-import { readFile as readFile8, mkdir as mkdir9 } from "node:fs/promises";
-import { join as join11, dirname as dirname6 } from "node:path";
-var LEDGER_FILE = "ledger.json";
-var LedgerEntrySchema = external_exports.object({
-  task_id: external_exports.string().min(1),
-  run_id: external_exports.string().min(1),
-  /** GitHub PR number, when the entry came from a shipped PR. */
-  pr_number: external_exports.number().int().positive().optional(),
-  /** The commit SHAs that carry this task's work (min 1 — an unevidenced entry is useless). */
-  shas: external_exports.array(external_exports.string().min(7)).min(1),
-  verified_at: external_exports.string().min(1),
-  source: external_exports.enum(["shipped", "already-satisfied"])
-}).strict();
-var LedgerSchema = external_exports.object({ entries: external_exports.array(LedgerEntrySchema) }).strict();
-function ledgerPath(dataDir, repo, specId) {
-  return join11(specDir(dataDir, repo, specId), LEDGER_FILE);
-}
-async function readLedger(dataDir, repo, specId) {
-  const path3 = ledgerPath(dataDir, repo, specId);
-  let raw;
-  try {
-    raw = await readFile8(path3, "utf8");
-  } catch (err) {
-    if (isEnoent(err)) {
-      return { entries: [] };
-    }
-    throw err;
-  }
-  return LedgerSchema.parse(parseJson(raw, path3));
-}
-
-// src/spec/store.ts
-var log12 = createLogger("spec:store");
-var SPEC_MD_FILE = "spec.md";
-var TASKS_FILE = "tasks.json";
-var PRD_FILE = "prd.json";
-function makeSpecId(issueNumber, slug) {
-  if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-    throw new Error(`makeSpecId: issue number must be a positive integer, got ${issueNumber}`);
-  }
-  const safeSlug = slugify(slug);
-  if (safeSlug.length === 0) {
-    throw new Error(`makeSpecId: slug '${slug}' has no usable characters`);
-  }
-  const specId = `${issueNumber}-${safeSlug}`;
-  validateId(specId, "spec-id");
-  return specId;
-}
-function issueOf(specId) {
-  const m = /^(\d+)-/.exec(specId);
-  if (!m) {
-    return null;
-  }
-  const n = Number(m[1]);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-var SpecStore = class {
-  dataDir;
-  docsRoot;
-  constructor(opts = {}) {
-    this.dataDir = resolveDataDir(opts);
-    this.docsRoot = opts.docsRoot ?? join12(process.cwd(), "docs");
-  }
-  /** Read the spec's shipped-work ledger (Decision 70). ENOENT → empty; garbage → LOUD. */
-  async ledger(repo, specId) {
-    return readLedger(this.dataDir, repo, specId);
-  }
-  /**
-   * Resolve an existing spec for `(repo, issueNumber)` — Δ X reuse. Scans the
-   * repo's spec dir for a `spec_id` starting with `<issue>-` and returns its
-   * parsed request, else null. The issue number (not the slug) is the lookup
-   * key, so a rerun reuses the spec even if the slug would differ on regen.
-   *
-   * @throws if a matching dir exists but its request/tasks are unreadable or
-   *         invalid (a corrupt durable spec is loud, never silently a miss).
-   */
-  async resolveByIssue(repo, issueNumber) {
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-      throw new Error(`resolveByIssue: issue number must be a positive integer, got ${issueNumber}`);
-    }
-    const repoRoot = join12(specsRoot(this.dataDir), repoKey(repo));
-    let entries;
-    try {
-      entries = await readdir2(repoRoot);
-    } catch (err) {
-      if (isEnoent(err)) {
-        return null;
-      }
-      throw err;
-    }
-    const prefix = `${issueNumber}-`;
-    const matches = entries.filter((e) => issueOf(e) === issueNumber && e.startsWith(prefix));
-    if (matches.length === 0) {
-      return null;
-    }
-    if (matches.length > 1) {
-      throw new Error(
-        `resolveByIssue: multiple specs for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`
-      );
-    }
-    const specId = at(matches, 0);
-    return this.read(repo, specId);
-  }
-  /**
-   * Delete the canonical spec dir for `(repo, issueNumber)`, if one exists.
-   * Called by `storeSpec` immediately before writing a spec, so a `--supersede`
-   * regeneration replaces the old spec only AFTER the new one passed gate +
-   * review (the old spec — and any run pointing at it — survives the whole
-   * regen loop). Returns `true` when a dir was deleted, `false` when nothing
-   * matched (idempotent — the fresh path matches nothing).
-   *
-   * @ponytail: only the canonical dataDir spec dir is removed; the in-repo
-   * reviewable mirror (`docs/factory/<spec-id>/`) is left in place —
-   * `store.write` overwrites it on regen. A slug-change leaves a cosmetic
-   * stale mirror dir; not worth working-tree churn for this edge case.
-   */
-  async deleteByIssue(repo, issueNumber) {
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-      throw new Error(`deleteByIssue: issue number must be a positive integer, got ${issueNumber}`);
-    }
-    const repoRoot = join12(specsRoot(this.dataDir), repoKey(repo));
-    let entries;
-    try {
-      entries = await readdir2(repoRoot);
-    } catch (err) {
-      if (isEnoent(err)) {
-        return false;
-      }
-      throw err;
-    }
-    const matches = entries.filter((e) => issueOf(e) === issueNumber);
-    if (matches.length === 0) {
-      return false;
-    }
-    for (const specId of matches) {
-      await rm2(specDir(this.dataDir, repo, specId), { recursive: true, force: true });
-    }
-    log12.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(", ")}`);
-    return true;
-  }
-  /** Read + validate the request for a known `(repo, spec_id)`. */
-  async read(repo, specId) {
-    const dir = specDir(this.dataDir, repo, specId);
-    const tasksRaw = await readFile9(join12(dir, TASKS_FILE), "utf8");
-    const tasks = parseSpecTasks(parseJson(tasksRaw, join12(dir, TASKS_FILE)));
-    const meta = await this.readMeta(dir);
-    return parseSpecManifest({
-      spec_id: specId,
-      issue_number: issueOf(specId) ?? meta.issue_number,
-      slug: specId.replace(/^\d+-/, ""),
-      repo,
-      generated_at: meta.generated_at,
-      tasks
-    });
-  }
-  /**
-   * Durably write a spec: `spec.md` + the bare `tasks.json` array. The request
-   * header is persisted as a holdout so {@link read} can reconstruct
-   * `generated_at` without re-running the generator.
-   *
-   * F-specloc — also mirrors `spec.md` + the bare `tasks.json` into the in-repo
-   * reviewable copy (`<docsRoot>/factory/<spec-id>/`). The mirror is a strict
-   * subset (no `spec.meta.json` holdout, no `prd.json` — the PRD is already
-   * public on the issue): the holdout is a dataDir reconstruction detail, and
-   * the canonical read-path never consults the mirror. Reruns still resolve by
-   * issue number against the dataDir store (unchanged).
-   *
-   * S9 (Decision 47): `prd` is REQUIRED — the durable PRD snapshot is what the
-   * traceability stage audits at finalize time (never a `gh` re-fetch: network
-   * at the most expensive moment, and a possibly-edited PRD is a TOCTOU audit).
-   */
-  async write(request, specMd2, prd2) {
-    const parsed = parseSpecManifest(request);
-    const dir = specDir(this.dataDir, parsed.repo, parsed.spec_id);
-    const tasksJson = stringifyJson(parsed.tasks);
-    await atomicWriteFile(join12(dir, SPEC_MD_FILE), specMd2);
-    await atomicWriteFile(join12(dir, TASKS_FILE), tasksJson);
-    await atomicWriteFile(join12(dir, PRD_FILE), stringifyJson(prd2));
-    await atomicWriteFile(
-      join12(dir, META_FILE),
-      stringifyJson({
-        issue_number: parsed.issue_number,
-        slug: parsed.slug,
-        repo: parsed.repo,
-        generated_at: parsed.generated_at
-      })
-    );
-    const reviewDir = docsFactoryDir(this.docsRoot, parsed.spec_id);
-    let mirrored = true;
-    try {
-      await atomicWriteFile(join12(reviewDir, SPEC_MD_FILE), specMd2);
-      await atomicWriteFile(join12(reviewDir, TASKS_FILE), tasksJson);
-    } catch (err) {
-      mirrored = false;
-      log12.warn(
-        `could not write reviewable copy to ${reviewDir} (${err instanceof Error ? err.message : String(err)}) \u2014 the canonical spec at ${dir} is unaffected; run continues`
-      );
-    }
-    log12.info(
-      `wrote spec ${parsed.spec_id} (${parsed.tasks.length} tasks) to ${dir} ` + (mirrored ? `(reviewable copy: ${reviewDir})` : `(reviewable copy SKIPPED \u2014 see warning)`)
-    );
-    return this.toPointer(parsed);
-  }
-  /** True iff the durable PRD snapshot exists for `(repo, specId)` — S9. */
-  async hasPrd(repo, specId) {
-    try {
-      await access3(join12(specDir(this.dataDir, repo, specId), PRD_FILE));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  /**
-   * Read the durable PRD snapshot (S9). LOUD with the regenerate remedy when the
-   * snapshot is missing — never a silent null (traceability would audit nothing).
-   */
-  async readPrd(repo, specId) {
-    const path3 = join12(specDir(this.dataDir, repo, specId), PRD_FILE);
-    let raw;
-    try {
-      raw = await readFile9(path3, "utf8");
-    } catch (err) {
-      if (isEnoent(err)) {
-        throw new Error(
-          `spec ${specId} has no PRD snapshot (created by an older factory version) \u2014 re-run with \`--supersede\` to regenerate the spec`
-        );
-      }
-      throw err;
-    }
-    return parsePrd(parseJson(raw, path3), path3);
-  }
-  /** Build the run-facing {@link SpecPointer} from a request. */
-  toPointer(request) {
-    return {
-      repo: request.repo,
-      spec_id: request.spec_id,
-      issue_number: request.issue_number
-    };
-  }
-  async readMeta(dir) {
-    const raw = await readFile9(join12(dir, META_FILE), "utf8");
-    const parsed = parseJson(raw, join12(dir, META_FILE));
-    const meta = parsed !== null && typeof parsed === "object" ? parsed : {};
-    const issueNumber = typeof meta.issue_number === "number" ? meta.issue_number : 0;
-    const generatedAt = typeof meta.generated_at === "string" ? meta.generated_at : "";
-    if (generatedAt.length === 0) {
-      throw new Error(`spec meta at ${dir} is missing generated_at`);
-    }
-    return { issue_number: issueNumber, generated_at: generatedAt };
-  }
-};
-var META_FILE = "spec.meta.json";
+// src/spec/build.ts
+import { dirname as dirname6, join as join12 } from "node:path";
+import { readFile as readFile9, rm as rm3 } from "node:fs/promises";
 
 // src/spec/review.ts
 var REVIEW_DIMENSION_COUNT = 6;
@@ -10251,8 +10116,6 @@ function decideSpecReview(verdict, opts = {}) {
 }
 
 // src/spec/build.ts
-import { dirname as dirname7, join as join13 } from "node:path";
-import { readFile as readFile10, rm as rm3 } from "node:fs/promises";
 var PRD_FILE2 = "prd.json";
 var GENERATED_FILE = "generated.json";
 var VERDICT_FILE = "verdict.json";
@@ -10262,7 +10125,7 @@ async function withRepositoryContext(spawn2, deps, repo, issue, prd2) {
     return spawn2;
   }
   const snapshot = await readJsonFile(
-    join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
+    join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
   );
   return {
     ...spawn2,
@@ -10280,7 +10143,7 @@ var BRIEF_TASK = {
 };
 async function dispatch(spawn2, repo, task, resultPath) {
   const { context, ...pin } = spawn2;
-  const briefPath = join13(dirname7(resultPath), `${spawn2.role}.brief.md`);
+  const briefPath = join12(dirname6(resultPath), `${spawn2.role}.brief.md`);
   const shape = spawn2.role === "spec-reviewer" ? "ReviewVerdict" : "GenerateResult";
   await rm3(resultPath, { force: true });
   await atomicWriteFile(
@@ -10315,10 +10178,10 @@ async function dispatch(spawn2, repo, task, resultPath) {
 function scratchPaths(scratchRoot, repo, issue) {
   const dir = specBuildDir(scratchRoot, repo, issue);
   return {
-    prdPath: join13(dir, PRD_FILE2),
-    generatedPath: join13(dir, GENERATED_FILE),
-    verdictPath: join13(dir, VERDICT_FILE),
-    attemptsPath: join13(dir, ATTEMPTS_FILE)
+    prdPath: join12(dir, PRD_FILE2),
+    generatedPath: join12(dir, GENERATED_FILE),
+    verdictPath: join12(dir, VERDICT_FILE),
+    attemptsPath: join12(dir, ATTEMPTS_FILE)
   };
 }
 async function readAttempts(attemptsPath) {
@@ -10367,19 +10230,13 @@ async function quotaPause(deps, repo, issue, ignoreQuota) {
     ...decision.kind === "unavailable-halt" ? {} : { resets_at_epoch: decision.resetsAtEpoch }
   };
 }
-async function resolveSpec(deps, repo, issue, { regenerate = false, ignoreQuota = false } = {}) {
-  if (!regenerate && deps.snapshot === void 0) {
-    const existing = await deps.store.resolveByIssue(repo, issue);
-    if (existing) {
-      return { kind: "reuse", repo, issue, pointer: deps.store.toPointer(existing) };
-    }
-  }
+async function resolveSpec(deps, repo, issue, { ignoreQuota = false } = {}) {
   const prd2 = await deps.gh.fetchPrd(issue, { repo });
   const { prdPath, generatedPath, attemptsPath } = scratchPaths(deps.scratchRoot, repo, issue);
   await atomicWriteFile(prdPath, stringifyJson(prd2));
   if (deps.snapshot) {
     await atomicWriteFile(
-      join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json"),
+      join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json"),
       stringifyJson(await deps.snapshot())
     );
   }
@@ -10417,7 +10274,7 @@ var MissingOutputError = class extends Error {
 };
 async function readResult(path3) {
   try {
-    return await readFile10(path3, "utf8");
+    return await readFile9(path3, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
       return void 0;
@@ -10480,7 +10337,7 @@ ${raw}`,
   if (deps.snapshot) {
     try {
       const snapshot = await readJsonFile(
-        join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
+        join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
       );
       validateFeatureSpec({
         version: 2,
@@ -10518,7 +10375,7 @@ ${raw}`,
     };
   }
   await atomicWriteFile(
-    join13(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json"),
+    join12(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json"),
     stringifyJson(digest(generated))
   );
   return {
@@ -10562,7 +10419,7 @@ async function storeSpec(deps, repo, issue) {
   const verdict = parseReviewVerdict(await readAgentJsonFile(verdictPath));
   if (deps.snapshot) {
     const expected = await readJsonFile(
-      join13(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json")
+      join12(specBuildDir(deps.scratchRoot, repo, issue), "review-input-digest.json")
     );
     if (expected !== digest(generated)) {
       throw new Error("spec changed after review was requested; gate and review again");
@@ -10601,7 +10458,7 @@ async function storeSpec(deps, repo, issue) {
   const pointer = await deps.store.write(request, generated.specMd, prd2);
   if (deps.snapshot && deps.featureDataDir !== void 0) {
     const snapshot = await readJsonFile(
-      join13(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
+      join12(specBuildDir(deps.scratchRoot, repo, issue), "context.json")
     );
     const feature = validateFeatureSpec({
       version: 2,
@@ -10612,7 +10469,7 @@ async function storeSpec(deps, repo, issue) {
       tasks: generated.tasks
     });
     await atomicWriteFile(
-      join13(specDir(deps.featureDataDir, repo, request.spec_id), "feature.json"),
+      join12(specDir(deps.featureDataDir, repo, request.spec_id), "feature.json"),
       stringifyJson(feature)
     );
   }
@@ -10635,7 +10492,7 @@ function buildManifest(repo, issueNumber, generated) {
 var SPEC_HELP = `factory spec \u2014 deterministic spec-build seam (resolve \u2192 gate \u2192 store)
 
 Usage:
-  factory spec resolve [--repo <owner/name>] --issue <n> [--supersede] [--ignore-quota]
+  factory spec resolve [--repo <owner/name>] --issue <n> [--ignore-quota]
   factory spec gate    [--repo <owner/name>] --issue <n>
   factory spec store   [--repo <owner/name>] --issue <n>
 
@@ -10666,7 +10523,7 @@ function gitToplevel(cwd) {
 function wireDeps() {
   const dataDir = resolveDataDir({});
   const config = loadConfig({ dataDir });
-  const featureDataDir = join14(dataDir, "v2");
+  const featureDataDir = join13(dataDir, "v2");
   return {
     store: new SpecStore({ dataDir: featureDataDir }),
     featureDataDir,
@@ -10700,16 +10557,15 @@ async function run3(argv) {
   if (handler === void 0) {
     throw new UsageError(`unknown spec action '${action}' (expected resolve | gate | store)`);
   }
-  const args = parseArgs(argv.slice(1), { booleans: ["supersede", "ignore-quota"] });
+  const args = parseArgs(argv.slice(1), { booleans: ["ignore-quota"] });
   if (args.flag("help") === true) {
     return emitHelp(SPEC_HELP);
   }
   const issue = parseIssue(args.requireFlag("issue"));
   const repo = await resolveSpecRepo(args);
-  const supersede = args.flag("supersede") === true;
   const ignoreQuota = args.flag("ignore-quota") === true;
   const deps = wireDeps();
-  const envelope = action === "resolve" ? await resolveSpec(deps, repo, issue, { regenerate: supersede, ignoreQuota }) : await handler(deps, repo, issue);
+  const envelope = action === "resolve" ? await resolveSpec(deps, repo, issue, { ignoreQuota }) : await handler(deps, repo, issue);
   emitJson(envelope);
   if (envelope.kind === "unspecifiable") {
     emitError(
@@ -10734,13 +10590,13 @@ var specCommand = {
 };
 
 // src/feature/cli.ts
-import { readFile as readFile12, realpath as realpath2 } from "node:fs/promises";
-import { join as join17 } from "node:path";
+import { readFile as readFile11, realpath as realpath2 } from "node:fs/promises";
+import { join as join16 } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
 // src/feature/engine.ts
 import { randomUUID } from "node:crypto";
-import { join as join15 } from "node:path";
+import { join as join14 } from "node:path";
 
 // src/feature/ports.ts
 var ResultRejected = class extends Error {
@@ -11060,7 +10916,7 @@ var FeatureEngine = class {
         repo: input.repo,
         root: input.root,
         branch: `factory/${spec.prd.issue_number}-${id}`,
-        worktree: join15(input.root, ".claude", "worktrees", `feature-${id}`),
+        worktree: join14(input.root, ".claude", "worktrees", `feature-${id}`),
         base_branch: input.baseBranch,
         remote: input.remote,
         ship_mode: input.shipMode ?? "live",
@@ -11381,7 +11237,7 @@ var FeatureEngine = class {
     if (attempt === void 0 || PRODUCERS.includes(attempt.stage)) {
       return false;
     }
-    const prefix = join15(run5.root, ".claude", "worktrees", `review-${run5.run_id}-`);
+    const prefix = join14(run5.root, ".claude", "worktrees", `review-${run5.run_id}-`);
     try {
       if (!attempt.worktree.startsWith(prefix) || attempt.worktree.includes("..")) {
         throw new Error(`refusing to remove ${attempt.worktree}: outside ${prefix}*`);
@@ -11939,7 +11795,7 @@ var FeatureEngine = class {
 };
 
 // src/feature/runtime.ts
-import { access as access5, realpath } from "node:fs/promises";
+import { access as access4, realpath } from "node:fs/promises";
 
 // src/verifier/deterministic/verdict.ts
 function deriveAllGatesVerdict(evidence) {
@@ -11951,7 +11807,7 @@ function mkVerdict(passed, gate, from) {
 }
 
 // src/feature/runtime.ts
-import { join as join16 } from "node:path";
+import { join as join15 } from "node:path";
 
 // src/verifier/deterministic/strategies/test.ts
 function isVitestRunnable(file) {
@@ -12341,7 +12197,7 @@ var buildStrategy = procStrategy(
 );
 
 // src/verifier/deterministic/gate-runner.ts
-var log13 = createLogger("gate-runner");
+var log12 = createLogger("gate-runner");
 function strategyFor(id) {
   switch (id) {
     case "test":
@@ -12394,7 +12250,7 @@ var GateRunner = class {
         const reason = `uncontracted: ${entry.reason}`;
         report.push({ gate: id, outcome: { kind: "skip", gate: id, reason } });
         skipped.push({ gate: id, reason });
-        log13.debug(`gate ${id} skipped: ${reason}`);
+        log12.debug(`gate ${id} skipped: ${reason}`);
         continue;
       }
       const strategy = strategyFor(id);
@@ -12413,14 +12269,14 @@ var GateRunner = class {
       let outcome = await strategy.run(sctx);
       if (outcome.kind === "skip" && classifySkip(outcome.reason) === "tooling") {
         outcome = ran(id, false, `contracted-but-unrunnable: ${outcome.reason}`);
-        log13.warn(`gate ${id} contracted but unrunnable \u2014 failing loud`);
+        log12.warn(`gate ${id} contracted but unrunnable \u2014 failing loud`);
       }
       report.push({ gate: id, outcome });
       if (outcome.kind === "ran") {
         evidence.push(outcome.evidence);
       } else {
         skipped.push({ gate: outcome.gate, reason: outcome.reason });
-        log13.debug(`gate ${id} skipped: ${outcome.reason}`);
+        log12.debug(`gate ${id} skipped: ${outcome.reason}`);
       }
     }
     const verdict = deriveAllGatesVerdict(evidence);
@@ -12429,7 +12285,7 @@ var GateRunner = class {
 };
 
 // src/verifier/deterministic/tools.ts
-import { access as access4, mkdtemp, readFile as readFile11, rm as rm4, symlink, unlink as unlink3 } from "node:fs/promises";
+import { access as access3, mkdtemp, readFile as readFile10, rm as rm4, symlink, unlink as unlink3 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path2 from "node:path";
 function toProc(r) {
@@ -12548,7 +12404,7 @@ var DefaultStrykerTool = class _DefaultStrykerTool {
     );
     let raw;
     try {
-      raw = await readFile11(reportPath, "utf8");
+      raw = await readFile10(reportPath, "utf8");
     } catch {
       return { proc, report: { report: "absent" } };
     }
@@ -12651,7 +12507,7 @@ var DefaultCoverageTool = class _DefaultCoverageTool {
     }
     let raw;
     try {
-      raw = await readFile11(summaryPath, "utf8");
+      raw = await readFile10(summaryPath, "utf8");
     } catch {
       return { kind: "summary-missing" };
     }
@@ -12695,7 +12551,7 @@ var DefaultCoverageTool = class _DefaultCoverageTool {
 var DefaultFsProbe = class {
   async exists(relPath, opts) {
     try {
-      await access4(path2.join(opts.cwd, relPath));
+      await access3(path2.join(opts.cwd, relPath));
       return true;
     } catch {
       return false;
@@ -12768,12 +12624,12 @@ var DefaultGitProbe = class {
     return splitLines(r.stdout);
   }
   async commits(base, taskId, opts) {
-    const log17 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
-    if (log17.code !== 0) {
-      throw new Error(`git log ${base}..HEAD failed (code=${log17.code ?? "null"}): ${log17.stderr.trim()}`);
+    const log16 = await this.git(["log", "--format=%H", `${base}..HEAD`], opts.cwd);
+    if (log16.code !== 0) {
+      throw new Error(`git log ${base}..HEAD failed (code=${log16.code ?? "null"}): ${log16.stderr.trim()}`);
     }
-    assertNotTruncated(log17, "git log (tdd classification)");
-    const shas = splitLines(log17.stdout).reverse();
+    assertNotTruncated(log16, "git log (tdd classification)");
+    const shas = splitLines(log16.stdout).reverse();
     const out = [];
     for (const sha of shas) {
       const parents = await this.git(["show", "-s", "--format=%P", sha], opts.cwd);
@@ -12834,7 +12690,7 @@ function defaultGateTools(gateEnv = {}) {
 
 // src/feature/test-evidence.ts
 import { stripVTControlCharacters } from "node:util";
-import { dirname as dirname8, isAbsolute, relative as relative2, resolve as resolve2 } from "node:path";
+import { dirname as dirname7, isAbsolute, relative as relative2, resolve as resolve2 } from "node:path";
 var LOAD_FAILURE = /^Error: (?:Cannot find (?:module|package) '([^']+)' imported from '([^']+)'|Failed to resolve import "([^"]+)" from "([^"]+)"\. Does the file exist\?)$/gm;
 function failedTestFiles(proc) {
   const output = stripVTControlCharacters(`${proc.stdout}
@@ -12892,7 +12748,7 @@ function declaredModule(failure, root, files) {
     return void 0;
   }
   const importer = resolve2(root, failure.importer);
-  const target = relative2(root, resolve2(dirname8(importer), failure.specifier));
+  const target = relative2(root, resolve2(dirname7(importer), failure.specifier));
   if (target === "" || target.startsWith("..") || isAbsolute(target)) {
     return void 0;
   }
@@ -12911,7 +12767,7 @@ async function missingDeclaredModules(failures, root, files, existsAtBase) {
 }
 
 // src/verifier/deterministic/tdd-exempt.ts
-var log14 = createLogger("verifier:tdd-exempt");
+var log13 = createLogger("verifier:tdd-exempt");
 function isTddExempt(taskId, tasksJson, packageJson) {
   const list2 = extractTaskList(tasksJson);
   for (const entry of list2) {
@@ -12984,7 +12840,7 @@ var LocalFeatureRuntime = class {
   }
   async prepare(root, worktree, branch, base) {
     try {
-      await access5(join16(worktree, ".git"));
+      await access4(join15(worktree, ".git"));
     } catch (error) {
       if (!isEnoent(error)) {
         throw error;
@@ -13168,7 +13024,7 @@ var LocalFeatureRuntime = class {
     return report;
   }
   async snapshot(run5, id, head) {
-    const target = join16(run5.root, ".claude", "worktrees", `review-${run5.run_id}-${id}`);
+    const target = join15(run5.root, ".claude", "worktrees", `review-${run5.run_id}-${id}`);
     await this.checked("git", ["worktree", "add", "--detach", target, head], run5.root);
     try {
       await this.provision(target);
@@ -13502,12 +13358,7 @@ function featureCommand(name) {
   return {
     describe: `Feature ${name} (v2)`,
     run: withUsageGuard(`factory ${name}`, async (argv) => {
-      if (["rescue", "reconcile", "score", "miss"].includes(name)) {
-        throw new UsageError(
-          `${name} is retired for v2; inspect state --run <id> --ledger and use resume explicitly`
-        );
-      }
-      const allowed = name === "run" && argv[0] === "create" ? ["issue", "repo", "run-id", "no-ship", "local", "e2e", "ignore-quota"] : name === "debug" ? ["base", "repo", "run-id", "ignore-quota"] : name === "resume" ? ["run", "answer", "recover", "ship"] : name === "next-action" || name === "next-task" ? ["run", "driver"] : name === "state" ? ["run", "list", "ledger"] : ["run"];
+      const allowed = name === "run" && argv[0] === "create" ? ["issue", "repo", "run-id", "no-ship", "local", "e2e", "ignore-quota"] : name === "debug" ? ["base", "repo", "run-id", "ignore-quota"] : name === "resume" ? ["run", "answer", "recover", "ship"] : name === "next-action" ? ["run", "driver"] : name === "state" ? ["run", "list", "ledger"] : ["run"];
       const args = parseArgs(argv, {
         booleans: ["no-ship", "local", "e2e", "ignore-quota", "recover", "list", "ledger"],
         allowed
@@ -13598,13 +13449,13 @@ function featureCommand(name) {
         if (!Number.isSafeInteger(issue) || issue <= 0) {
           throw new UsageError("--issue must be a positive integer");
         }
-        const specData = join17(dataDir, "v2");
+        const specData = join16(dataDir, "v2");
         const manifest = await new SpecStore({ dataDir: specData }).resolveByIssue(repo, issue);
         if (!manifest) {
           throw new Error("generate and review a fresh v2 spec first");
         }
         const spec = validateFeatureSpec(
-          JSON.parse(await readFile12(join17(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
+          JSON.parse(await readFile11(join16(specDir(specData, repo, manifest.spec_id), "feature.json"), "utf8"))
         );
         const currentPrd = await new RealGhClient().fetchPrd(issue, { repo });
         const snapshot = await repositorySnapshot(root, baseBranch);
@@ -13629,7 +13480,7 @@ function featureCommand(name) {
         return EXIT.OK;
       }
       const id = args.requireFlag("run");
-      if (name === "next-action" || name === "next-task" || name === "resume") {
+      if (name === "next-action" || name === "resume") {
         const root = await runtime.checked("git", ["rev-parse", "--show-toplevel"], process.cwd());
         const run5 = await store.read(id);
         if (await realpath2(root) !== await realpath2(run5.root)) {
@@ -13641,7 +13492,7 @@ function featureCommand(name) {
           await engine.own(id, ownerSession);
         }
       }
-      if (name === "next-action" || name === "next-task") {
+      if (name === "next-action") {
         emitJson(await engine.advance(id, args.requireFlag("driver")));
         return EXIT.OK;
       }
@@ -13663,7 +13514,7 @@ function featureCommand(name) {
         emitJson(await engine.resume(id, { cancel: true }));
         return EXIT.OK;
       }
-      if (["state", "statusline"].includes(name)) {
+      if (name === "state") {
         const run5 = await store.read(id);
         if (args.has("ledger")) {
           const staged = run5.in_flight ? await store.stagedPresent(id, run5.in_flight) : void 0;
@@ -13680,8 +13531,8 @@ function featureCommand(name) {
 
 // src/cli/subcommands/autonomy.ts
 import { existsSync as existsSync9 } from "node:fs";
-import { readFile as readFile13 } from "node:fs/promises";
-import { join as join18 } from "node:path";
+import { readFile as readFile12 } from "node:fs/promises";
+import { join as join17 } from "node:path";
 import { homedir as homedir3 } from "node:os";
 
 // src/autonomy/mode.ts
@@ -13690,7 +13541,7 @@ function isAutonomous(env = process.env) {
 }
 
 // src/cli/subcommands/autonomy.ts
-var log15 = createLogger("autonomy");
+var log14 = createLogger("autonomy");
 var HELP4 = `factory autonomy <ensure|status|preflight> \u2014 manage / inspect autonomous mode
 
 The pipeline is meant to run unattended in an autonomous session
@@ -13795,13 +13646,13 @@ async function readUserSettings(path3) {
     return {};
   }
   try {
-    const parsed = JSON.parse(await readFile13(path3, "utf8"));
+    const parsed = JSON.parse(await readFile12(path3, "utf8"));
     if (isObject2(parsed)) {
       return parsed;
     }
-    log15.warn(`${path3} is not a JSON object; ignoring`);
+    log14.warn(`${path3} is not a JSON object; ignoring`);
   } catch (err) {
-    log15.warn(`could not parse ${path3} (${err.message}); ignoring`);
+    log14.warn(`could not parse ${path3} (${err.message}); ignoring`);
   }
   return {};
 }
@@ -13821,11 +13672,11 @@ async function runAutonomyEnsure(opts = {}) {
   const home = opts.home ?? homedir3();
   const dataDir = opts.dataDir ?? resolveDataDir();
   const pluginRoot = opts.pluginRoot ?? resolvePluginRoot();
-  const userSettingsPath = opts.userSettingsPath ?? join18(home, ".claude", "settings.json");
+  const userSettingsPath = opts.userSettingsPath ?? join17(home, ".claude", "settings.json");
   const write = opts.writeStdout ?? ((t) => process.stdout.write(t));
   const userStatusLine = statusLineCommandOf(await readUserSettings(userSettingsPath));
-  const templatePath = join18(pluginRoot, "templates", "settings.autonomous.json");
-  const template = await readFile13(templatePath, "utf8");
+  const templatePath = join17(pluginRoot, "templates", "settings.autonomous.json");
+  const template = await readFile12(templatePath, "utf8");
   const merged = materializeMergedSettings({ template, userStatusLine, dataDir, pluginRoot, home });
   const spec = buildRelaunchSpec(merged);
   const relaunchCommand = renderPosixCommand(spec);
@@ -13931,7 +13782,7 @@ async function readStdin(stream = process.stdin) {
 }
 
 // src/cli/subcommands/statusline.ts
-var log16 = createLogger("cli:statusline");
+var log15 = createLogger("cli:statusline");
 var HELP5 = `factory statusline \u2014 capture Claude Code rate limits + chain the statusline
 
 Wire this as the Claude Code statusLine.command. On every statusline update it
@@ -13998,7 +13849,7 @@ async function writeCache(rateLimits, deps) {
   try {
     dataDir = resolveDataDir(deps.dataDirOptions ?? {});
   } catch {
-    log16.warn("CLAUDE_PLUGIN_DATA unresolvable; skipping usage-cache.json write");
+    log15.warn("CLAUDE_PLUGIN_DATA unresolvable; skipping usage-cache.json write");
     return "usage-cache skipped: CLAUDE_PLUGIN_DATA unresolvable";
   }
   const now = (deps.now ?? nowEpoch)();
@@ -14007,7 +13858,7 @@ async function writeCache(rateLimits, deps) {
     await atomicWriteFile(usageCachePath(dataDir), stringifyJson(cache));
     return null;
   } catch (err) {
-    log16.warn(`failed to write usage-cache.json: ${err.message}`);
+    log15.warn(`failed to write usage-cache.json: ${err.message}`);
     return `usage-cache unwritable: ${err.message}`;
   }
 }
@@ -14021,12 +13872,12 @@ async function passthrough(payload, deps) {
     const result = await run5(original, [], { shell: true, input: payload, timeoutMs: 3e3 });
     if (result.code !== 0) {
       const why = result.code === null ? `was killed by signal ${result.signal ?? "unknown"} (likely the 3s timeout)` : `exited ${result.code}`;
-      log16.warn(`FACTORY_ORIGINAL_STATUSLINE ${why}; statusline left empty`);
+      log15.warn(`FACTORY_ORIGINAL_STATUSLINE ${why}; statusline left empty`);
       return "";
     }
     return result.stdout;
   } catch (err) {
-    log16.warn(`FACTORY_ORIGINAL_STATUSLINE failed to run: ${err.message}`);
+    log15.warn(`FACTORY_ORIGINAL_STATUSLINE failed to run: ${err.message}`);
     return "";
   }
 }
@@ -14058,27 +13909,14 @@ var statuslineCommand = {
 
 // src/cli/main.ts
 var cliRegistry = {
-  "config-defaults": {
-    describe: "Print the resolved config (defaults + any config.json) as JSON",
-    run: () => {
-      const cfg = loadConfig();
-      process.stdout.write(stringifyJson(cfg));
-      return EXIT.OK;
-    }
-  },
   configure: configureCommand,
   debug: featureCommand("debug"),
   resume: featureCommand("resume"),
   run: featureCommand("run"),
   spec: specCommand,
-  rescue: featureCommand("rescue"),
-  reconcile: featureCommand("reconcile"),
-  score: featureCommand("score"),
-  miss: featureCommand("miss"),
   state: featureCommand("state"),
   scaffold: scaffoldCommand,
   "next-action": featureCommand("next-action"),
-  "next-task": featureCommand("next-task"),
   statusline: statuslineCommand,
   autonomy: autonomyCommand
 };

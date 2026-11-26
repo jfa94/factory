@@ -59,11 +59,6 @@ export function featureCommand(name: string): Subcommand {
     return {
         describe: `Feature ${name} (v2)`,
         run: withUsageGuard(`factory ${name}`, async (argv) => {
-            if (['rescue', 'reconcile', 'score', 'miss'].includes(name)) {
-                throw new UsageError(
-                    `${name} is retired for v2; inspect state --run <id> --ledger and use resume explicitly`
-                )
-            }
             const allowed =
                 name === 'run' && argv[0] === 'create'
                     ? ['issue', 'repo', 'run-id', 'no-ship', 'local', 'e2e', 'ignore-quota']
@@ -71,7 +66,7 @@ export function featureCommand(name: string): Subcommand {
                       ? ['base', 'repo', 'run-id', 'ignore-quota']
                       : name === 'resume'
                         ? ['run', 'answer', 'recover', 'ship']
-                        : name === 'next-action' || name === 'next-task'
+                        : name === 'next-action'
                           ? ['run', 'driver']
                           : name === 'state'
                             ? ['run', 'list', 'ledger']
@@ -207,7 +202,7 @@ export function featureCommand(name: string): Subcommand {
                 return EXIT.OK
             }
             const id = args.requireFlag('run')
-            if (name === 'next-action' || name === 'next-task' || name === 'resume') {
+            if (name === 'next-action' || name === 'resume') {
                 // Dispatched agents inherit the session cwd, so the driver must sit in the
                 // repository the run was created from.
                 const root = await runtime.checked('git', ['rev-parse', '--show-toplevel'], process.cwd())
@@ -221,7 +216,7 @@ export function featureCommand(name: string): Subcommand {
                     await engine.own(id, ownerSession)
                 }
             }
-            if (name === 'next-action' || name === 'next-task') {
+            if (name === 'next-action') {
                 emitJson(await engine.advance(id, args.requireFlag('driver')))
                 return EXIT.OK
             }
@@ -243,7 +238,7 @@ export function featureCommand(name: string): Subcommand {
                 emitJson(await engine.resume(id, {cancel: true}))
                 return EXIT.OK
             }
-            if (['state', 'statusline'].includes(name)) {
+            if (name === 'state') {
                 const run = await store.read(id)
                 if (args.has('ledger')) {
                     const staged = run.in_flight ? await store.stagedPresent(id, run.in_flight) : undefined

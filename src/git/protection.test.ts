@@ -13,7 +13,6 @@ const FULL: ProtectionApiResult = {
     enabled: true,
     requiredStatusChecks: ['ci', 'lint'],
     strictUpToDate: true,
-    hasMergeQueue: false,
 }
 
 describe('#2 / Δ A — branch-protection refuse-to-run gate', () => {

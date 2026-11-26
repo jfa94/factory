@@ -38,7 +38,6 @@ export interface ProtectionState {
     enabled: boolean
     requiredStatusChecks: string[]
     strictUpToDate: boolean
-    hasMergeQueue: boolean
 }
 
 /** Thrown when protection / required checks / strict-up-to-date are absent. */
@@ -73,7 +72,6 @@ export async function probeProtection(args: ProbeProtectionArgs): Promise<Protec
         enabled: result.enabled,
         requiredStatusChecks: result.requiredStatusChecks,
         strictUpToDate: result.strictUpToDate,
-        hasMergeQueue: result.hasMergeQueue,
     }
 }
 
