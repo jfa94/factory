@@ -152,6 +152,6 @@ user's confirmation to push the feature branch, open its PR and merge it into
 `develop`; do not ask again. Factory never merges into `main`: a run based on
 `main` ends ready for review. Other GitHub writes remain subject to the user's
 authorization. Do not bypass a required approval: the engine merges without `--admin` and
-waits for every required check, so a review the gh user cannot bypass parks the run at the
-CI deadline. A local terminal status never
+waits for every required check, and a merge the base branch policy refuses (for example a
+review the gh user cannot bypass) parks the run as `ci` at once. A local terminal status never
 authorizes unrelated repository writes.

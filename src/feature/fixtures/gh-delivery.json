@@ -1,0 +1,166 @@
+{
+  "_source": "Captured 2026-11-26 with gh 2.103.3: `gh pr checks <n> --repo <public repo> [--required] --json bucket,name,state,link,workflow`. Lists are trimmed; entries are verbatim. Under --json gh exits 0 whether checks pass, fail or are pending.",
+  "checks": {
+    "passed": {
+      "code": 0,
+      "stderr": "",
+      "stdout": [
+        {
+          "bucket": "pass",
+          "link": "https://github.com/cli/cli/actions/runs/44580806001/job/135760595937",
+          "name": "build (macos-latest)",
+          "state": "SUCCESS",
+          "workflow": "Unit and Integration Tests"
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/cli/cli/actions/runs/44580806001/job/135760595506",
+          "name": "build (windows-latest)",
+          "state": "SUCCESS",
+          "workflow": "Unit and Integration Tests"
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/cli/cli/actions/runs/44580806001/job/135760596060",
+          "name": "build (ubuntu-latest)",
+          "state": "SUCCESS",
+          "workflow": "Unit and Integration Tests"
+        }
+      ]
+    },
+    "skipped": {
+      "code": 0,
+      "stderr": "",
+      "stdout": [
+        {
+          "bucket": "pass",
+          "link": "https://github.com/vercel/next.js/actions/runs/45772311389/job/139753583892",
+          "name": "Test new and changed tests when deployed (non-adapter, 3/5) / build",
+          "state": "SUCCESS",
+          "workflow": "build-and-test"
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/vercel/next.js/actions/runs/45772311389/job/139753583743",
+          "name": "Test new and changed tests when deployed (non-adapter, 1/5) / build",
+          "state": "SUCCESS",
+          "workflow": "build-and-test"
+        },
+        {
+          "bucket": "skipping",
+          "link": "https://github.com/vercel/next.js/actions/runs/45772311558/job/139752183397",
+          "name": "Upload Turbopack Bytesize metrics to Datadog",
+          "state": "SKIPPED",
+          "workflow": "build-and-deploy"
+        },
+        {
+          "bucket": "skipping",
+          "link": "https://omniagent.vercel.sh/reviews/83d9cffc-b670-414d-ba97-e52aa649bdbc",
+          "name": "Vercel Agent Verified Review",
+          "state": "NEUTRAL",
+          "workflow": ""
+        }
+      ]
+    },
+    "failed": {
+      "code": 0,
+      "stderr": "",
+      "stdout": [
+        {
+          "bucket": "fail",
+          "link": "https://github.com/vercel/next.js/actions/runs/45787264972/job/139797100101",
+          "name": "Run upgrade evals",
+          "state": "FAILURE",
+          "workflow": "next-upgrade-evals"
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/vercel/next.js/actions/runs/45787265243/job/139820050086",
+          "name": "thank you, next",
+          "state": "SUCCESS",
+          "workflow": "build-and-test"
+        }
+      ]
+    },
+    "running": {
+      "code": 0,
+      "stderr": "",
+      "stdout": [
+        {
+          "bucket": "pending",
+          "link": "https://github.com/vercel/next.js/actions/runs/45818143637/job/139905445929",
+          "name": "test cache components dev (5/6) / build",
+          "state": "IN_PROGRESS",
+          "workflow": "build-and-test"
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/vercel/next.js/actions/runs/45818143637/job/139905446061",
+          "name": "Test new and changed tests for flakes (dev) (1/5) / build",
+          "state": "SUCCESS",
+          "workflow": "build-and-test"
+        }
+      ]
+    },
+    "status-pending": {
+      "code": 0,
+      "stderr": "",
+      "stdout": [
+        {
+          "bucket": "pending",
+          "link": "https://ci.nodejs.org/job/node-test-pull-request/79502/",
+          "name": "node-test-pull-request",
+          "state": "PENDING",
+          "workflow": ""
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/nodejs/node/actions/runs/45776706238/job/139763453678",
+          "name": "test-tarball-linux",
+          "state": "SUCCESS",
+          "workflow": "Build from tarball"
+        }
+      ]
+    },
+    "cancelled": {
+      "code": 0,
+      "stderr": "",
+      "stdout": [
+        {
+          "bucket": "cancel",
+          "link": "https://github.com/vercel/next.js/actions/runs/45787263860/job/139797096217",
+          "name": "build-wasm",
+          "state": "CANCELLED",
+          "workflow": "build-and-deploy"
+        },
+        {
+          "bucket": "pass",
+          "link": "https://github.com/vercel/next.js/actions/runs/45787265243/job/139820050086",
+          "name": "thank you, next",
+          "state": "SUCCESS",
+          "workflow": "build-and-test"
+        }
+      ]
+    },
+    "none": {
+      "code": 1,
+      "stdout": [],
+      "stderr": "no checks reported on the 'fix/issue-14946-existing-linked-branch' branch\n"
+    },
+    "missing-pr": {
+      "code": 1,
+      "stdout": [],
+      "stderr": "GraphQL: Could not resolve to a PullRequest with the number of 999999999. (repository.pullRequest)\n"
+    }
+  },
+  "prView": {
+    "mergeStateStatus": "DIRTY",
+    "reviewDecision": "APPROVED",
+    "url": "https://github.com/cli/cli/pull/15108"
+  },
+  "repoView": {
+    "mergeCommitAllowed": true,
+    "rebaseMergeAllowed": true,
+    "squashMergeAllowed": true
+  }
+}

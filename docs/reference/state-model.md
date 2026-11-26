@@ -180,6 +180,22 @@ when rerun alone. The wait reason is
 A failure that repeats on rerun spends a repair pass. Contract-command test gates
 are not rerun.
 
+## Delivery
+
+At `deliver` the engine pushes, opens or finds the PR, and reads its required checks
+(`gh pr checks --required`) on every `next-action`:
+
+| Checks                                                               | Effect                                                                                                   |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Any failed                                                           | CI repair at the feature boundary; feedback names each check, its workflow, link and log command.        |
+| Any running, queued or cancelled, none yet, or a required one absent | `awaiting-merge` wait. A running check keeps `wait_since` unset; otherwise it records when idling began. |
+| All passed or skipped                                                | Merge with the first method the repository enables (squash, merge commit, rebase); skips are audited.    |
+
+The run parks `ci` when `wait_since` is older than `git.rollupCiWaitMinutes`, or at
+once when the base branch policy refuses the merge (the reason quotes the PR's review
+decision, merge state and URL). Resume re-checks delivery before anything else.
+Unreadable `gh` output is a transient failure.
+
 ## Recovery
 
 `resume --recover`, after the previous agent stopped, either consumes a complete

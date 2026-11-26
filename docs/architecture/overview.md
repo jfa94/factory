@@ -128,9 +128,10 @@ The engine recovers PR identity by branch, pushes normally and observes the exac
 reviewed HEAD. A live merge waits until every `gh pr checks --required` check has
 passed and every classic required status check of the base branch has reported;
 an absent check keeps the run pending and an unreadable protection reply is a
-transient failure. The merge is a plain squash, never `--admin`, so a policy
-refusal (for example a required review) stays pending until the CI deadline parks
-the run with the last wait reason. Live runs complete only after an observed merge. Factory never
+transient failure. The merge uses the first method the repository enables
+(squash, merge commit, rebase), never `--admin`; a policy refusal (for example a
+required review) parks the run as `ci` at once. Waiting parks at the CI deadline,
+counted in minutes with no required check running. Live runs complete only after an observed merge. Factory never
 merges into `main`: a live run based on `main` ends ready for review, as do no-ship
 and debug runs. Local runs park after full verification and before any
 remote write until resume authorizes live or no-ship delivery. A verified empty feature completes without an empty PR.

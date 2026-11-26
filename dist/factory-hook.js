@@ -6778,10 +6778,8 @@ var GitSchema = external_exports.object({
    */
   developRequiredStatusChecks: external_exports.array(external_exports.string()).default(["Quality", "Mutation Testing", "Security Scan"]),
   /**
-   * Outer bound (minutes) finalize waits for the rollup PR's full-CI gate
-   * before giving up with `ci-timeout`. Sized above the slowest expected
-   * quality-gate run (mutation on a cold cache); a timeout still parks the
-   * run recoverably (`factory resume` re-enters the poll).
+   * Minutes delivery waits with no required check running before parking
+   * as `ci`; a running check restarts the clock. Resume rechecks.
    */
   rollupCiWaitMinutes: external_exports.number().int().positive().default(30)
 }).default({});

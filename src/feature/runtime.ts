@@ -38,6 +38,57 @@ const PrSchema = z.object({
     headRefOid: z.string(),
     baseRefName: z.string(),
 })
+const CheckSchema = z.object({
+    bucket: z.string(),
+    name: z.string(),
+    state: z.string(),
+    link: z.string(),
+    workflow: z.string(),
+})
+export type RequiredCheck = z.infer<typeof CheckSchema>
+const NO_CHECKS = /^no (required )?checks reported on the '.*' branch/
+const POLICY_REFUSAL = 'base branch policy prohibits the merge'
+const PR_FIELDS = 'number,url,state,headRefOid,baseRefName'
+
+export type CheckVerdict =
+    | {kind: 'failed'; reason: string}
+    | {kind: 'pending'; reason: string; running: boolean}
+    | {kind: 'pass'; skipped: string[]}
+
+/** Classify required checks: any failure, then anything unfinished or unreported, else merge. Skipped passes. */
+export function classifyChecks(checks: readonly RequiredCheck[], absent: readonly string[]): CheckVerdict {
+    const failed = checks.filter((check) => check.bucket === 'fail')
+    if (failed.length > 0) {
+        const listed = failed.map((check) => `${check.name} (${check.workflow || 'status'}) ${check.link}`)
+        return {
+            kind: 'failed',
+            reason:
+                `required checks failed: ${listed.join('; ')}. ` +
+                'For a GitHub Actions link, read the log with `gh run view <id> --log-failed`, ' +
+                'where <id> is the number after /runs/ in the link.',
+        }
+    }
+    const unfinished = checks.filter((check) => check.bucket !== 'pass' && check.bucket !== 'skipping')
+    if (checks.length === 0 || unfinished.length > 0 || absent.length > 0) {
+        const names = (pick: (check: RequiredCheck) => boolean) => unfinished.filter(pick).map((check) => check.name)
+        const groups: [string, string[]][] = [
+            ['running', names((check) => check.state === 'IN_PROGRESS')],
+            ['queued', names((check) => check.bucket !== 'cancel' && check.state !== 'IN_PROGRESS')],
+            ['cancelled (needs a re-run)', names((check) => check.bucket === 'cancel')],
+            ['not reported', [...absent]],
+        ]
+        const parts = groups
+            .filter(([, list]) => list.length > 0)
+            .map(([label, list]) => `${label}: ${list.join(', ')}`)
+        return {
+            kind: 'pending',
+            reason:
+                parts.length > 0 ? `required checks pending; ${parts.join('; ')}` : 'no required checks reported yet',
+            running: unfinished.some((check) => check.state === 'IN_PROGRESS'),
+        }
+    }
+    return {kind: 'pass', skipped: checks.filter((check) => check.bucket === 'skipping').map((check) => check.name)}
+}
 
 export class LocalFeatureRuntime implements FeatureRuntime {
     constructor(
@@ -52,6 +103,51 @@ export class LocalFeatureRuntime implements FeatureRuntime {
 
     get ciWaitMinutes(): number {
         return this.config.git.rollupCiWaitMinutes
+    }
+
+    /** A gh read whose JSON fails to parse or validate is an infrastructure blip, not a delivery verdict. */
+    private async ghJson<T>(args: readonly string[], cwd: string, schema: z.ZodType<T>): Promise<T> {
+        const stdout = await this.checked('gh', args, cwd, true)
+        try {
+            return schema.parse(JSON.parse(stdout))
+        } catch (error) {
+            throw new TransientFailure(`gh ${args.slice(0, 2).join(' ')} returned unreadable JSON: ${String(error)}`)
+        }
+    }
+
+    private async requiredChecks(run: FeatureRun, pr: number): Promise<RequiredCheck[]> {
+        const result = await this.command(
+            'gh',
+            ['pr', 'checks', String(pr), '--repo', run.repo, '--required', '--json', 'bucket,name,state,link,workflow'],
+            run.worktree
+        )
+        if (result.truncated) {
+            throw new TransientFailure('gh pr checks output was truncated')
+        }
+        if (result.stdout.trim() === '') {
+            if (NO_CHECKS.test(result.stderr.trim())) {
+                return []
+            }
+            throw new TransientFailure(`cannot read required checks: ${result.stderr || `exit ${result.code}`}`)
+        }
+        try {
+            return z.array(CheckSchema).parse(JSON.parse(result.stdout))
+        } catch (error) {
+            throw new TransientFailure(`gh pr checks returned unreadable JSON: ${String(error)}`)
+        }
+    }
+
+    private async mergeMethod(run: FeatureRun): Promise<string> {
+        const allowed = await this.ghJson(
+            ['repo', 'view', run.repo, '--json', 'squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed'],
+            run.worktree,
+            z.object({
+                squashMergeAllowed: z.boolean(),
+                mergeCommitAllowed: z.boolean(),
+                rebaseMergeAllowed: z.boolean(),
+            })
+        )
+        return mergeFlag(allowed)
     }
 
     async checked(name: string, args: readonly string[], cwd: string, transient = false): Promise<string> {
@@ -397,32 +493,25 @@ export class LocalFeatureRuntime implements FeatureRuntime {
 
     async deliver(run: FeatureRun): Promise<DeliveryResult> {
         const head = await this.head(run.worktree)
-        const list = async () =>
-            z
-                .array(PrSchema)
-                .parse(
-                    JSON.parse(
-                        await this.checked(
-                            'gh',
-                            [
-                                'pr',
-                                'list',
-                                '--repo',
-                                run.repo,
-                                '--head',
-                                run.branch,
-                                '--base',
-                                run.base_branch,
-                                '--state',
-                                'all',
-                                '--json',
-                                'number,url,state,headRefOid,baseRefName',
-                            ],
-                            run.worktree,
-                            true
-                        )
-                    )
-                )
+        const list = () =>
+            this.ghJson(
+                [
+                    'pr',
+                    'list',
+                    '--repo',
+                    run.repo,
+                    '--head',
+                    run.branch,
+                    '--base',
+                    run.base_branch,
+                    '--state',
+                    'all',
+                    '--json',
+                    PR_FIELDS,
+                ],
+                run.worktree,
+                z.array(PrSchema)
+            )
         let prs = await list()
         if (prs.length > 1) {
             throw new Error('multiple feature PRs exist; refusing ambiguous delivery')
@@ -486,84 +575,77 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         if (run.ship_mode === 'no-ship' || run.debug || run.base_branch === 'main') {
             return {kind: 'review', number: pr.number, url: pr.url, head}
         }
-        const checkResult = await this.command(
-            'gh',
-            ['pr', 'checks', String(pr.number), '--repo', run.repo, '--required', '--json', 'bucket,name'],
-            run.worktree
-        )
-        if (checkResult.truncated || ![0, 1, 8].includes(checkResult.code ?? -1)) {
-            throw new TransientFailure(`cannot read required checks: ${checkResult.stderr}`)
-        }
-        // Right after PR creation gh reports "no checks reported" with empty stdout; that is pending, not evidence.
-        const checks = z
-            .array(z.object({bucket: z.string(), name: z.string()}))
-            .parse(checkResult.stdout.trim() ? JSON.parse(checkResult.stdout) : [])
-        if (checks.some((check) => ['fail', 'cancel'].includes(check.bucket))) {
-            return {kind: 'failed', number: pr.number, url: pr.url, head, reason: JSON.stringify(checks)}
-        }
-        if (checks.length === 0 || checks.some((check) => check.bucket !== 'pass')) {
-            return {
-                kind: 'pending',
-                number: pr.number,
-                url: pr.url,
-                head,
-                reason: 'required checks are missing or pending',
-            }
-        }
+        const checks = await this.requiredChecks(run, pr.number)
         // `checks --required` omits required checks that have not reported yet (e.g. an aggregator job),
         // so compare against the base branch's classic required checks before merging.
-        const protection = z
-            .object({checks: z.array(z.object({context: z.string()}))})
-            .parse(
-                JSON.parse(
-                    await this.checked(
-                        'gh',
-                        [
-                            'api',
-                            `repos/${run.repo}/branches/${encodeURIComponent(run.base_branch)}/protection/required_status_checks`,
-                        ],
-                        run.worktree,
-                        true
-                    )
-                )
-            )
-        const reported = new Set(checks.map((check) => check.name))
-        const absent = protection.checks.map((check) => check.context).filter((name) => !reported.has(name))
-        if (absent.length > 0) {
-            return {
-                kind: 'pending',
-                number: pr.number,
-                url: pr.url,
-                head,
-                reason: `required checks not reported yet: ${absent.join(', ')}`,
-            }
+        const allReported = checks.length > 0 && checks.every((check) => ['pass', 'skipping'].includes(check.bucket))
+        const absent = allReported ? await this.unreportedChecks(run, checks) : []
+        const verdict = classifyChecks(checks, absent)
+        const identity = {number: pr.number, url: pr.url, head}
+        if (verdict.kind !== 'pass') {
+            return verdict.kind === 'failed'
+                ? {kind: 'failed', ...identity, reason: verdict.reason}
+                : {kind: 'pending', ...identity, reason: verdict.reason, running: verdict.running}
         }
-        // Merge directly: `--auto` fails where a repo disables auto-merge. A policy refusal here comes from
-        // rules this read cannot see (reviews, rulesets); it stays pending and the CI deadline bounds it.
+        const skipped = verdict.skipped.length > 0 ? {skipped: verdict.skipped} : {}
+        // Merge directly: `--auto` fails where a repo disables auto-merge.
         const merge = await this.command(
             'gh',
-            ['pr', 'merge', String(pr.number), '--repo', run.repo, '--squash', '--match-head-commit', head],
+            [
+                'pr',
+                'merge',
+                String(pr.number),
+                '--repo',
+                run.repo,
+                await this.mergeMethod(run),
+                '--match-head-commit',
+                head,
+            ],
             run.worktree
         )
-        if (merge.code !== 0 && merge.stderr.includes('base branch policy prohibits the merge')) {
+        if (merge.code !== 0 && merge.stderr.includes(POLICY_REFUSAL)) {
+            // Reviews and rulesets the protection read cannot see refuse the merge; waiting cannot change that.
+            const view = await this.ghJson(
+                ['pr', 'view', String(pr.number), '--repo', run.repo, '--json', 'reviewDecision,mergeStateStatus,url'],
+                run.worktree,
+                z.object({reviewDecision: z.string(), mergeStateStatus: z.string(), url: z.string()})
+            )
             return {
-                kind: 'pending',
-                number: pr.number,
-                url: pr.url,
-                head,
+                kind: 'refused',
+                ...identity,
+                ...skipped,
                 reason:
-                    'required checks passed, but the base branch policy still refuses the merge ' +
-                    '(typically a required review the authenticated gh user cannot bypass)',
+                    `required checks passed, but the base branch policy refuses the merge ` +
+                    `(reviewDecision ${view.reviewDecision || 'none'}, mergeStateStatus ${view.mergeStateStatus}): ${view.url}`,
             }
         }
         if (merge.code !== 0 || merge.truncated) {
-            throw new TransientFailure(`gh pr failed: ${merge.stderr || merge.stdout}`)
+            throw new TransientFailure(`gh pr merge failed: ${merge.stderr || merge.stdout}`)
         }
         const updated = (await list())[0]
         if (updated?.headRefOid !== head) {
             throw new Error('PR changed during merge request')
         }
-        return {kind: updated.state === 'MERGED' ? 'merged' : 'pending', number: updated.number, url: updated.url, head}
+        return {
+            kind: updated.state === 'MERGED' ? 'merged' : 'pending',
+            number: updated.number,
+            url: updated.url,
+            head,
+            ...skipped,
+        }
+    }
+
+    private async unreportedChecks(run: FeatureRun, checks: readonly RequiredCheck[]): Promise<string[]> {
+        const protection = await this.ghJson(
+            [
+                'api',
+                `repos/${run.repo}/branches/${encodeURIComponent(run.base_branch)}/protection/required_status_checks`,
+            ],
+            run.worktree,
+            z.object({checks: z.array(z.object({context: z.string()}))})
+        )
+        const reported = new Set(checks.map((check) => check.name))
+        return protection.checks.map((check) => check.context).filter((name) => !reported.has(name))
     }
 
     async closeIssue(run: FeatureRun, pr: number): Promise<void> {
@@ -583,31 +665,24 @@ export class LocalFeatureRuntime implements FeatureRuntime {
     }
 
     async mergedDelivery(run: FeatureRun): Promise<DeliveryResult | undefined> {
-        const prs = z
-            .array(PrSchema)
-            .parse(
-                JSON.parse(
-                    await this.checked(
-                        'gh',
-                        [
-                            'pr',
-                            'list',
-                            '--repo',
-                            run.repo,
-                            '--head',
-                            run.branch,
-                            '--base',
-                            run.base_branch,
-                            '--state',
-                            'merged',
-                            '--json',
-                            'number,url,state,headRefOid,baseRefName',
-                        ],
-                        run.worktree,
-                        true
-                    )
-                )
-            )
+        const prs = await this.ghJson(
+            [
+                'pr',
+                'list',
+                '--repo',
+                run.repo,
+                '--head',
+                run.branch,
+                '--base',
+                run.base_branch,
+                '--state',
+                'merged',
+                '--json',
+                PR_FIELDS,
+            ],
+            run.worktree,
+            z.array(PrSchema)
+        )
         if (prs.length === 0) {
             return undefined
         }
@@ -625,4 +700,19 @@ export class LocalFeatureRuntime implements FeatureRuntime {
         }
         return Promise.resolve()
     }
+}
+
+/** The only enabled method, else the first of squash, merge commit, rebase; none reported falls back to squash. */
+export function mergeFlag(allowed: {
+    squashMergeAllowed: boolean
+    mergeCommitAllowed: boolean
+    rebaseMergeAllowed: boolean
+}): string {
+    if (allowed.squashMergeAllowed) {
+        return '--squash'
+    }
+    if (allowed.mergeCommitAllowed) {
+        return '--merge'
+    }
+    return allowed.rebaseMergeAllowed ? '--rebase' : '--squash'
 }

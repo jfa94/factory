@@ -24,11 +24,15 @@ export interface CheckResult {
     red?: RedKind
 }
 export interface DeliveryResult {
-    kind: 'merged' | 'review' | 'pending' | 'failed'
+    kind: 'merged' | 'review' | 'pending' | 'failed' | 'refused'
     number: number
     url: string
     head: string
     reason?: string
+    /** A required check is executing; the idle CI clock does not run. */
+    running?: boolean
+    /** Required checks that reported skipped and count as passed. */
+    skipped?: string[]
 }
 export interface QuotaWait {
     reason: string

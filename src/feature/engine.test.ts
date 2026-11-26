@@ -321,6 +321,100 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         expect((parked as {reason: string}).reason).toContain('resume to recheck')
     })
 
+    async function atDelivery(f: Awaited<ReturnType<typeof fixture>>) {
+        await f.engine.advance('run', 'driver')
+        const run = await f.store.read('run')
+        delete run.in_flight
+        run.stage = 'deliver'
+        await writeFile(join(run.worktree, 'value.js'), 'export const value = 1\n')
+        await git(run.worktree, 'add', 'value.js')
+        await git(run.worktree, 'commit', '-m', '[first] CI fixture')
+        run.verified_feature = {head_sha: await f.runtime.head(run.worktree), spec_digest: run.spec_digest}
+        await f.store.write(run)
+        let clock = Date.parse('2026-09-05T00:00:00Z')
+        f.runtime.now = () => new Date(clock).toISOString()
+        let running = false
+        let calls = 0
+        f.runtime.deliver = async (current) => {
+            calls++
+            return {
+                kind: 'pending',
+                number: 1,
+                url: 'https://example.invalid/pr/1',
+                head: await f.runtime.head(current.worktree),
+                reason: running ? 'running: build' : 'queued: build',
+                running,
+            }
+        }
+        return {
+            tick: (minutes: number) => (clock += minutes * 60_000),
+            setRunning: (value: boolean) => (running = value),
+            calls: () => calls,
+        }
+    }
+
+    it('never parks while a required check is running', async () => {
+        const f = await fixture('live')
+        const d = await atDelivery(f)
+        d.setRunning(true)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        d.tick(f.runtime.ciWaitMinutes * 4)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect((await f.store.read('run')).wait_since).toBeUndefined()
+    })
+
+    it('restarts the idle clock when a check runs between queued polls', async () => {
+        const f = await fixture('live')
+        const d = await atDelivery(f)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        d.tick(f.runtime.ciWaitMinutes - 1)
+        d.setRunning(true)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        d.setRunning(false)
+        d.tick(f.runtime.ciWaitMinutes - 1)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        d.tick(f.runtime.ciWaitMinutes - 1)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        d.tick(2)
+        const parked = await f.engine.advance('run', 'driver')
+        expect(parked).toMatchObject({kind: 'park'})
+        expect((parked as {reason: string}).reason).toContain('queued: build')
+        expect((await f.store.read('run')).stop_reason?.kind).toBe('ci')
+    })
+
+    it('parks ci at once when the base branch policy refuses the merge', async () => {
+        const f = await fixture('live')
+        await atDelivery(f)
+        const reason = 'merge refused: review REVIEW_REQUIRED, state BLOCKED (https://example.invalid/pr/1)'
+        f.runtime.deliver = async (current) => ({
+            kind: 'refused',
+            number: 1,
+            url: 'https://example.invalid/pr/1',
+            head: await f.runtime.head(current.worktree),
+            reason,
+        })
+        const parked = await f.engine.advance('run', 'driver')
+        expect(parked).toMatchObject({kind: 'park'})
+        expect((parked as {reason: string}).reason).toContain(reason)
+        expect((parked as {reason: string}).reason).toContain('resume to recheck')
+        expect((await f.store.read('run')).stop_reason?.kind).toBe('ci')
+    })
+
+    it('re-checks delivery first when a ci park is resumed', async () => {
+        const f = await fixture('live')
+        const d = await atDelivery(f)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        d.tick(f.runtime.ciWaitMinutes + 1)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'park'})
+        await f.engine.resume('run')
+        const before = d.calls()
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({kind: 'wait'})
+        expect(d.calls()).toBe(before + 1)
+        const run = await f.store.read('run')
+        expect(run.attempts).toEqual({})
+        expect(run.in_flight).toBeUndefined()
+    })
+
     it('recovers a lost PR-create response without creating another PR or changing protection', async () => {
         const f = await fixture('live')
         await f.engine.advance('run', 'driver')
@@ -351,6 +445,9 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                 ) {
                     return reply({strict: true, contexts: ['Quality'], checks: [{context: 'Quality', app_id: null}]})
                 }
+                if (args[0] === 'repo' && args[1] === 'view') {
+                    return reply({squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: false})
+                }
                 if (args[0] !== 'pr') {
                     throw new Error('unexpected protection/API mutation')
                 }
@@ -374,7 +471,15 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
                     return reply('lost response after server accepted create', 1)
                 }
                 if (args[1] === 'checks') {
-                    return reply([{bucket: 'pass', name: 'Quality'}])
+                    return reply([
+                        {
+                            bucket: 'pass',
+                            name: 'Quality',
+                            state: 'SUCCESS',
+                            link: 'https://github.com/example/app/actions/runs/1/job/2',
+                            workflow: 'Quality Gate',
+                        },
+                    ])
                 }
                 if (args[1] === 'merge') {
                     return reply({})

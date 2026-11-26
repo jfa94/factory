@@ -6364,10 +6364,8 @@ var GitSchema = external_exports.object({
    */
   developRequiredStatusChecks: external_exports.array(external_exports.string()).default(["Quality", "Mutation Testing", "Security Scan"]),
   /**
-   * Outer bound (minutes) finalize waits for the rollup PR's full-CI gate
-   * before giving up with `ci-timeout`. Sized above the slowest expected
-   * quality-gate run (mutation on a cold cache); a timeout still parks the
-   * run recoverably (`factory resume` re-enters the poll).
+   * Minutes delivery waits with no required check running before parking
+   * as `ci`; a running check restarts the clock. Resume rechecks.
    */
   rollupCiWaitMinutes: external_exports.number().int().positive().default(30)
 }).default({});
@@ -12480,9 +12478,21 @@ var FeatureEngine = class {
         this.repair(run4, "deliver", [result.reason ?? "required PR checks failed"]);
         return;
       }
+      if (result.kind === "refused") {
+        this.park(
+          run4,
+          "ci",
+          `${result.reason ?? "the base branch policy refuses the merge"}; resume to recheck`
+        );
+        return this.parked(run4);
+      }
       run4.status = "awaiting-merge";
-      run4.wait_since ??= this.runtime.now();
-      if (Date.parse(this.runtime.now()) - Date.parse(run4.wait_since) > this.runtime.ciWaitMinutes * 6e4) {
+      if (result.running === true) {
+        delete run4.wait_since;
+      } else {
+        run4.wait_since ??= this.runtime.now();
+      }
+      if (run4.wait_since !== void 0 && Date.parse(this.runtime.now()) - Date.parse(run4.wait_since) > this.runtime.ciWaitMinutes * 6e4) {
         const last = result.reason !== void 0 && result.reason !== "" ? ` (last: ${result.reason})` : "";
         this.park(run4, "ci", `CI/merge wait deadline reached${last}; work preserved, resume to recheck`);
         return this.parked(run4);
@@ -13115,6 +13125,43 @@ var PrSchema = external_exports.object({
   headRefOid: external_exports.string(),
   baseRefName: external_exports.string()
 });
+var CheckSchema = external_exports.object({
+  bucket: external_exports.string(),
+  name: external_exports.string(),
+  state: external_exports.string(),
+  link: external_exports.string(),
+  workflow: external_exports.string()
+});
+var NO_CHECKS = /^no (required )?checks reported on the '.*' branch/;
+var POLICY_REFUSAL = "base branch policy prohibits the merge";
+var PR_FIELDS = "number,url,state,headRefOid,baseRefName";
+function classifyChecks(checks, absent) {
+  const failed = checks.filter((check) => check.bucket === "fail");
+  if (failed.length > 0) {
+    const listed = failed.map((check) => `${check.name} (${check.workflow || "status"}) ${check.link}`);
+    return {
+      kind: "failed",
+      reason: `required checks failed: ${listed.join("; ")}. For a GitHub Actions link, read the log with \`gh run view <id> --log-failed\`, where <id> is the number after /runs/ in the link.`
+    };
+  }
+  const unfinished = checks.filter((check) => check.bucket !== "pass" && check.bucket !== "skipping");
+  if (checks.length === 0 || unfinished.length > 0 || absent.length > 0) {
+    const names = (pick) => unfinished.filter(pick).map((check) => check.name);
+    const groups = [
+      ["running", names((check) => check.state === "IN_PROGRESS")],
+      ["queued", names((check) => check.bucket !== "cancel" && check.state !== "IN_PROGRESS")],
+      ["cancelled (needs a re-run)", names((check) => check.bucket === "cancel")],
+      ["not reported", [...absent]]
+    ];
+    const parts = groups.filter(([, list2]) => list2.length > 0).map(([label, list2]) => `${label}: ${list2.join(", ")}`);
+    return {
+      kind: "pending",
+      reason: parts.length > 0 ? `required checks pending; ${parts.join("; ")}` : "no required checks reported yet",
+      running: unfinished.some((check) => check.state === "IN_PROGRESS")
+    };
+  }
+  return { kind: "pass", skipped: checks.filter((check) => check.bucket === "skipping").map((check) => check.name) };
+}
 var LocalFeatureRuntime = class {
   constructor(config, usage, command = (name, args, cwd, timeoutMs = 6e5) => exec(name, args, { cwd, timeoutMs })) {
     this.config = config;
@@ -13126,6 +13173,48 @@ var LocalFeatureRuntime = class {
   }
   get ciWaitMinutes() {
     return this.config.git.rollupCiWaitMinutes;
+  }
+  /** A gh read whose JSON fails to parse or validate is an infrastructure blip, not a delivery verdict. */
+  async ghJson(args, cwd, schema) {
+    const stdout = await this.checked("gh", args, cwd, true);
+    try {
+      return schema.parse(JSON.parse(stdout));
+    } catch (error) {
+      throw new TransientFailure(`gh ${args.slice(0, 2).join(" ")} returned unreadable JSON: ${String(error)}`);
+    }
+  }
+  async requiredChecks(run4, pr) {
+    const result = await this.command(
+      "gh",
+      ["pr", "checks", String(pr), "--repo", run4.repo, "--required", "--json", "bucket,name,state,link,workflow"],
+      run4.worktree
+    );
+    if (result.truncated) {
+      throw new TransientFailure("gh pr checks output was truncated");
+    }
+    if (result.stdout.trim() === "") {
+      if (NO_CHECKS.test(result.stderr.trim())) {
+        return [];
+      }
+      throw new TransientFailure(`cannot read required checks: ${result.stderr || `exit ${result.code}`}`);
+    }
+    try {
+      return external_exports.array(CheckSchema).parse(JSON.parse(result.stdout));
+    } catch (error) {
+      throw new TransientFailure(`gh pr checks returned unreadable JSON: ${String(error)}`);
+    }
+  }
+  async mergeMethod(run4) {
+    const allowed = await this.ghJson(
+      ["repo", "view", run4.repo, "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"],
+      run4.worktree,
+      external_exports.object({
+        squashMergeAllowed: external_exports.boolean(),
+        mergeCommitAllowed: external_exports.boolean(),
+        rebaseMergeAllowed: external_exports.boolean()
+      })
+    );
+    return mergeFlag(allowed);
   }
   async checked(name, args, cwd, transient = false) {
     const result = await this.command(name, args, cwd);
@@ -13412,28 +13501,23 @@ var LocalFeatureRuntime = class {
   }
   async deliver(run4) {
     const head = await this.head(run4.worktree);
-    const list2 = async () => external_exports.array(PrSchema).parse(
-      JSON.parse(
-        await this.checked(
-          "gh",
-          [
-            "pr",
-            "list",
-            "--repo",
-            run4.repo,
-            "--head",
-            run4.branch,
-            "--base",
-            run4.base_branch,
-            "--state",
-            "all",
-            "--json",
-            "number,url,state,headRefOid,baseRefName"
-          ],
-          run4.worktree,
-          true
-        )
-      )
+    const list2 = () => this.ghJson(
+      [
+        "pr",
+        "list",
+        "--repo",
+        run4.repo,
+        "--head",
+        run4.branch,
+        "--base",
+        run4.base_branch,
+        "--state",
+        "all",
+        "--json",
+        PR_FIELDS
+      ],
+      run4.worktree,
+      external_exports.array(PrSchema)
     );
     let prs = await list2();
     if (prs.length > 1) {
@@ -13500,73 +13584,68 @@ Spec ${run4.spec_digest}.`
     if (run4.ship_mode === "no-ship" || run4.debug || run4.base_branch === "main") {
       return { kind: "review", number: pr.number, url: pr.url, head };
     }
-    const checkResult = await this.command(
-      "gh",
-      ["pr", "checks", String(pr.number), "--repo", run4.repo, "--required", "--json", "bucket,name"],
-      run4.worktree
-    );
-    if (checkResult.truncated || ![0, 1, 8].includes(checkResult.code ?? -1)) {
-      throw new TransientFailure(`cannot read required checks: ${checkResult.stderr}`);
+    const checks = await this.requiredChecks(run4, pr.number);
+    const allReported = checks.length > 0 && checks.every((check) => ["pass", "skipping"].includes(check.bucket));
+    const absent = allReported ? await this.unreportedChecks(run4, checks) : [];
+    const verdict = classifyChecks(checks, absent);
+    const identity = { number: pr.number, url: pr.url, head };
+    if (verdict.kind !== "pass") {
+      return verdict.kind === "failed" ? { kind: "failed", ...identity, reason: verdict.reason } : { kind: "pending", ...identity, reason: verdict.reason, running: verdict.running };
     }
-    const checks = external_exports.array(external_exports.object({ bucket: external_exports.string(), name: external_exports.string() })).parse(checkResult.stdout.trim() ? JSON.parse(checkResult.stdout) : []);
-    if (checks.some((check) => ["fail", "cancel"].includes(check.bucket))) {
-      return { kind: "failed", number: pr.number, url: pr.url, head, reason: JSON.stringify(checks) };
-    }
-    if (checks.length === 0 || checks.some((check) => check.bucket !== "pass")) {
-      return {
-        kind: "pending",
-        number: pr.number,
-        url: pr.url,
-        head,
-        reason: "required checks are missing or pending"
-      };
-    }
-    const protection = external_exports.object({ checks: external_exports.array(external_exports.object({ context: external_exports.string() })) }).parse(
-      JSON.parse(
-        await this.checked(
-          "gh",
-          [
-            "api",
-            `repos/${run4.repo}/branches/${encodeURIComponent(run4.base_branch)}/protection/required_status_checks`
-          ],
-          run4.worktree,
-          true
-        )
-      )
-    );
-    const reported = new Set(checks.map((check) => check.name));
-    const absent = protection.checks.map((check) => check.context).filter((name) => !reported.has(name));
-    if (absent.length > 0) {
-      return {
-        kind: "pending",
-        number: pr.number,
-        url: pr.url,
-        head,
-        reason: `required checks not reported yet: ${absent.join(", ")}`
-      };
-    }
+    const skipped = verdict.skipped.length > 0 ? { skipped: verdict.skipped } : {};
     const merge = await this.command(
       "gh",
-      ["pr", "merge", String(pr.number), "--repo", run4.repo, "--squash", "--match-head-commit", head],
+      [
+        "pr",
+        "merge",
+        String(pr.number),
+        "--repo",
+        run4.repo,
+        await this.mergeMethod(run4),
+        "--match-head-commit",
+        head
+      ],
       run4.worktree
     );
-    if (merge.code !== 0 && merge.stderr.includes("base branch policy prohibits the merge")) {
+    if (merge.code !== 0 && merge.stderr.includes(POLICY_REFUSAL)) {
+      const view = await this.ghJson(
+        ["pr", "view", String(pr.number), "--repo", run4.repo, "--json", "reviewDecision,mergeStateStatus,url"],
+        run4.worktree,
+        external_exports.object({ reviewDecision: external_exports.string(), mergeStateStatus: external_exports.string(), url: external_exports.string() })
+      );
       return {
-        kind: "pending",
-        number: pr.number,
-        url: pr.url,
-        head,
-        reason: "required checks passed, but the base branch policy still refuses the merge (typically a required review the authenticated gh user cannot bypass)"
+        kind: "refused",
+        ...identity,
+        ...skipped,
+        reason: `required checks passed, but the base branch policy refuses the merge (reviewDecision ${view.reviewDecision || "none"}, mergeStateStatus ${view.mergeStateStatus}): ${view.url}`
       };
     }
     if (merge.code !== 0 || merge.truncated) {
-      throw new TransientFailure(`gh pr failed: ${merge.stderr || merge.stdout}`);
+      throw new TransientFailure(`gh pr merge failed: ${merge.stderr || merge.stdout}`);
     }
     const updated = (await list2())[0];
     if (updated?.headRefOid !== head) {
       throw new Error("PR changed during merge request");
     }
-    return { kind: updated.state === "MERGED" ? "merged" : "pending", number: updated.number, url: updated.url, head };
+    return {
+      kind: updated.state === "MERGED" ? "merged" : "pending",
+      number: updated.number,
+      url: updated.url,
+      head,
+      ...skipped
+    };
+  }
+  async unreportedChecks(run4, checks) {
+    const protection = await this.ghJson(
+      [
+        "api",
+        `repos/${run4.repo}/branches/${encodeURIComponent(run4.base_branch)}/protection/required_status_checks`
+      ],
+      run4.worktree,
+      external_exports.object({ checks: external_exports.array(external_exports.object({ context: external_exports.string() })) })
+    );
+    const reported = new Set(checks.map((check) => check.name));
+    return protection.checks.map((check) => check.context).filter((name) => !reported.has(name));
   }
   async closeIssue(run4, pr) {
     await this.checked(
@@ -13584,28 +13663,23 @@ Spec ${run4.spec_digest}.`
     );
   }
   async mergedDelivery(run4) {
-    const prs = external_exports.array(PrSchema).parse(
-      JSON.parse(
-        await this.checked(
-          "gh",
-          [
-            "pr",
-            "list",
-            "--repo",
-            run4.repo,
-            "--head",
-            run4.branch,
-            "--base",
-            run4.base_branch,
-            "--state",
-            "merged",
-            "--json",
-            "number,url,state,headRefOid,baseRefName"
-          ],
-          run4.worktree,
-          true
-        )
-      )
+    const prs = await this.ghJson(
+      [
+        "pr",
+        "list",
+        "--repo",
+        run4.repo,
+        "--head",
+        run4.branch,
+        "--base",
+        run4.base_branch,
+        "--state",
+        "merged",
+        "--json",
+        PR_FIELDS
+      ],
+      run4.worktree,
+      external_exports.array(PrSchema)
     );
     if (prs.length === 0) {
       return void 0;
@@ -13624,6 +13698,15 @@ Spec ${run4.spec_digest}.`
     return Promise.resolve();
   }
 };
+function mergeFlag(allowed) {
+  if (allowed.squashMergeAllowed) {
+    return "--squash";
+  }
+  if (allowed.mergeCommitAllowed) {
+    return "--merge";
+  }
+  return allowed.rebaseMergeAllowed ? "--rebase" : "--squash";
+}
 
 // src/feature/preflight.ts
 async function assertFeatureEnvironment(spec, repo, config, baseBranch, gh = new DefaultGhClient()) {

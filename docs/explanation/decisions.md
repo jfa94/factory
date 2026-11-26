@@ -3654,6 +3654,12 @@ deltas are now first-class:
    of one unkillable mutant in a small diff. The engine's local mutation
    gate stays `.ts`-only and ignores the exclude file; aligning it is a follow-up.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - CI wait counts idle time).** `git.rollupCiWaitMinutes`
+(still 30) now bounds the minutes during which no required check is running. Each poll that
+sees a check in progress restarts the clock, so a long mutation job never parks the run; a
+queued, cancelled or unreported check does not. Resuming a `ci` park re-checks delivery
+before anything else.
+
 ---
 
 ## Decision 76 — Prevent invalid specifications, TDD histories, and verifier associations
@@ -3745,6 +3751,17 @@ list); otherwise the run waits, and the CI deadline park names the last wait rea
 **Consequences:** A merge is never requested while a classic required check is
 absent. Checks required only by rulesets are not read; the merge-refusal fallback
 still maps them, and unbypassable reviews, to a wait. No setting is added.
+
+**Amendment (2026-11-26, v2.0.0-rc.16 - delivery reads checks precisely).** Checks are read with
+`gh pr checks --required --json bucket,name,state,link,workflow`; under `--json` gh exits 0
+whatever the checks report, so the exit code is ignored and only gh's "no checks reported"
+message makes empty output an empty list. Any other unreadable gh reply is a transient
+failure. A `skipping` check counts as passed and is recorded in the audit. A `cancel` check
+is pending ("needs a re-run"), never a failure. A failing check's reason names its workflow
+and link and how to read the log with `gh run view <id> --log-failed`. A merge refused by
+the base branch policy no longer waits: the run parks `ci` at once with the PR's review
+decision, merge state and URL. The merge method is the first one the repository enables, in
+the order squash, merge commit, rebase.
 
 ---
 

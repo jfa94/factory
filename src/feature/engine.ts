@@ -1115,9 +1115,25 @@ export class FeatureEngine {
                 this.repair(run, 'deliver', [result.reason ?? 'required PR checks failed'])
                 return
             }
+            if (result.kind === 'refused') {
+                this.park(
+                    run,
+                    'ci',
+                    `${result.reason ?? 'the base branch policy refuses the merge'}; resume to recheck`
+                )
+                return this.parked(run)
+            }
             run.status = 'awaiting-merge'
-            run.wait_since ??= this.runtime.now()
-            if (Date.parse(this.runtime.now()) - Date.parse(run.wait_since) > this.runtime.ciWaitMinutes * 60_000) {
+            // The deadline bounds idle waiting only: a check that is executing restarts the clock.
+            if (result.running === true) {
+                delete run.wait_since
+            } else {
+                run.wait_since ??= this.runtime.now()
+            }
+            if (
+                run.wait_since !== undefined &&
+                Date.parse(this.runtime.now()) - Date.parse(run.wait_since) > this.runtime.ciWaitMinutes * 60_000
+            ) {
                 const last = result.reason !== undefined && result.reason !== '' ? ` (last: ${result.reason})` : ''
                 this.park(run, 'ci', `CI/merge wait deadline reached${last}; work preserved, resume to recheck`)
                 return this.parked(run)

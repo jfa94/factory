@@ -10,7 +10,10 @@ import {defaultGateTools, GATE_TIMEOUT_MS} from '../verifier/deterministic/tools
 import {FakeVitest, makeFakeTools, proc} from '../verifier/deterministic/fakes.js'
 import type * as Tools from '../verifier/deterministic/tools.js'
 import {TransientFailure} from './ports.js'
-import {LocalFeatureRuntime} from './runtime.js'
+import {classifyChecks, LocalFeatureRuntime, mergeFlag} from './runtime.js'
+import {at} from '../shared/assert.js'
+import fc from 'fast-check'
+import {readFileSync} from 'node:fs'
 import {FeatureRunSchema} from './schema.js'
 
 vi.mock('../git/provision.js', () => ({provisionWorktree: vi.fn()}))
@@ -20,6 +23,21 @@ vi.mock('../verifier/deterministic/tools.js', async (importOriginal) => {
 })
 
 const sha = 'a'.repeat(40)
+interface CapturedCheck {
+    bucket: string
+    name: string
+    state: string
+    link: string
+    workflow: string
+}
+const ghFixture = JSON.parse(readFileSync(new URL('./fixtures/gh-delivery.json', import.meta.url), 'utf8')) as {
+    checks: Record<
+        'passed' | 'skipped' | 'failed' | 'running' | 'status-pending' | 'cancelled' | 'none' | 'missing-pr',
+        {code: number; stdout: CapturedCheck[]; stderr: string}
+    >
+    prView: {reviewDecision: string; mergeStateStatus: string; url: string}
+    repoView: Record<string, boolean>
+}
 const run = FeatureRunSchema.parse({
     version: 2,
     run_id: 'run',
@@ -98,22 +116,17 @@ describe('feature runtime external evidence', () => {
         await expect(f.runtime.deliver(run)).rejects.toThrow(error)
         expect(f.command.mock.calls.some(([, args]) => args[0] === 'push')).toBe(false)
     })
-    it.each([
-        'missing',
-        'unreported',
-        'failed',
-        'pending',
-        'merged',
-        'changed',
-        'unavailable',
-        'truncated',
-        'policy-blocked',
-        'absent-required',
-        'contexts-unavailable',
-    ])('observes required CI and merge truth: %s', async (scenario) => {
+    interface Scenario {
+        checks: ExecResult
+        required?: string[]
+        protection?: ExecResult
+        merge?: ExecResult
+        after?: 'MERGED' | 'OPEN' | 'changed'
+        allowed?: Record<string, boolean>
+    }
+    function deliverWith(scenario: Scenario) {
         const f = setup()
-        let mergeRequested = false
-        let requiredRead = false
+        const merges: (readonly string[])[] = []
         f.command.mockImplementation((name, args) => {
             if (name === 'git') {
                 return reply(args[0] === 'rev-parse' ? sha : '')
@@ -121,82 +134,199 @@ describe('feature runtime external evidence', () => {
             if (args[0] === 'api') {
                 // A plain GET of the base branch's classic required checks; never a write.
                 expect(args).toEqual(['api', 'repos/owner/repo/branches/develop/protection/required_status_checks'])
-                requiredRead = true
-                const required = scenario === 'absent-required' ? ['Quality', 'Mutation Testing'] : ['Quality']
-                return reply(
-                    JSON.stringify({
-                        strict: true,
-                        contexts: required,
-                        checks: required.map((context) => ({context, app_id: null})),
-                    }),
-                    scenario === 'contexts-unavailable' ? 1 : 0
+                const required = scenario.required ?? []
+                return Promise.resolve(
+                    scenario.protection ??
+                        response(JSON.stringify({strict: true, checks: required.map((context) => ({context}))}))
                 )
             }
             if (args[1] === 'list') {
+                const merged = merges.length > 0
+                const after = scenario.after ?? 'MERGED'
                 return reply(
                     JSON.stringify([
                         {
                             ...pr,
-                            state: mergeRequested && scenario === 'merged' ? 'MERGED' : 'OPEN',
-                            headRefOid: mergeRequested && scenario === 'changed' ? 'b'.repeat(40) : sha,
+                            state: merged && after === 'MERGED' ? 'MERGED' : 'OPEN',
+                            headRefOid: merged && after === 'changed' ? 'b'.repeat(40) : sha,
                         },
                     ])
                 )
             }
             if (args[1] === 'checks') {
-                if (scenario === 'unreported') {
-                    return reply('', 1)
-                }
-                return reply(
-                    JSON.stringify(
-                        scenario === 'missing'
-                            ? []
-                            : [
-                                  {
-                                      name: 'Quality',
-                                      bucket:
-                                          scenario === 'failed' ? 'fail' : scenario === 'pending' ? 'pending' : 'pass',
-                                  },
-                              ]
-                    ),
-                    scenario === 'unavailable' ? 2 : 0,
-                    scenario === 'truncated'
+                expect(args).toEqual(
+                    expect.arrayContaining(['--required', '--json', 'bucket,name,state,link,workflow'])
                 )
+                return Promise.resolve(scenario.checks)
+            }
+            if (args[0] === 'repo') {
+                return reply(JSON.stringify(scenario.allowed ?? ghFixture.repoView))
+            }
+            if (args[1] === 'view') {
+                return reply(JSON.stringify(ghFixture.prView))
             }
             if (args[1] === 'merge') {
                 // Repos may disable auto-merge; required checks are already verified above.
                 expect(args).not.toContain('--auto')
-                expect(args).toEqual(expect.arrayContaining(['--squash', '--match-head-commit', sha]))
-                mergeRequested = true
-                // A required check that has not reported yet is absent from `checks --required`.
-                return scenario === 'policy-blocked'
-                    ? Promise.resolve({
-                          ...response('', 1),
-                          stderr: 'X Pull request jfa94/asset-generator#9 is not mergeable: the base branch policy prohibits the merge.\n',
-                      })
-                    : reply()
+                expect(args).toEqual(expect.arrayContaining(['--match-head-commit', sha]))
+                merges.push(args)
+                return Promise.resolve(scenario.merge ?? response())
             }
-            throw new Error('unexpected command')
+            throw new Error(`unexpected command ${name} ${args.join(' ')}`)
         })
-        if (scenario === 'contexts-unavailable') {
-            await expect(f.runtime.deliver(run)).rejects.toBeInstanceOf(TransientFailure)
-            expect(requiredRead).toBe(true)
-        } else if (['changed', 'unavailable', 'truncated'].includes(scenario)) {
-            await expect(f.runtime.deliver(run)).rejects.toThrow()
-        } else {
-            const result = await f.runtime.deliver(run)
-            expect(result).toMatchObject({
-                kind: scenario === 'merged' ? 'merged' : scenario === 'failed' ? 'failed' : 'pending',
-            })
-            if (scenario === 'absent-required') {
-                expect(result.reason).toContain('Mutation Testing')
-            }
-            if (scenario === 'policy-blocked') {
-                expect(result.reason).toMatch(/required checks passed/)
-                expect(result.reason).toMatch(/required review/)
-            }
+        return {f, merges, delivery: f.runtime.deliver(run)}
+    }
+    const captured = (name: keyof typeof ghFixture.checks, truncated = false): ExecResult => {
+        const entry = ghFixture.checks[name]
+        return {
+            code: entry.code,
+            stdout: entry.stdout.length > 0 ? JSON.stringify(entry.stdout) : '',
+            stderr: entry.stderr,
+            signal: null,
+            truncated,
         }
-        expect(mergeRequested).toBe(['merged', 'changed', 'policy-blocked'].includes(scenario))
+    }
+    const namesOf = (name: keyof typeof ghFixture.checks) => ghFixture.checks[name].stdout.map((check) => check.name)
+
+    it('merges when every required check passed and reported', async () => {
+        const {merges, delivery} = deliverWith({checks: captured('passed'), required: namesOf('passed')})
+        expect(await delivery).toMatchObject({kind: 'merged'})
+        expect(merges).toHaveLength(1)
+    })
+    it('counts a skipped required check as passed and names it', async () => {
+        const {merges, delivery} = deliverWith({checks: captured('skipped'), required: namesOf('skipped')})
+        const skipped = ghFixture.checks.skipped.stdout.filter((check) => check.bucket === 'skipping')
+        expect(await delivery).toMatchObject({kind: 'merged', skipped: skipped.map((check) => check.name)})
+        expect(merges).toHaveLength(1)
+    })
+    it('a failed check names its workflow and log link and how to read the log', async () => {
+        const {merges, delivery} = deliverWith({checks: captured('failed')})
+        const failed = at(ghFixture.checks.failed.stdout, 0)
+        const result = await delivery
+        expect(result.kind).toBe('failed')
+        expect(result.reason).toContain(`${failed.name} (${failed.workflow}) ${failed.link}`)
+        expect(result.reason).toContain('gh run view <id> --log-failed')
+        expect(merges).toHaveLength(0)
+    })
+    it.each([
+        ['running', true, 'running: '],
+        ['status-pending', false, 'queued: '],
+        ['cancelled', false, 'cancelled (needs a re-run): '],
+        ['none', false, 'no required checks reported yet'],
+    ] as const)('%s checks are pending; running=%s', async (name, running, text) => {
+        const {merges, delivery} = deliverWith({checks: captured(name)})
+        const result = await delivery
+        expect(result).toMatchObject({kind: 'pending', running})
+        expect(result.reason).toContain(text)
+        expect(merges).toHaveLength(0)
+    })
+    it('a required context that has not reported is pending and named', async () => {
+        const {merges, delivery} = deliverWith({
+            checks: captured('passed'),
+            required: [...namesOf('passed'), 'Mutation Testing'],
+        })
+        const result = await delivery
+        expect(result).toMatchObject({kind: 'pending', running: false})
+        expect(result.reason).toContain('not reported: Mutation Testing')
+        expect(merges).toHaveLength(0)
+    })
+    it.each([
+        ['a gh error', captured('missing-pr')],
+        ['truncated output', captured('passed', true)],
+        ['malformed JSON', response('[{"bucket":')],
+        ['an unexpected shape', response(JSON.stringify([{bucket: 'pass'}]))],
+    ])('reading checks through %s is transient', async (_label, checks) => {
+        await expect(deliverWith({checks}).delivery).rejects.toBeInstanceOf(TransientFailure)
+    })
+    it.each([
+        ['unavailable', response('', 1)],
+        ['malformed', response('{"checks": "nope"}')],
+    ])('%s required contexts are transient', async (_label, protection) => {
+        const {merges, delivery} = deliverWith({checks: captured('passed'), protection})
+        await expect(delivery).rejects.toBeInstanceOf(TransientFailure)
+        expect(merges).toHaveLength(0)
+    })
+    it('malformed PR list JSON is transient', async () => {
+        const f = setup()
+        f.command.mockImplementation((name) => reply(name === 'gh' ? 'not json' : sha))
+        await expect(f.runtime.deliver(run)).rejects.toBeInstanceOf(TransientFailure)
+        await expect(f.runtime.mergedDelivery(run)).rejects.toBeInstanceOf(TransientFailure)
+    })
+    it('a policy refusal is reported with the review decision, merge state and URL', async () => {
+        const {delivery} = deliverWith({
+            checks: captured('passed'),
+            required: namesOf('passed'),
+            merge: {
+                ...response('', 1),
+                stderr: 'X Pull request jfa94/asset-generator#9 is not mergeable: the base branch policy prohibits the merge.\n',
+            },
+        })
+        const result = await delivery
+        expect(result.kind).toBe('refused')
+        expect(result.reason).toContain(`reviewDecision ${ghFixture.prView.reviewDecision}`)
+        expect(result.reason).toContain(`mergeStateStatus ${ghFixture.prView.mergeStateStatus}`)
+        expect(result.reason).toContain(ghFixture.prView.url)
+    })
+    it('a PR whose HEAD changed during the merge is refused', async () => {
+        const {delivery} = deliverWith({checks: captured('passed'), required: namesOf('passed'), after: 'changed'})
+        await expect(delivery).rejects.toThrow('PR changed during merge request')
+    })
+    it('merges with the method the repository allows', async () => {
+        const {merges, delivery} = deliverWith({
+            checks: captured('passed'),
+            required: namesOf('passed'),
+            allowed: {squashMergeAllowed: false, mergeCommitAllowed: true, rebaseMergeAllowed: false},
+        })
+        await delivery
+        expect(merges[0]).toContain('--merge')
+    })
+    it.each([
+        [true, true, true, '--squash'],
+        [true, false, false, '--squash'],
+        [true, true, false, '--squash'],
+        [true, false, true, '--squash'],
+        [false, true, false, '--merge'],
+        [false, true, true, '--merge'],
+        [false, false, true, '--rebase'],
+        [false, false, false, '--squash'],
+    ])('merge method squash=%s merge=%s rebase=%s -> %s', (squash, merge, rebase, flag) => {
+        expect(mergeFlag({squashMergeAllowed: squash, mergeCommitAllowed: merge, rebaseMergeAllowed: rebase})).toBe(
+            flag
+        )
+    })
+    it('classification follows: any failure, then unfinished or unreported, else merge', () => {
+        const check = fc.record({
+            bucket: fc.constantFrom('pass', 'fail', 'pending', 'skipping', 'cancel'),
+            name: fc.string(),
+            state: fc.constantFrom('SUCCESS', 'FAILURE', 'IN_PROGRESS', 'PENDING', 'QUEUED', 'SKIPPED', 'CANCELLED'),
+            link: fc.string(),
+            workflow: fc.string(),
+        })
+        fc.assert(
+            fc.property(fc.array(check), fc.array(fc.string(), {maxLength: 2}), (checks, absent) => {
+                const verdict = classifyChecks(checks, absent)
+                const buckets = checks.map((c) => c.bucket)
+                if (buckets.includes('fail')) {
+                    expect(verdict.kind).toBe('failed')
+                } else if (
+                    checks.length === 0 ||
+                    absent.length > 0 ||
+                    buckets.some((b) => b === 'pending' || b === 'cancel')
+                ) {
+                    expect(verdict).toMatchObject({
+                        kind: 'pending',
+                        running: checks.some(
+                            (c) => c.bucket !== 'pass' && c.bucket !== 'skipping' && c.state === 'IN_PROGRESS'
+                        ),
+                    })
+                } else {
+                    expect(verdict).toEqual({
+                        kind: 'pass',
+                        skipped: checks.filter((c) => c.bucket === 'skipping').map((c) => c.name),
+                    })
+                }
+            })
+        )
     })
     it('reads required checks for a slashed base branch through its URL-encoded name', async () => {
         const f = setup()
@@ -209,16 +339,10 @@ describe('feature runtime external evidence', () => {
                 return reply(JSON.stringify([{...pr, baseRefName: 'release/2026'}]))
             }
             if (args[1] === 'checks') {
-                return reply(JSON.stringify([{name: 'Quality', bucket: 'pass'}]))
+                return Promise.resolve(captured('passed'))
             }
             if (args[0] === 'api') {
-                return reply(
-                    JSON.stringify({
-                        strict: true,
-                        contexts: ['Quality', 'Build'],
-                        checks: [{context: 'Quality'}, {context: 'Build'}],
-                    })
-                )
+                return reply(JSON.stringify({strict: true, checks: [{context: 'Build'}]}))
             }
             throw new Error('unexpected command')
         })
