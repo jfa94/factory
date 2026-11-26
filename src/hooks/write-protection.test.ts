@@ -7,7 +7,7 @@ import {describe, it, expect, beforeEach, afterEach} from 'vitest'
 import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {decideWriteProtection, bashWriteTargets} from './write-protection.js'
+import {decideWriteProtection, bashWriteTargets, bashWrites} from './write-protection.js'
 import {parseHookInput, isDeny} from './hook-io.js'
 
 describe('write-protection — TCB write-deny (Δ W)', () => {
@@ -246,6 +246,89 @@ describe('write-protection — TCB write-deny (Δ W)', () => {
 
         it('sed without -i yields nothing', () => {
             expect(bashWriteTargets("sed 's/a/b/' file.txt")).toEqual([])
+        })
+    })
+
+    describe('more write forms, cd tracking and subtrees', () => {
+        function bashInput(command: string, cwd?: string) {
+            return parseHookInput(
+                JSON.stringify({tool_name: 'Bash', ...(cwd === undefined ? {} : {cwd}), tool_input: {command}})
+            )
+        }
+        const denied = (cmd: string) => isDeny(decideWriteProtection(bashInput(cmd), deps()))
+
+        it('ln link names, every mv argument and git path writes are targets', () => {
+            const wf = '.github/workflows/ci.yml'
+            expect(denied(`ln -sf /tmp/x ${wf}`)).toBe(true)
+            expect(denied(`mv ${wf} /tmp/x`)).toBe(true)
+            expect(denied(`git checkout other -- ${wf}`)).toBe(true)
+            expect(denied(`git restore --source=HEAD~1 ${wf}`)).toBe(true)
+            expect(denied(`git rm ${wf}`)).toBe(true)
+            expect(denied(`git mv ${wf} x.yml`)).toBe(true)
+            expect(denied('git -C .github rm workflows/ci.yml')).toBe(true)
+            expect(denied('git checkout -- src/a.ts')).toBe(false)
+            expect(denied('git restore .')).toBe(false)
+        })
+
+        it('copying a file into a protected directory names the file written', () => {
+            expect(denied('cp /tmp/gates.json .factory')).toBe(true)
+            expect(denied('cp /tmp/notes.txt docs')).toBe(false)
+        })
+
+        it('a subtree that contains a protected path is denied', () => {
+            expect(denied('rm -rf .github')).toBe(true)
+            expect(denied('rm -r .factory')).toBe(true)
+            expect(denied('mv .factory /tmp/x')).toBe(true)
+            expect(denied('cp -r /tmp/evil .github')).toBe(true)
+            expect(denied(`rm -rf ${dataDir}`)).toBe(true)
+            expect(denied('rm -rf node_modules')).toBe(false)
+            expect(denied('rm -rf src')).toBe(false)
+        })
+
+        it('follows literal cd and pushd between segments', () => {
+            expect(denied('cd .github && rm -rf workflows')).toBe(true)
+            expect(denied('pushd .factory; echo {} > gates.json')).toBe(true)
+            expect(denied('cd src && echo x > ../.github/workflows/ci.yml')).toBe(true)
+            expect(denied('cd src && echo x > out.txt')).toBe(false)
+        })
+
+        it('a cd inside a substitution or subshell ends with it', () => {
+            expect(bashWrites('(cd /a && touch x) && echo y > z', '/r').targets).toContain('/r/z')
+            expect(bashWrites('echo $(cd /a; pwd) > z', '/r').targets).toContain('/r/z')
+        })
+
+        it('an unreadable cd leaves the directory unchanged and marks later targets uncertain', () => {
+            const w = bashWrites('cd "$TMPDIR" && echo x > out.txt', '/r')
+            expect(w.targets).toContain('/r/out.txt')
+            expect(w.uncertain).toContain('/r/out.txt')
+            expect(bashWrites('cd $(mktemp -d) && echo x > out.txt', '/r').uncertain).toContain('/r/out.txt')
+            expect(bashWrites('echo x > "$OUT"', '/r').uncertain).toEqual(['/r/$OUT'])
+            expect(bashWrites('echo x > out.txt', '/r').uncertain).toEqual([])
+        })
+
+        it('cd to home and absolute directories', () => {
+            expect(bashWrites('cd && echo x > a', '/r').targets[0]).toMatch(/\/a$/)
+            expect(bashWrites('cd /abs && echo x > a', '/r').targets).toEqual(['/abs/a'])
+        })
+
+        it('rm -r and mv arguments and the cp -r destination are subtrees', () => {
+            expect(bashWrites('rm -rf a b').subtrees).toEqual(['a', 'b'])
+            expect(bashWrites('rm a').subtrees).toEqual([])
+            expect(bashWrites('mv a b').subtrees).toEqual(['a', 'b', 'b/a'])
+            expect(bashWrites('cp -r a b').subtrees).toEqual(['b', 'b/a'])
+            expect(bashWrites('cp a b').subtrees).toEqual([])
+        })
+
+        it('resolves relative targets against the payload cwd (H7)', () => {
+            const elsewhere = mkdtempSync(join(tmpdir(), 'wp-other-'))
+            try {
+                const input = bashInput('echo x > .github/workflows/ci.yml', repoRoot)
+                expect(isDeny(decideWriteProtection(input, {dataDir, autonomousMode: true}))).toBe(true)
+                const outside = bashInput('echo x > hooks/x.sh', elsewhere)
+                expect(isDeny(decideWriteProtection(outside, {dataDir, repoRoot, autonomousMode: true}))).toBe(false)
+            } finally {
+                rmSync(elsewhere, {recursive: true, force: true})
+            }
         })
     })
 })

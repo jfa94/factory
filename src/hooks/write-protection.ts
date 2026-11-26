@@ -35,7 +35,7 @@ import {createLogger, nonNull} from '../shared/index.js'
 const log = createLogger('write-protection')
 import {isAutonomous} from '../autonomy/mode.js'
 import {resolveDataDir, type DataDirOptions} from '../config/load.js'
-import {isTcbProtected, type TcbContext} from './tcb.js'
+import {isTcbProtected, subtreeTcbMatches, type TcbContext} from './tcb.js'
 import {
     allow,
     commandOf,
@@ -50,6 +50,9 @@ import {
     readStdin,
 } from './hook-io.js'
 import {SEGMENT_SPLIT_RE, basenameOf, unquote} from './token-helpers.js'
+import {parseGitInvocation} from './git-args.js'
+import {homedir} from 'node:os'
+import {isAbsolute, join} from 'node:path'
 
 /** Tools that perform a write and are therefore subject to TCB write-deny. */
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit'])
@@ -76,35 +79,70 @@ function nonFlagArgs(args: string[]): string[] {
     return args.filter((a) => !a.startsWith('-'))
 }
 
-/** cp/mv/install destination: the LAST positional arg + any -t/--target-directory value. */
-function destArgs(args: string[]): string[] {
-    const out: string[] = []
+/** cp/mv/install/ln destination: the LAST positional arg + any -t/--target-directory value. */
+function destArgs(args: string[]): {dests: string[]; sources: string[]} {
+    const dests: string[] = []
     const positional: string[] = []
+    let explicit = false
     for (let i = 0; i < args.length; i++) {
         const a = nonNull(args[i])
         if (a === '-t' || a === '--target-directory') {
             const v = args[i + 1]
             if (v !== undefined) {
-                out.push(v)
+                dests.push(v)
             }
+            explicit = true
             i++
         } else if (a.startsWith('--target-directory=')) {
-            out.push(a.slice('--target-directory='.length))
+            dests.push(a.slice('--target-directory='.length))
+            explicit = true
         } else if (!a.startsWith('-')) {
             positional.push(a)
         }
     }
-    const last = positional[positional.length - 1]
+    const last = explicit ? undefined : positional.pop()
     if (last !== undefined) {
-        out.push(last)
+        dests.push(last)
     }
-    return out
+    return {dests, sources: positional}
 }
+
+/** The destinations plus `dest/<source name>`, the file written when the destination is a directory. */
+function copyTargets(args: string[]): string[] {
+    const {dests, sources} = destArgs(args)
+    return [...dests, ...dests.flatMap((d) => sources.map((s) => join(d, basenameOf(s.replace(/\/+$/, '')))))]
+}
+
+const RECURSIVE_RE = /^(-[A-Za-z]*[rR][A-Za-z]*|--recursive)$/
 
 /** sed/perl: every positional arg IF an in-place flag (-i, -pi, -i.bak, --in-place) is present. */
 function inPlaceArgs(args: string[]): string[] {
     const inPlace = args.some((a) => a.startsWith('--in-place') || /^-[A-Za-z0-9.]*i/.test(a))
     return inPlace ? nonFlagArgs(args) : []
+}
+
+interface Writes {
+    files: string[]
+    trees: string[]
+}
+
+/** git subcommands that write work-tree paths: checkout/restore (files), rm and mv (subtrees). */
+function gitWrites(args: readonly string[], sub: string): Writes {
+    const paths = args.filter((a) => !a.startsWith('-'))
+    switch (sub) {
+        case 'checkout': {
+            const dash = args.indexOf('--')
+            return {files: dash < 0 ? [] : args.slice(dash + 1), trees: []}
+        }
+        case 'restore':
+            return {files: paths, trees: []}
+        case 'rm':
+            return args.some((a) => RECURSIVE_RE.test(a)) ? {files: [], trees: paths} : {files: paths, trees: []}
+        case 'mv':
+            return {files: [], trees: [...paths, ...copyTargets([...args]).slice(1)]}
+        default:
+            return {files: [], trees: []}
+    }
 }
 
 /**
@@ -113,62 +151,194 @@ function inPlaceArgs(args: string[]): string[] {
  * shells / eval / heredoc-into-sh are already denied by shell-bypass, and the
  * deny only ever fires when an extracted target canonicalizes to a TCB path.
  */
-const WRITE_BINARIES: Record<string, (args: string[]) => string[]> = {
-    tee: nonFlagArgs,
-    rm: nonFlagArgs, // deleting a gate config / workflow neutralizes it as surely as rewriting it
-    unlink: nonFlagArgs,
-    truncate: nonFlagArgs,
-    cp: destArgs,
-    mv: destArgs,
-    install: destArgs,
-    dd: (args) => args.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)),
-    sed: inPlaceArgs,
-    perl: inPlaceArgs,
+const WRITE_BINARIES: Record<string, (args: string[]) => Writes> = {
+    tee: (a) => ({files: nonFlagArgs(a), trees: []}),
+    rm: (a) =>
+        a.some((x) => RECURSIVE_RE.test(x)) ? {files: [], trees: nonFlagArgs(a)} : {files: nonFlagArgs(a), trees: []},
+    unlink: (a) => ({files: nonFlagArgs(a), trees: []}),
+    truncate: (a) => ({files: nonFlagArgs(a), trees: []}),
+    cp: (a) =>
+        a.some((x) => RECURSIVE_RE.test(x)) ? {files: [], trees: copyTargets(a)} : {files: copyTargets(a), trees: []},
+    mv: (a) => ({files: [], trees: [...nonFlagArgs(a), ...copyTargets(a).slice(destArgs(a).dests.length)]}),
+    install: (a) => ({files: copyTargets(a), trees: []}),
+    ln: (a) => ({files: destArgs(a).dests, trees: []}),
+    dd: (a) => ({files: a.filter((x) => x.startsWith('of=')).map((x) => x.slice(3)), trees: []}),
+    sed: (a) => ({files: inPlaceArgs(a), trees: []}),
+    perl: (a) => ({files: inPlaceArgs(a), trees: []}),
+}
+
+/** Write targets of a Bash command; `subtrees` and `uncertain` are subsets of `targets`. */
+export interface BashWrites {
+    targets: string[]
+    /** Targets that may be directories whose whole contents are replaced or removed. */
+    subtrees: string[]
+    /** Targets built from `$`/backticks, or reached after a `cd` whose directory is unknown. */
+    uncertain: string[]
+}
+
+interface DirState {
+    dir: string | undefined
+    unknown: boolean
+}
+
+const SEGMENT_SPLIT_G = new RegExp(SEGMENT_SPLIT_RE.source, 'g')
+
+/** Leading tokens skipped to find a segment's binary: env prefixes, wrappers, flags, `{`. */
+export function binaryIndex(tokens: readonly string[]): number {
+    let i = 0
+    while (i < tokens.length) {
+        const tok = nonNull(tokens[i])
+        if (!ENV_PREFIX_RE.test(tok) && !WRAPPERS.has(basenameOf(tok)) && !tok.startsWith('-') && tok !== '{') {
+            break
+        }
+        i++
+    }
+    return i
 }
 
 /**
- * Extract every candidate WRITE target from a Bash command. Redirection targets
- * are scanned over the whole command (so they survive inside `$( … )` and the
- * segment split); binary destination args are resolved per compound segment,
- * skipping env-prefixes, wrappers (sudo/env/xargs/…), and leading flags.
+ * Extract every candidate WRITE target from a Bash command, following literal
+ * `cd`/`pushd` (a `(…)`, `$(…)` or backtick scope restores the directory) and
+ * joining relative targets onto `cwd` when given. Redirections are scanned over
+ * the whole command, so they survive inside `$( … )` and the segment split.
  *
- * ponytail: token-level heuristic, not a shell parser — an exotic quoting/array
- * construction can evade it, but those forms are nested-shell territory
- * (shell-bypass) and the simple forms are exactly the reported bypass.
+ * Best-effort denylist, not a shell parser. It does not see targets in globs,
+ * interpreter one-liners, `find -delete`, `xargs` arguments, `git apply`,
+ * `patch`, `rsync` or `tar`; `$`/backtick targets are kept but marked uncertain.
  */
-export function bashWriteTargets(command: string): string[] {
-    const out = new Set<string>()
+export function bashWrites(command: string, cwd?: string): BashWrites {
+    const targets = new Set<string>()
+    const subtrees = new Set<string>()
+    const uncertain = new Set<string>()
+    const add = (raw: string, state: DirState, tree: boolean): void => {
+        const path = state.dir === undefined || isAbsolute(raw) ? raw : join(state.dir, raw)
+        targets.add(path)
+        if (tree) {
+            subtrees.add(path)
+        }
+        if (state.unknown || /[$`]/.test(raw)) {
+            uncertain.add(path)
+        }
+    }
+
+    let state: DirState = {dir: cwd, unknown: false}
+    const stack: DirState[] = []
+    let inBacktick = false
+    const spans: {end: number; state: DirState}[] = []
+    let pos = 0
+    const separators = [...command.matchAll(SEGMENT_SPLIT_G)]
+    for (let k = 0; k <= separators.length; k++) {
+        const sep = separators[k]
+        const end = sep === undefined ? command.length : sep.index
+        let seg = command.slice(pos, end)
+        const open = /^\s*(\(+)/.exec(seg)
+        if (open) {
+            for (const _ of nonNull(open[1])) {
+                stack.push(state)
+            }
+            seg = seg.slice(open[0].length)
+        }
+        spans.push({end, state})
+        state = segmentWrites(seg, state, sep?.[0], add)
+        if (sep !== undefined) {
+            const s = sep[0]
+            if (s === '$(' || (s === '`' && !inBacktick)) {
+                stack.push(state)
+            } else if (s === ')' || s === '`') {
+                state = stack.pop() ?? state
+            }
+            if (s === '`') {
+                inBacktick = !inBacktick
+            }
+            pos = sep.index + s.length
+        }
+    }
+
     for (const m of command.matchAll(REDIRECT_TARGET_RE)) {
-        out.add(unquote(nonNull(m[1])))
+        const at = spans.find((span) => m.index < span.end) ?? spans[spans.length - 1]
+        add(unquote(nonNull(m[1])), at?.state ?? {dir: cwd, unknown: false}, false)
     }
-    for (const seg of command.split(SEGMENT_SPLIT_RE)) {
-        const cleaned = seg.replace(REDIRECT_TARGET_RE, ' ').replace(INPUT_REDIRECT_RE, ' ')
-        const tokens = cleaned
-            .split(/\s+/)
-            .filter((t) => t.length > 0)
-            .map(unquote)
-        let i = 0
-        while (i < tokens.length) {
-            const tok = nonNull(tokens[i])
-            if (!ENV_PREFIX_RE.test(tok) && !WRAPPERS.has(basenameOf(tok)) && !tok.startsWith('-')) {
-                break
-            }
-            i++
+    return {targets: [...targets], subtrees: [...subtrees], uncertain: [...uncertain]}
+}
+
+/** Add one segment's binary write targets and return the directory state after it. */
+function segmentWrites(
+    seg: string,
+    state: DirState,
+    nextSep: string | undefined,
+    add: (raw: string, state: DirState, tree: boolean) => void
+): DirState {
+    const cleaned = seg.replace(REDIRECT_TARGET_RE, ' ').replace(INPUT_REDIRECT_RE, ' ')
+    const tokens = cleaned
+        .split(/\s+/)
+        .filter((t) => t.length > 0)
+        .map(unquote)
+    const i = binaryIndex(tokens)
+    const bin = i < tokens.length ? basenameOf(nonNull(tokens[i])) : undefined
+    const args = tokens.slice(i + 1)
+    if (bin === 'cd' || bin === 'pushd') {
+        const rest = args.filter((a) => !a.startsWith('-') || a === '-')
+        const target = rest[0]
+        if (target === undefined && (nextSep === '$(' || nextSep === '`')) {
+            return {...state, unknown: true}
         }
-        const bin = i < tokens.length ? nonNull(tokens[i]) : undefined
-        const rule = bin === undefined ? undefined : WRITE_BINARIES[basenameOf(bin)]
-        if (rule) {
-            for (const t of rule(tokens.slice(i + 1))) {
-                out.add(t)
+        if (target === undefined || target === '~') {
+            return {dir: homedir(), unknown: state.unknown}
+        }
+        if (target === '-' || /[$`]/.test(target)) {
+            return {...state, unknown: true}
+        }
+        const expanded = target.startsWith('~/') ? join(homedir(), target.slice(2)) : target
+        const dir = isAbsolute(expanded) || state.dir === undefined ? expanded : join(state.dir, expanded)
+        return {dir, unknown: state.unknown}
+    }
+    if (bin === 'popd') {
+        return {...state, unknown: true}
+    }
+    if (bin === 'git') {
+        const inv = parseGitInvocation(tokens.slice(i).join(' '))
+        if (inv.subcommand !== null) {
+            const gitState =
+                inv.workDir.length > 0
+                    ? {
+                          ...state,
+                          dir:
+                              isAbsolute(inv.workDir) || state.dir === undefined
+                                  ? inv.workDir
+                                  : join(state.dir, inv.workDir),
+                      }
+                    : state
+            const w = gitWrites(inv.args, inv.subcommand)
+            for (const f of w.files) {
+                add(f, gitState, false)
             }
+            for (const t of w.trees) {
+                add(t, gitState, true)
+            }
+        }
+        return state
+    }
+    const rule = bin === undefined ? undefined : WRITE_BINARIES[bin]
+    if (rule) {
+        const w = rule(args)
+        for (const f of w.files) {
+            add(f, state, false)
+        }
+        for (const t of w.trees) {
+            add(t, state, true)
         }
     }
-    return [...out]
+    return state
+}
+
+/** The write targets of a Bash command (see {@link bashWrites}). */
+export function bashWriteTargets(command: string, cwd?: string): string[] {
+    return bashWrites(command, cwd).targets
 }
 
 /** Options for {@link decideWriteProtection} (all injectable). */
 export interface WriteProtectionDeps extends DataDirOptions {
-    /** cwd for path canonicalization (defaults to process.cwd()). */
+    /** cwd for path canonicalization (defaults to the payload cwd, then process.cwd()). */
     cwd?: string
     /** Repo root for the `hooks/**` rule (defaults to cwd). */
     repoRoot?: string
@@ -177,8 +347,7 @@ export interface WriteProtectionDeps extends DataDirOptions {
 }
 
 /** Resolve the TCB context (data dir + repo root) for a check, best-effort. */
-function resolveTcbContext(deps: WriteProtectionDeps): TcbContext {
-    const cwd = deps.cwd ?? process.cwd()
+function resolveTcbContext(deps: WriteProtectionDeps, cwd: string): TcbContext {
     let dataDir: string | undefined
     try {
         dataDir = resolveDataDir(deps)
@@ -213,16 +382,19 @@ export function decideWriteProtection(input: HookInput | null, deps: WriteProtec
         return allow()
     }
 
-    const targets = isBash ? bashWriteTargets(commandOf(input)) : filePathsOf(input)
-    if (targets.length === 0) {
+    const cwd = deps.cwd ?? input?.cwd ?? process.cwd()
+    const writes = isBash ? bashWrites(commandOf(input), cwd) : {targets: filePathsOf(input), subtrees: [] as string[]}
+    if (writes.targets.length === 0) {
         return allow()
     }
 
-    const ctx = resolveTcbContext(deps)
-    const cwd = deps.cwd ?? process.cwd()
+    const ctx = resolveTcbContext(deps, cwd)
+    const roots = [ctx.repoRoot ?? cwd]
 
-    for (const target of targets) {
-        const match = isTcbProtected(target, ctx, cwd)
+    for (const target of writes.targets) {
+        const match = writes.subtrees.includes(target)
+            ? subtreeTcbMatches(target, ctx, roots, cwd)[0]
+            : isTcbProtected(target, ctx, cwd)
         if (match) {
             return deny(
                 'tcb_write_denied',

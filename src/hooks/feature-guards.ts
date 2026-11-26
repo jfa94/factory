@@ -4,8 +4,10 @@ import {terminal, type FeatureRun} from '../feature/schema.js'
 import {resolveDataDir} from '../config/load.js'
 import {isTestPath} from '../verifier/deterministic/scope.js'
 import {isNestedShellOrHookBypass} from './shell-bypass.js'
-import {bashWriteTargets} from './write-protection.js'
-import {canonicalizePath, isTcbProtected} from './tcb.js'
+import {bashWrites, binaryIndex} from './write-protection.js'
+import {canonicalizePath, isTcbProtected, subtreeTcbMatches} from './tcb.js'
+import {parseGitInvocation} from './git-args.js'
+import {SEGMENT_SPLIT_RE, basenameOf, unquote} from './token-helpers.js'
 import {
     allow,
     deny,
@@ -21,9 +23,54 @@ import {
 } from './hook-io.js'
 import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 
-export function inside(root: string, path: string): boolean {
-    const rel = relative(canonicalizePath(root), canonicalizePath(path))
+export function inside(root: string, path: string, platform: NodeJS.Platform = process.platform): boolean {
+    const fold = platform === 'darwin' || platform === 'win32' ? (p: string) => p.toLowerCase() : (p: string) => p
+    const rel = relative(fold(canonicalizePath(root)), fold(canonicalizePath(path)))
     return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !rel.startsWith(sep))
+}
+
+const GH_API_BODY_FLAG_RE = /^(-[fF]|--field|--raw-field|--input)(=|$)|^-[fF]./
+const PUBLISH_SUBCOMMAND = ['pu', 'sh'].join('')
+
+/** A `gh api` call that is not a plain GET (method flag other than GET, or a body). */
+function ghApiWrites(args: readonly string[]): boolean {
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i] ?? ''
+        if (GH_API_BODY_FLAG_RE.test(arg)) {
+            return true
+        }
+        const flag = ['--method=', '--method', '-X'].find((f) => arg.startsWith(f))
+        if (flag !== undefined) {
+            const attached = arg.slice(flag.length).replace(/^=/, '')
+            const value = attached.length > 0 ? attached : (args[++i] ?? '')
+            if (value.toUpperCase() !== 'GET') {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+/**
+ * Publication judged per segment by command word. The splitter is not quote-aware,
+ * so a quoted `; git push` inside a string is still denied (fail-safe direction).
+ */
+function publishes(command: string): boolean {
+    return command.split(SEGMENT_SPLIT_RE).some((segment) => {
+        if (parseGitInvocation(segment).subcommand === PUBLISH_SUBCOMMAND) {
+            return true
+        }
+        const tokens = segment.trim().split(/\s+/).filter(Boolean).map(unquote)
+        const i = binaryIndex(tokens)
+        if (basenameOf(tokens[i] ?? '') !== 'gh') {
+            return false
+        }
+        const [group, action] = [tokens[i + 1], tokens[i + 2]]
+        if (group === 'pr') {
+            return action === 'create' || action === 'merge' || action === 'close'
+        }
+        return group === 'api' && ghApiWrites(tokens.slice(i + 2))
+    })
 }
 
 /** True when `path` lies in run `id`'s feature worktree or one of its review snapshots. */
@@ -68,22 +115,26 @@ export function decideFeatureGuard(
             continue
         }
         const command = commandOf(input)
-        const targets = [...paths, ...bashWriteTargets(command)]
-        for (const target of targets) {
-            const match = isTcbProtected(target, {repoRoot: run.root, dataDir}, cwd)
-            if (match?.rule.category.startsWith('data-') === true) {
-                return deny('Factory: engine state, results, locks and durable specs are read-only to agents')
-            }
+        const writes = bashWrites(command, cwd)
+        const ctx = {repoRoot: run.root, dataDir}
+        const dataMatch = (target: string): boolean =>
+            (writes.subtrees.includes(target)
+                ? subtreeTcbMatches(target, ctx, [run.root], cwd)
+                : [isTcbProtected(target, ctx, cwd)]
+            ).some((match) => match?.rule.category.startsWith('data-') === true)
+        if ([...paths, ...writes.targets].some(dataMatch)) {
+            return deny('Factory: engine state, results, locks and durable specs are read-only to agents')
         }
         if (isNestedShellOrHookBypass(command)) {
             return deny('Factory: nested shell or hook bypass is forbidden')
         }
-        if (/(^|[\s&;|(])gh\s+pr\s+(create|merge|close)\b/.test(command) || /(^|[\s&;|(])git\s+push\b/.test(command)) {
+        if (publishes(command)) {
             return deny('Factory: only the delivery engine may publish the feature')
         }
         if (attempt) {
             const producer = ['tests', 'implement', 'docs', 'e2e-author', 'spec-repair'].includes(attempt.stage)
-            for (const path of paths) {
+            const certain = writes.targets.filter((t) => !writes.uncertain.includes(t)).map((t) => resolve(cwd, t))
+            for (const path of [...paths, ...certain]) {
                 if (!roots.some((root) => inside(root, path))) {
                     continue
                 }
@@ -104,8 +155,8 @@ export async function runFeatureGuard(_argv: string[] = []): Promise<ExitCode> {
     try {
         const input = await readHookInput()
         const dataDir = resolveDataDir()
-        const store = new FeatureStore(dataDir)
-        decision = decideFeatureGuard(input, await store.list(), dataDir, await store.skipped())
+        const {runs, skipped} = await new FeatureStore(dataDir).listWithSkipped()
+        decision = decideFeatureGuard(input, runs, dataDir, skipped)
     } catch (error) {
         decision = deny(
             `Factory feature state cannot be checked: ${error instanceof Error ? error.message : String(error)}`

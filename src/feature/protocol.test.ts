@@ -818,7 +818,7 @@ describe('feature evidence and recovery protocol', () => {
         const warn = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
         expect((await f.store.list()).map((run) => run.run_id)).toEqual(['run'])
         expect(warn.mock.calls.flat().join('')).toContain('skipping unreadable run broken')
-        expect(await f.store.skipped()).toEqual(['broken'])
+        expect((await f.store.listWithSkipped()).skipped).toEqual(['broken'])
         await expect(f.engine.create({...f.input, runId: 'broken'})).rejects.toThrow('run broken already exists')
         expect(await readFile(join(f.input.root, 'runs-v2', 'broken', 'state.json'), 'utf8')).toBe('{')
         warn.mockRestore()

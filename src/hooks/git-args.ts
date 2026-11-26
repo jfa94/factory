@@ -1,14 +1,12 @@
 /**
- * WS9 — token-aware git-invocation parser (ported from
+ * Token-aware git-invocation parser (ported from
  * `hooks/branch-protection.sh::_parse_git_invocation`).
  *
  * A pure tokenizer/parser: split a shell command into whitespace tokens, strip
  * env-var prefixes (`VAR=value`), find the `git` binary by basename (so
- * `/usr/bin/git`, `./git`, `git` all match), honor the pre-subcommand globals
- * `-C <dir>` and `--git-dir[=]<path>`, then parse the subcommand args. No binary
- * is invoked here — only `git symbolic-ref` (for current-branch resolution) is
- * shelled out, and THAT is done by branch-protection via the injectable exec
- * seam, not here.
+ * `/usr/bin/git`, `./git`, `git` all match), consume every value-taking global
+ * option (from `git help git`), then parse the subcommand args. No binary is
+ * invoked here.
  */
 import {at, nonNull} from '../shared/assert.js'
 import {basenameOf, unquote} from './token-helpers.js'
@@ -21,18 +19,24 @@ export interface GitInvocation {
     workDir: string
     /** `--git-dir[=]<path>` override (empty if absent). */
     gitDir: string
-    /** Resolved destination branch for push (may be empty → implicit current). */
-    destBranch: string
-    /** Branch named by push --delete / branch -D/-d/--delete (empty if none). */
-    namedArg: string
+    /** Every push refspec destination, `refs/heads/` stripped (empty → implicit current). */
+    destBranches: readonly string[]
+    /** Every branch named by push --delete / branch -D/-d/--delete. */
+    deleteNames: readonly string[]
     /** True if --force / -f / --force-with-lease[=…] / --force-if-includes[=…]. */
     isForce: boolean
     /** True if a `+<refspec>` force-push token was seen. */
     isPlusRef: boolean
     /** True if `reset --hard` was seen. */
     isHardReset: boolean
-    /** True if push saw a remote token (so an implicit-current push can be detected). */
-    sawRemote: boolean
+    /**
+     * True when the real subcommand cannot be known or can be redefined: a `-c`
+     * alias/include key, any `--config-env`, a `GIT_CONFIG*` env prefix (except
+     * NOSYSTEM), or a `git config` write of an `alias.` key.
+     */
+    flagged: boolean
+    /** The unquoted tokens after the subcommand. */
+    args: readonly string[]
     /**
      * Names of every `VAR=` env-prefix token stripped from the command, in order
      * (e.g. `["GIT_INDEX_FILE", "FOO"]`). The tokenizer records names and judges
@@ -42,22 +46,35 @@ export interface GitInvocation {
     envNames: readonly string[]
 }
 
+/** Global options whose value may be the following token (`git help git`). */
+const VALUE_GLOBALS = new Set([
+    '-C',
+    '-c',
+    '--git-dir',
+    '--work-tree',
+    '--namespace',
+    '--super-prefix',
+    '--config-env',
+    '--attr-source',
+    '--exec-path',
+    '--list-cmds',
+])
+
+const PUSH_VALUE_FLAGS = new Set(['-o', '--push-option', '--receive-pack', '--exec'])
+const CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '-l', '--list'])
+const REDEFINING_KEY_RE = /^(alias|include|includeif)\./i
+const ENV_PREFIX_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/
+
 /**
- * Parse a shell command into a {@link GitInvocation}. Handles the documented
- * forms: `git push origin main`, `git -C <dir> …`, `git --git-dir=<d>/.git …`,
+ * Parse one shell command segment into a {@link GitInvocation}. Handles
+ * `git push origin main`, `git -C <dir> …`, `git --git-dir=<d>/.git …`,
  * `/usr/bin/git …`, `GIT_DIR=… git …`, quoted refs, `HEAD~0:refs/heads/main`,
  * `develop:main`, `+HEAD:main`, `push --delete`, `branch -D`, `reset --hard`.
+ * Callers split compound commands into segments first.
  *
- * Returns `subcommand:null` when no `git` token is present (caller treats as a
- * non-git command and passes through).
+ * Returns `subcommand:null` when no `git` token is present.
  */
 export function parseGitInvocation(command: string): GitInvocation {
-    // Tokenize on whitespace; partition off env-var prefix tokens (VAR=value /
-    // VAR=). They are dropped from the token stream (as before) but their NAMES are
-    // recorded on `envNames` so a consumer can detect index/repo-redirecting
-    // overrides (GIT_INDEX_FILE, GIT_DIR, …). git-args stays a dumb tokenizer — it
-    // judges no name; the consumer (secret-guard) decides which are dangerous.
-    const ENV_PREFIX_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/
     const tokens: string[] = []
     const envNames: string[] = []
     for (const tok of command.split(/\s+/)) {
@@ -72,152 +89,136 @@ export function parseGitInvocation(command: string): GitInvocation {
         tokens.push(tok)
     }
 
+    const destBranches: string[] = []
+    const deleteNames: string[] = []
+    const args: string[] = []
     const result: GitInvocation = {
         subcommand: null,
         workDir: '',
         gitDir: '',
-        destBranch: '',
-        namedArg: '',
+        destBranches,
+        deleteNames,
         isForce: false,
         isPlusRef: false,
         isHardReset: false,
-        sawRemote: false,
+        flagged: envNames.some((name) => name.startsWith('GIT_CONFIG') && name !== 'GIT_CONFIG_NOSYSTEM'),
+        args,
         envNames,
     }
 
     const n = tokens.length
     let i = 0
+    while (i < n && basenameOf(at(tokens, i)) !== 'git') {
+        i++
+    }
+    if (i === n) {
+        return result
+    }
+    i++
 
-    // Walk to the `git` binary (by basename).
-    let foundGit = false
+    // Globals: `--opt=value`, `--opt value`, or a boolean `-*` flag.
     while (i < n) {
-        if (basenameOf(at(tokens, i)) === 'git') {
-            foundGit = true
+        const tok = at(tokens, i)
+        if (!tok.startsWith('-')) {
+            result.subcommand = tok
             i++
             break
         }
-        i++
-    }
-    if (!foundGit) {
-        return result
-    }
-
-    // Pre-subcommand globals: -C <dir>, --git-dir[=]<path>, skip other -* flags.
-    while (i < n) {
-        const tok = at(tokens, i)
-        if (tok === '-C') {
-            if (i + 1 < n) {
-                result.workDir = at(tokens, i + 1)
-            }
-            i += 2
-            continue
-        }
-        // `-c <name=value>`: the value is a separate token, NOT the subcommand.
-        // Without this it parses `git -c x=y commit` as subcommand `x=y`.
-        if (tok === '-c') {
-            i += 2
-            continue
-        }
-        if (tok.startsWith('--git-dir=')) {
-            result.gitDir = tok.slice('--git-dir='.length)
+        const eq = tok.indexOf('=')
+        const name = tok.startsWith('--') && eq > 0 ? tok.slice(0, eq) : tok
+        if (!VALUE_GLOBALS.has(name)) {
             i++
             continue
         }
-        if (tok === '--git-dir' || tok === '--work-tree') {
-            if (tok === '--git-dir' && i + 1 < n) {
-                result.gitDir = at(tokens, i + 1)
-            }
-            i += 2
-            continue
-        }
-        if (tok.startsWith('-')) {
+        let value: string
+        if (name !== tok) {
+            value = tok.slice(eq + 1)
             i++
-            continue
+        } else {
+            value = i + 1 < n ? unquote(at(tokens, i + 1)) : ''
+            i += 2
         }
-        result.subcommand = tok
-        i++
-        break
+        if (name === '-C') {
+            result.workDir = value
+        } else if (name === '--git-dir') {
+            result.gitDir = value
+        } else if (name === '--config-env' || (name === '-c' && REDEFINING_KEY_RE.test(value))) {
+            result.flagged = true
+        }
     }
     if (result.subcommand === null) {
         return result
     }
 
-    // Subcommand args.
-    let pushIsDelete = false
-    while (i < n) {
-        const tok = unquote(at(tokens, i))
-        switch (result.subcommand) {
-            case 'push': {
-                if (
-                    tok === '--force' ||
-                    tok === '-f' ||
-                    tok === '--force-with-lease' ||
-                    tok.startsWith('--force-with-lease=') ||
-                    tok === '--force-if-includes' ||
-                    tok.startsWith('--force-if-includes=')
-                ) {
-                    result.isForce = true
-                    break
-                }
-                if (tok === '--delete' || tok === '-d') {
-                    pushIsDelete = true
-                    break
-                }
-                if (tok.startsWith('-')) {
-                    break
-                }
-                if (!result.sawRemote) {
-                    result.sawRemote = true
-                    break
-                }
-                if (pushIsDelete) {
-                    // The branch to delete (captured in the post-pass below for parity);
-                    // also record it here so a single `--delete <b>` is caught.
-                    if (result.namedArg.length === 0) {
-                        result.namedArg = tok
-                    }
-                    break
-                }
-                // Refspec → resolve destination branch.
-                let stripped = tok
-                if (stripped.startsWith('+')) {
-                    result.isPlusRef = true
-                    stripped = stripped.slice(1)
-                }
-                if (stripped.includes(':')) {
-                    stripped = stripped.slice(stripped.lastIndexOf(':') + 1)
-                }
-                if (stripped.startsWith('refs/heads/')) {
-                    stripped = stripped.slice('refs/heads/'.length)
-                }
-                result.destBranch = stripped
-                break
-            }
-            case 'reset': {
-                if (tok === '--hard') {
-                    result.isHardReset = true
-                }
-                break
-            }
-            case 'branch': {
-                if (tok === '-D' || tok === '-d' || tok === '--delete') {
-                    // The next non-flag token is the branch to delete.
-                    for (let j = i + 1; j < n; j++) {
-                        const nt = unquote(at(tokens, j))
-                        if (nt.startsWith('-')) {
-                            continue
-                        }
-                        result.namedArg = nt
-                        break
-                    }
-                }
-                break
-            }
-            default:
-                break
-        }
-        i++
+    for (; i < n; i++) {
+        args.push(unquote(at(tokens, i)))
     }
 
+    switch (result.subcommand) {
+        case 'push':
+            parsePush(args, result, destBranches, deleteNames)
+            break
+        case 'reset':
+            result.isHardReset = args.includes('--hard')
+            break
+        case 'branch':
+            if (args.some((a) => a === '-D' || a === '-d' || a === '--delete')) {
+                deleteNames.push(...args.filter((a) => !a.startsWith('-')))
+            }
+            break
+        case 'config':
+            if (!args.some((a) => CONFIG_READ_FLAGS.has(a)) && args.some((a) => /^alias\./i.test(a))) {
+                result.flagged = true
+            }
+            break
+        default:
+            break
+    }
     return result
+}
+
+function parsePush(args: readonly string[], result: GitInvocation, dest: string[], deletes: string[]): void {
+    let sawRemote = false
+    let isDelete = false
+    const positional: string[] = []
+    for (let j = 0; j < args.length; j++) {
+        const tok = at(args, j)
+        if (
+            tok === '--force' ||
+            tok === '-f' ||
+            tok === '--force-with-lease' ||
+            tok.startsWith('--force-with-lease=') ||
+            tok === '--force-if-includes' ||
+            tok.startsWith('--force-if-includes=')
+        ) {
+            result.isForce = true
+        } else if (tok === '--delete' || tok === '-d') {
+            isDelete = true
+        } else if (PUSH_VALUE_FLAGS.has(tok)) {
+            j++
+        } else if (!tok.startsWith('-')) {
+            if (sawRemote) {
+                positional.push(tok)
+            }
+            sawRemote = true
+        }
+    }
+    if (isDelete) {
+        deletes.push(...positional)
+        return
+    }
+    for (const ref of positional) {
+        let stripped = ref
+        if (stripped.startsWith('+')) {
+            result.isPlusRef = true
+            stripped = stripped.slice(1)
+        }
+        if (stripped.includes(':')) {
+            stripped = stripped.slice(stripped.lastIndexOf(':') + 1)
+        }
+        if (stripped.startsWith('refs/heads/')) {
+            stripped = stripped.slice('refs/heads/'.length)
+        }
+        dest.push(stripped)
+    }
 }

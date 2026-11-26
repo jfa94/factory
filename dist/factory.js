@@ -8310,16 +8310,16 @@ var FeatureStore = class {
   }
   /** Readable runs; a run whose state is unreadable, invalid or another version is skipped with a warning. */
   async list() {
+    return (await this.listWithSkipped()).runs;
+  }
+  /** {@link list} plus the ids it skipped, from one scan. */
+  async listWithSkipped() {
     const { runs, skipped } = await this.scan();
     for (const [id, why] of skipped) {
       process.stderr.write(`Factory: skipping unreadable run ${id}: ${why}
 `);
     }
-    return runs;
-  }
-  /** Ids of the runs `list()` skips. */
-  async skipped() {
-    return (await this.scan()).skipped.map(([id]) => id);
+    return { runs, skipped: skipped.map(([id]) => id) };
   }
   async scan() {
     let names;

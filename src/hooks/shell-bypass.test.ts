@@ -26,6 +26,18 @@ describe('shell-bypass — evasions are detected (§4)', () => {
         ['git -c core.hooksPath=/tmp/hooks commit', 'git hooksPath override'],
         ['git -c hooksPath=/tmp commit', 'git hooksPath override (short)'],
         ["/usr/bin/env bash -c 'x'", 'abs-path env shell'],
+        ["bash -e -c 'x'", 'two flags before the quoted command'],
+        ["bash --norc -c 'x'", 'long flag before the quoted command'],
+        ["zsh -f -c 'x'", 'zsh with two flags'],
+        ["/bin/bash -e -c 'x'", 'abs-path shell with two flags'],
+        ['bash -c ls', 'unquoted -c command'],
+        ['git -c core.hookspath=/tmp commit', 'lower-case hooksPath override'],
+        ['git -c CORE.HOOKSPATH=/tmp commit', 'upper-case hooksPath override'],
+        ['git config core.hooksPath /tmp/h', 'git config hooksPath write'],
+        ['git config --local core.HooksPath /tmp/h', 'git config hooksPath write with scope'],
+        ['git --config-env=core.hooksPath=H commit', '--config-env override'],
+        ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git commit', 'GIT_CONFIG_COUNT env'],
+        ['GIT_CONFIG_GLOBAL=/tmp/c git commit', 'GIT_CONFIG_GLOBAL env'],
     ]
 
     for (const [cmd, label] of evasions) {
@@ -47,6 +59,10 @@ describe('shell-bypass — benign commands pass', () => {
         'ls -la',
         'git -c user.name=x commit -m y', // -c but not hooksPath
         'echo retrieval >> notes.md',
+        'git config user.name x',
+        'git config --get core.hooksPath',
+        'git config --unset core.hooksPath',
+        'node script.mjs',
     ]
     for (const cmd of benign) {
         it(`passes: ${cmd}`, () => {

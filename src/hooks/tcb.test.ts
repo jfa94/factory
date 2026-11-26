@@ -6,7 +6,14 @@ import {describe, it, expect, beforeEach, afterEach} from 'vitest'
 import {mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync, realpathSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {isTcbProtected, buildTcbRules, canonicalizePath, TCB_DENY} from './tcb.js'
+import {
+    isTcbProtected,
+    buildTcbRules,
+    canonicalizePath,
+    protectedLocations,
+    subtreeTcbMatches,
+    TCB_DENY,
+} from './tcb.js'
 import {STRYKER_CONFIG_BASENAMES, DEPENDENCY_CRUISER_CONFIG_BASENAMES} from '../shared/gate-config-names.js'
 
 describe('tcb — hardcoded denylist (Δ W)', () => {
@@ -266,6 +273,35 @@ describe('tcb — hardcoded denylist (Δ W)', () => {
         expect(categories).toContain('gate-contract')
         expect(categories).toContain('scaffold-lock')
         expect(categories).toContain('mutation-exclude')
+    })
+
+    it('compares case-insensitively on darwin and win32 only', () => {
+        for (const rel of ['.GITHUB/workflows/x.yml', '.Factory/gates.json', 'Hooks/x.sh', '.Stryker.Config.json']) {
+            const p = join(repoRoot, rel)
+            expect(isTcbProtected(p, {...ctx(), platform: 'darwin'}), rel).not.toBeNull()
+            expect(isTcbProtected(p, {...ctx(), platform: 'win32'}), rel).not.toBeNull()
+            expect(isTcbProtected(p, {...ctx(), platform: 'linux'}), rel).toBeNull()
+        }
+        expect(isTcbProtected(join(dataDir, 'RUNS-V2', 'x'), {...ctx(), platform: 'darwin'})).not.toBeNull()
+    })
+
+    it('every listed protected location is itself protected (drift guard)', () => {
+        const locations = protectedLocations(ctx(), [repoRoot])
+        expect(locations.length).toBeGreaterThan(10)
+        for (const location of locations) {
+            expect(isTcbProtected(location, ctx()), location).not.toBeNull()
+        }
+    })
+
+    it('a subtree matches when it contains or is a protected location', () => {
+        const categories = (subtree: string) =>
+            subtreeTcbMatches(subtree, ctx(), [repoRoot], repoRoot).map((m) => m.rule.category)
+        expect(categories('.github')).toEqual(expect.arrayContaining(['ci-workflows', 'ci-scripts']))
+        expect(categories('.')).toContain('gate-contract')
+        expect(categories('.github/workflows')).toContain('ci-workflows')
+        expect(categories(dataDir)).toEqual(expect.arrayContaining(['data-runs', 'data-specs', 'data-config']))
+        expect(categories('src')).toEqual([])
+        expect(categories('node_modules')).toEqual([])
     })
 
     it('canonicalizePath collapses ./ and .. for a non-existent leaf (create case)', () => {

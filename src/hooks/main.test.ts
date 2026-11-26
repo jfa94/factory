@@ -38,18 +38,18 @@ describe('hook dispatch', () => {
 })
 
 describe('hooks/hooks.json wiring', () => {
-    // The SessionStart(compact) block was the "known gap": the handler was implemented,
+    // The SessionStart block was the "known gap": the handler was implemented,
     // bundled, and registered, but hooks.json (TCB-protected, hand-edited) never wired
     // it. This locks the wiring so it cannot silently regress.
-    it('wires the session-start handler under SessionStart with the compact matcher', () => {
+    it('wires the session-start handler under SessionStart for resume and compact only', () => {
         const raw = readFileSync(join(process.cwd(), 'hooks', 'hooks.json'), 'utf8')
         const config = JSON.parse(raw) as {
             hooks: Record<string, {matcher?: string; hooks: {command: string}[]}[]>
         }
         const sessionStart = config.hooks.SessionStart
         expect(sessionStart).toBeDefined()
-        const compact = sessionStart?.find((b) => b.matcher === 'compact')
-        expect(compact?.hooks.some((h) => h.command.endsWith('factory-hook.js session-start'))).toBe(true)
+        const block = sessionStart?.find((b) => b.matcher === 'resume|compact')
+        expect(block?.hooks.some((h) => h.command.endsWith('factory-hook.js session-start'))).toBe(true)
     })
 
     it('every hooks.json command targets a registered hook name', () => {

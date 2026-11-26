@@ -1,13 +1,14 @@
 /**
- * WS9 — PreToolUse Bash guard: block destructive git ops on protected branches.
+ * PreToolUse Bash guard: block destructive git ops on protected branches.
  *
- * Real implementation (replaces the WS0 no-op stub). Ports
+ * Ports
  * `hooks/branch-protection.sh` onto the typed seam: the git-invocation parser
  * lives in {@link parseGitInvocation} (git-args.ts), current-branch resolution
  * goes through the INJECTABLE exec seam (`git symbolic-ref`), and the
  * nested-shell/hook-bypass denial is the shared {@link isNestedShellOrHookBypass}.
  *
- * Blocks (each a "documented invocation form" the bash parser handled):
+ * Blocks, per segment and per refspec (plus any alias/include/config-env
+ * override, which hides the real subcommand):
  *   1. implicit push while standing on a protected branch
  *   2. force-push (--force/-f/--force-with-lease/--force-if-includes) to protected
  *   3. +refspec force-push to protected
@@ -22,11 +23,13 @@ import {createLogger} from '../shared/index.js'
 import {parseGitInvocation, type GitInvocation} from './git-args.js'
 import {isNestedShellOrHookBypass} from './shell-bypass.js'
 import {isAutonomous} from '../autonomy/mode.js'
+import {SEGMENT_SPLIT_RE} from './token-helpers.js'
 import {
     allow,
     commandOf,
     deny,
     decisionToExitCode,
+    isDeny,
     emitPermissionDecision,
     parseHookInput,
     type HookDecision,
@@ -57,8 +60,11 @@ export function isProtectedBranch(name: string): boolean {
     return PROTECTED_BRANCHES.includes(name)
 }
 
-/** Default current-branch resolver: `git [-C dir] [--git-dir d] symbolic-ref --short HEAD`. */
-function makeDefaultResolver(execFn: NonNullable<BranchProtectionDeps['exec']>): CurrentBranchResolver {
+/** Default current-branch resolver: `git [-C dir] [--git-dir d] symbolic-ref --short HEAD` in `cwd`. */
+function makeDefaultResolver(
+    execFn: NonNullable<BranchProtectionDeps['exec']>,
+    cwd: string | undefined
+): CurrentBranchResolver {
     return async (inv: GitInvocation): Promise<string> => {
         const args: string[] = []
         if (inv.workDir) {
@@ -69,21 +75,16 @@ function makeDefaultResolver(execFn: NonNullable<BranchProtectionDeps['exec']>):
         }
         args.push('symbolic-ref', '--short', 'HEAD')
         try {
-            const r = await execFn('git', args, {})
+            const r = await execFn('git', args, cwd === undefined ? {} : {cwd})
             if (r.code === 0) {
                 return r.stdout.trim()
             }
-            // Non-zero exit (notably 128 on a detached HEAD): git ran fine but there is
-            // no symbolic current branch. Expected and benign — no branch to protect, so
-            // treat as unprotected SILENTLY (warning here would be noise on every
-            // detached-HEAD op).
+            // Non-zero exit (notably 128 on a detached HEAD): no symbolic current
+            // branch, so nothing to protect. Silent: a warning would be noise.
             return ''
         } catch (err) {
-            // A THROWN error is NOT a detached HEAD (that is the non-zero exit handled
-            // above) — it means the resolver itself could not run: git missing (ENOENT),
-            // permission denied (EACCES), or a spawn failure. We still fail open (an
-            // unresolvable branch cannot be proven protected), but LOUDLY: warn so a push
-            // that silently skipped the protected-branch guard is detectable.
+            // The resolver itself could not run (ENOENT, EACCES, spawn failure). Fail
+            // open (an unresolvable branch cannot be proven protected), but loudly.
             log.warn(
                 `current-branch resolution failed (${(err as Error).message}); ` +
                     `treating as unprotected — a protected-branch guard may not apply`
@@ -94,9 +95,9 @@ function makeDefaultResolver(execFn: NonNullable<BranchProtectionDeps['exec']>):
 }
 
 /**
- * Compute the branch-protection decision for a parsed hook input. Pure-ish: the
- * only side effect is the injected current-branch resolver (exec seam). Returns
- * a {@link HookDecision} so it is directly unit-testable.
+ * Compute the branch-protection decision for a parsed hook input. Every segment
+ * of a compound command is judged on its own; any deny wins. The only side
+ * effect is the injected current-branch resolver, run in the payload's `cwd`.
  */
 export async function decideBranchProtection(
     input: HookInput | null,
@@ -109,67 +110,58 @@ export async function decideBranchProtection(
 
     const autonomousMode = deps.autonomousMode ?? isAutonomous()
 
-    // Nested-shell / hook-bypass denial — AUTONOMOUS MODE ONLY, by design (a faithful
-    // port of the bash hook, NOT an oversight). A nested shell (`bash -c …`, `sh -c …`)
-    // or hook-bypass is a legitimate, everyday tool in a HUMAN dev session, so denying it
-    // there would be a constant false-positive. It is a risk only in an UNATTENDED run,
-    // where it is the canonical way to smuggle a git write past the parsed-command guards
-    // below. Hence the gate is scoped to autonomousMode. See Decision 12 (and the
-    // branch-protection note in docs/explanation/decisions.md).
+    // Nested-shell / hook-bypass denial is autonomous-only by design: a nested shell
+    // is everyday in a human session but the canonical way to smuggle a git write
+    // past the parsed-command checks in an unattended run (Decision 12).
     if (autonomousMode && isNestedShellOrHookBypass(command)) {
         return deny('nested_shell_denied', `nested-shell or hook-bypass not allowed in autonomous mode: ${command}`)
     }
 
-    const inv = parseGitInvocation(command)
-    if (inv.subcommand === null) {
-        return allow()
+    const resolveCurrent = deps.resolveCurrentBranch ?? makeDefaultResolver(deps.exec ?? defaultExec, input?.cwd)
+    for (const segment of command.split(SEGMENT_SPLIT_RE)) {
+        const inv = parseGitInvocation(segment)
+        if (inv.subcommand === null) {
+            continue
+        }
+        const decision = await decideInvocation(inv, resolveCurrent)
+        if (isDeny(decision)) {
+            return decision
+        }
     }
+    return allow()
+}
 
-    const execFn = deps.exec ?? defaultExec
-    const resolveCurrent = deps.resolveCurrentBranch ?? makeDefaultResolver(execFn)
-
-    // --- Check 1: implicit push while on a protected branch ---
+async function decideInvocation(inv: GitInvocation, resolveCurrent: CurrentBranchResolver): Promise<HookDecision> {
+    if (inv.flagged) {
+        return deny('git_alias_denied', 'git alias, include or config-env override hides the real subcommand')
+    }
     if (inv.subcommand === 'push') {
+        // Check 1: implicit (or HEAD) push while on a protected branch.
         const current = await resolveCurrent(inv)
         if (current.length > 0 && isProtectedBranch(current)) {
-            if (inv.destBranch.length === 0 || inv.destBranch === current) {
+            if (inv.destBranches.length === 0 || inv.destBranches.some((d) => d === current || d === 'HEAD')) {
                 return deny('on_protected_branch', `currently on '${current}' — push will publish to protected`)
             }
         }
-    }
-
-    // --- Check 2: force-push to a protected target ---
-    if (inv.subcommand === 'push' && inv.isForce) {
-        if (inv.destBranch.length > 0 && isProtectedBranch(inv.destBranch)) {
-            return deny('force_push_protected', `force-push targets protected branch '${inv.destBranch}'`)
+        const target = inv.destBranches.find(isProtectedBranch)
+        if (target !== undefined) {
+            // Checks 2-4: force, +refspec, or plain push to a protected branch.
+            if (inv.isForce) {
+                return deny('force_push_protected', `force-push targets protected branch '${target}'`)
+            }
+            if (inv.isPlusRef) {
+                return deny('force_push_refspec_protected', `+refspec force-push targets protected branch '${target}'`)
+            }
+            return deny('push_to_protected', `push targets protected branch '${target}'`)
+        }
+        // Check 5: remote delete of a protected branch.
+        const deleted = inv.deleteNames.find(isProtectedBranch)
+        if (deleted !== undefined) {
+            return deny('remote_delete_protected', `remote deletion of protected branch '${deleted}'`)
         }
     }
 
-    // --- Check 3: +refspec force-push to a protected branch ---
-    if (inv.subcommand === 'push' && inv.isPlusRef) {
-        if (inv.destBranch.length > 0 && isProtectedBranch(inv.destBranch)) {
-            return deny(
-                'force_push_refspec_protected',
-                `+refspec force-push targets protected branch '${inv.destBranch}'`
-            )
-        }
-    }
-
-    // --- Check 4: plain push to a protected branch ---
-    if (inv.subcommand === 'push') {
-        if (inv.destBranch.length > 0 && isProtectedBranch(inv.destBranch)) {
-            return deny('push_to_protected', `push targets protected branch '${inv.destBranch}'`)
-        }
-    }
-
-    // --- Check 5: remote delete of a protected branch ---
-    if (inv.subcommand === 'push' && inv.namedArg.length > 0) {
-        if (isProtectedBranch(inv.namedArg)) {
-            return deny('remote_delete_protected', `remote deletion of protected branch '${inv.namedArg}'`)
-        }
-    }
-
-    // --- Check 6: hard reset while ON a protected branch ---
+    // Check 6: hard reset while ON a protected branch.
     if (inv.subcommand === 'reset' && inv.isHardReset) {
         const current = await resolveCurrent(inv)
         if (current.length > 0 && isProtectedBranch(current)) {
@@ -177,13 +169,13 @@ export async function decideBranchProtection(
         }
     }
 
-    // --- Check 7: local delete of a protected branch ---
-    if (inv.subcommand === 'branch' && inv.namedArg.length > 0) {
-        if (isProtectedBranch(inv.namedArg)) {
-            return deny('delete_protected_branch', `deletion of protected branch '${inv.namedArg}'`)
+    // Check 7: local delete of a protected branch.
+    if (inv.subcommand === 'branch') {
+        const deleted = inv.deleteNames.find(isProtectedBranch)
+        if (deleted !== undefined) {
+            return deny('delete_protected_branch', `deletion of protected branch '${deleted}'`)
         }
     }
-
     return allow()
 }
 

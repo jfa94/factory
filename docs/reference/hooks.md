@@ -13,7 +13,7 @@ a warning on stderr. It does not lock other runs or sessions. Feature-guards den
 tool use only inside that run's own feature and review worktrees, until its state
 is repaired.
 
-`SessionStart` on compaction checks whether the session's cwd is inside a non-terminal
+`SessionStart` on resume or compaction checks whether the session's cwd is inside a non-terminal
 run's root or feature worktree. If so, it injects the run id, its status, the exact
 next command, and the absolute path of `skills/pipeline-runner/SKILL.md` under
 `$CLAUDE_PLUGIN_ROOT`. Elsewhere it emits nothing. `Stop`
@@ -41,12 +41,12 @@ exits `2`.
 
 | Hook                | Fires on                                    | What it does                                                                                                                                                                                                                                                      |
 | ------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `branch-protection` | PreToolUse `Bash`                           | Block destructive git ops on protected branches (`main`, `master`, `develop`, `production`, `release`, `prod`). In autonomous mode it also denies nested shells and hook bypasses.                                                                                |
+| `branch-protection` | PreToolUse `Bash`                           | Block destructive git ops on protected branches (`main`, `master`, `develop`, `production`, `release`, `prod`), judging every segment of a compound command and every refspec of a push. A git alias definition (`-c alias.*`) or `--config-env` hides the real subcommand and is denied. In autonomous mode it also denies nested shells and hook bypasses.                                                                                |
 | `secret-guard`      | PreToolUse `Bash`                           | Block a `git commit`/`push` that stages a known secret shape, and deny the redirection bypass forms that would decouple the scanned index/repo from the committed one (see [secret-guard](#secret-guard)).                                                        |
 | `write-protection`  | PreToolUse `Bash`, `Edit\|Write\|MultiEdit` | Deny writes to hardcoded TCB (trusted-computing-base) paths — via the `Edit`/`Write`/`MultiEdit` `file_path`(s) **and** via a `Bash` command's write targets (redirects, `tee`/`cp`/`mv`/`install`, `dd of=`, `sed`/`perl -i`, `truncate`, `rm`).                 |
-| `feature-guards`    | PreToolUse `Bash`, `Edit\|Write\|MultiEdit` | v2 path and session ownership: owned workers cannot write engine state, result journals, locks or durable specs, or publish PRs; review snapshots are read-only; test writers may edit test paths only. A run with unreadable state locks only its own worktrees. |
+| `feature-guards`    | PreToolUse `Bash`, `Edit\|Write\|MultiEdit` | v2 path and session ownership: owned workers cannot write engine state, result journals, locks or durable specs, or publish (`git push`, `gh pr create\|merge\|close`, a non-GET `gh api`, judged per segment); review snapshots are read-only and test writers may edit test paths only, for edit-tool paths and `Bash` write targets alike. A run with unreadable state locks only its own worktrees. |
 | `feature-stop`      | Stop                                        | Observational Stop hook: reports persisted state and blocks once only for staged, unconsumed results (see [Current v2 wiring](#current-v2-wiring)).                                                                                                               |
-| `session-start`     | SessionStart (`compact`)                    | Inside a non-terminal run's root or worktree, re-inject the run id, status, next command and absolute runner-skill path. Emits nothing elsewhere.                                                                                                                 |
+| `session-start`     | SessionStart (`resume\|compact`)            | Inside a non-terminal run's root or worktree, re-inject the run id, status, next command and absolute runner-skill path. Emits nothing elsewhere.                                                                                                                 |
 
 ## `hooks.json` wiring
 
@@ -64,7 +64,7 @@ graph TD
     EWM --> fg2[feature-guards]
   end
   Stop["Stop"] --> fs[feature-stop]
-  SessionStart["SessionStart (matcher: compact)"] --> sst[session-start]
+  SessionStart["SessionStart (matcher: resume|compact)"] --> sst[session-start]
 ```
 
 Each entry carries a timeout (5–15s) and a status message. The full mapping is in
@@ -98,6 +98,11 @@ protected set:
 | `data-config`      | `<dataDir>/config.json`                           | Operator config — writing it enables arbitrary shell via `quality.setupCommand`.                                                                                                                                                                                                                               |
 | `e2e-suite`        | `e2e/**`                                          | The committed critical e2e suite (Decision 39) — only the `e2e-author` agent writes here; an implementer that could edit a committed spec could make its own failing journey pass without fixing the bug. Hardcoded to the literal `e2e` component; no config key moves the suite out from under the denylist. |
 
+On darwin and win32 the comparisons are case-insensitive (`.GITHUB/workflows/x.yml` is
+protected); elsewhere they are byte-exact. A `Bash` **subtree** target (`rm -r`, `mv`,
+`cp -r` destination) is denied when a protected path lies at or under it, so
+`rm -rf .github` is denied while `rm -rf node_modules` is not.
+
 When the data dir is unresolved, the out-of-repo rules fall back to component-anchored
 matching (`runs`/`holdouts`/`reviews`) as defense-in-depth. TCB write-protection is
 the guard layer; the engine's own `factory` CLI writes bypass it (the hook guards
@@ -115,9 +120,22 @@ full shell parser; it covers the common file-writing forms:
 - **Output-redirection RHS** — `>`, `>>`, `>|`, `2>`, `&>` (scanned across the whole
   command so a redirect inside `$(…)` still counts; fd-dups like `>&1` and process
   substitution `>(cmd)` are excluded).
-- **Writing-binary destinations** — `tee`, `cp`/`mv`/`install` (last positional +
-  `-t`/`--target-directory`), `dd of=`, `sed`/`perl -i` (in-place), `truncate`, and
+- **Writing-binary destinations** — `tee`, `cp`/`install` (last positional +
+  `-t`/`--target-directory`, plus `dest/<source name>`), every argument of `mv`, the
+  link name of `ln`, `dd of=`, `sed`/`perl -i` (in-place), `truncate`, and
   `rm`/`unlink` (deleting a gate config neutralizes it as surely as rewriting it).
+- **git path writes** — `git checkout -- <paths>`, `git restore <paths>`, `git rm`,
+  `git mv`, resolved against `git -C <dir>`.
+
+Relative targets resolve against the hook payload's `cwd`, following literal
+`cd`/`pushd` between segments; a `(…)`, `$(…)` or backtick scope restores the
+directory. A target built from `$`/backticks, or reached after a `cd` the extractor
+cannot follow (`cd "$TMPDIR"`, `cd -`, `popd`), is marked **uncertain**: the TCB
+check still applies, but feature-guards' stage rules skip it rather than deny
+routine commands. It is a best-effort denylist; it does not see globs,
+interpreter one-liners, `find -delete`, `xargs` arguments, `git apply`, `patch`,
+`rsync` or `tar`. The engine's own checks (tests-only range, reviewer snapshots)
+are the floor.
 
 Env-prefixes (`VAR=…`) and pass-through wrappers (`sudo`, `env`, `xargs`, …) are skipped
 when locating a segment's binary. Exotic quoting or nested-shell forms that evade the

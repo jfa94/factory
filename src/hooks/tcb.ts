@@ -89,6 +89,11 @@ function hasAdjacentComponents(absPath: string, parent: string, child: string): 
     return false
 }
 
+/** Lower-cases on the case-insensitive platforms (darwin, win32); identity elsewhere. */
+function foldFor(platform: NodeJS.Platform = process.platform): (p: string) => string {
+    return platform === 'darwin' || platform === 'win32' ? (p) => p.toLowerCase() : (p) => p
+}
+
 /** The basename of an absolute path (last non-empty component). */
 function baseName(absPath: string): string {
     const parts = absPath.split(sep).filter((s) => s.length > 0)
@@ -120,12 +125,14 @@ const GATE_CONFIG_BASENAMES = new Set<string>([...STRYKER_CONFIG_BASENAMES, ...D
  * influence the denylist.
  */
 export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
-    const rules: TcbRule[] = []
+    const raw: TcbRule[] = []
+    const f = foldFor(ctx.platform)
+    const anchor = (base: string, rel: string): string => f(canonicalizePath(resolve(base, rel)))
 
     // 1. CI workflows: any `.github/workflows/**` path, anchored to a component so
     //    a benign `my.github/workflows` dir is not protected by accident. We match
     //    on the component pair so it fires for both in-repo and absolute forms.
-    rules.push({
+    raw.push({
         category: 'ci-workflows',
         describe: '.github/workflows/** (CI / quality-gate machinery)',
         test: (p) => hasAdjacentComponents(p, '.github', 'workflows'),
@@ -133,7 +140,7 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
 
     // 1a. CI helper scripts: `.github/scripts/**`. Workflows run them from the PR head, so
     //     editing one (e.g. the mutation shard helper) changes what CI gates. Anchored like 1.
-    rules.push({
+    raw.push({
         category: 'ci-scripts',
         describe: '.github/scripts/** (CI helper scripts the managed workflows run)',
         test: (p) => hasAdjacentComponents(p, '.github', 'scripts'),
@@ -144,7 +151,7 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     //     it could waive its own gates (the exact silent-skip the contract kills).
     //     Component-pair anchored like .github/workflows so a benign `my.factory/gates.json`
     //     is not caught and both in-repo and absolute forms fire.
-    rules.push({
+    raw.push({
         category: 'gate-contract',
         describe: '.factory/gates.json (the committed gate contract — Decision 46)',
         test: (p) => hasAdjacentComponents(p, '.factory', 'gates.json'),
@@ -154,7 +161,7 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     //     could forge an entry hashing the repo's CUSTOMIZED gate config would make
     //     the next operator scaffold "pristine-replace" it with the weaker plugin
     //     baseline — a delayed gate-weakening proxy. Same anchoring as 1c.
-    rules.push({
+    raw.push({
         category: 'scaffold-lock',
         describe: '.factory/scaffold.lock (seed pristine-tracking — Decision 15)',
         test: (p) => hasAdjacentComponents(p, '.factory', 'scaffold.lock'),
@@ -163,7 +170,7 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     // 1e. The CI mutation exclude list (Decision 75 amendment): paths listed in
     //     `.factory/mutation-exclude.json` leave the PR mutation verdict, so a producer
     //     that could edit it could exempt its own code. Same anchoring as 1c.
-    rules.push({
+    raw.push({
         category: 'mutation-exclude',
         describe: '.factory/mutation-exclude.json (CI mutation exclusions — Decision 75)',
         test: (p) => hasAdjacentComponents(p, '.factory', 'mutation-exclude.json'),
@@ -172,7 +179,7 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     // 2. Gate/CI config files at the repo root (matched by basename so the rule is
     //    location-tolerant; an implementer cannot dodge it by passing an absolute
     //    path). The scaffold templates that seed these live under templates/.
-    rules.push({
+    raw.push({
         category: 'gate-config',
         describe: 'gate/CI config (.stryker.config.json, .dependency-cruiser.cjs)',
         test: (p) => GATE_CONFIG_BASENAMES.has(baseName(p)),
@@ -181,14 +188,14 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     // 3. The guard hooks themselves: `hooks/**`. Anchored to the repoRoot when
     //    known (so only THIS repo's hooks dir is protected), else component-based.
     if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-        const hooksDir = canonicalizePath(resolve(ctx.repoRoot, 'hooks'))
-        rules.push({
+        const hooksDir = anchor(ctx.repoRoot, 'hooks')
+        raw.push({
             category: 'hooks',
             describe: 'hooks/** (the guard hooks — editing one disables the boundary)',
             test: (p) => isAtOrUnder(p, hooksDir),
         })
     } else {
-        rules.push({
+        raw.push({
             category: 'hooks',
             describe: 'hooks/** (the guard hooks — editing one disables the boundary)',
             test: (p) => hasComponent(p, 'hooks'),
@@ -204,14 +211,14 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     //     a suite outside `e2e/` is simply not covered by this rule. It stays literal:
     //     reading config to widen it would be the circular trust the TCB refuses.
     if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-        const e2eDir = canonicalizePath(resolve(ctx.repoRoot, 'e2e'))
-        rules.push({
+        const e2eDir = anchor(ctx.repoRoot, 'e2e')
+        raw.push({
             category: 'e2e-suite',
             describe: 'e2e/** (committed critical e2e suite — Decision 39)',
             test: (p) => isAtOrUnder(p, e2eDir),
         })
     } else {
-        rules.push({
+        raw.push({
             category: 'e2e-suite',
             describe: 'e2e/** (committed critical e2e suite — Decision 39)',
             test: (p) => hasComponent(p, 'e2e'),
@@ -222,20 +229,20 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
     //    Holdouts (Δ Y) are the answer key — never writable from an implementer tree.
     if (ctx.dataDir != null && ctx.dataDir.length > 0) {
         const dataDir = ctx.dataDir
-        const runDirs = ['runs', 'runs-v2', 'locks-v2'].map((dir) => canonicalizePath(resolve(dataDir, dir)))
-        const specDirs = ['specs', 'v2/specs'].map((dir) => canonicalizePath(resolve(dataDir, dir)))
-        rules.push({
+        const runDirs = DATA_RUN_DIRS.map((dir) => anchor(dataDir, dir))
+        const specDirs = DATA_SPEC_DIRS.map((dir) => anchor(dataDir, dir))
+        raw.push({
             category: 'data-runs',
             describe: '<dataDir>/{runs,runs-v2,locks-v2}/** (engine state, results and locks)',
             test: (p) => runDirs.some((dir) => isAtOrUnder(p, dir)),
         })
-        rules.push({
+        raw.push({
             category: 'data-specs',
             describe: '<dataDir>/{specs,v2/specs}/** (durable spec store)',
             test: (p) => specDirs.some((dir) => isAtOrUnder(p, dir)),
         })
-        const configFile = canonicalizePath(resolve(ctx.dataDir, 'config.json'))
-        rules.push({
+        const configFile = anchor(dataDir, DATA_CONFIG_FILE)
+        raw.push({
             category: 'data-config',
             describe: '<dataDir>/config.json (operator config — writing it enables arbitrary shell via setupCommand)',
             test: (p) => p === configFile,
@@ -244,14 +251,68 @@ export function buildTcbRules(ctx: TcbContext = {}): readonly TcbRule[] {
         // No data dir resolved: still protect by the canonical store component pair
         // so a Bash absolute-path write to a known data dir layout is denied even
         // before the dir is wired into ctx (defense-in-depth).
-        rules.push({
+        raw.push({
             category: 'data-runs',
             describe: '**/runs/{holdouts,reviews,state} (run store, dataDir unresolved)',
             test: (p) => hasComponent(p, 'holdouts') || hasComponent(p, 'reviews'),
         })
     }
 
-    return rules
+    // Rule literals are lower-case, so folding the probe makes every rule case-blind
+    // where the disk is; the anchors above are folded the same way.
+    return raw.map((rule) => ({...rule, test: (p: string) => rule.test(f(p))}))
+}
+
+const DATA_RUN_DIRS = ['runs', 'runs-v2', 'locks-v2']
+const DATA_SPEC_DIRS = ['specs', 'v2/specs']
+const DATA_CONFIG_FILE = 'config.json'
+const REPO_LOCATIONS = [
+    '.github/workflows',
+    '.github/scripts',
+    '.factory/gates.json',
+    '.factory/scaffold.lock',
+    '.factory/mutation-exclude.json',
+    ...GATE_CONFIG_BASENAMES,
+    'hooks',
+    'e2e',
+]
+
+/**
+ * The concrete protected paths under each repository root and the data dir. A
+ * subtree write (`rm -rf`, `mv`) is protected when one of these lies inside it.
+ */
+export function protectedLocations(ctx: TcbContext, roots: readonly string[]): string[] {
+    const out = roots.filter((r) => r.length > 0).flatMap((root) => REPO_LOCATIONS.map((rel) => resolve(root, rel)))
+    const dataDir = ctx.dataDir
+    if (dataDir != null && dataDir.length > 0) {
+        out.push(...[...DATA_RUN_DIRS, ...DATA_SPEC_DIRS, DATA_CONFIG_FILE].map((rel) => resolve(dataDir, rel)))
+    }
+    return out
+}
+
+/** Every TCB match for a subtree write: the subtree itself, and each protected location inside it. */
+export function subtreeTcbMatches(
+    subtree: string,
+    ctx: TcbContext,
+    roots: readonly string[],
+    cwd: string = process.cwd()
+): TcbMatch[] {
+    const f = foldFor(ctx.platform)
+    const base = f(canonicalizePath(subtree, cwd))
+    const matches: TcbMatch[] = []
+    const own = isTcbProtected(subtree, ctx, cwd)
+    if (own) {
+        matches.push(own)
+    }
+    for (const location of protectedLocations(ctx, roots)) {
+        if (isAtOrUnder(f(canonicalizePath(location)), base)) {
+            const match = isTcbProtected(location, ctx, cwd)
+            if (match) {
+                matches.push(match)
+            }
+        }
+    }
+    return matches
 }
 
 /**

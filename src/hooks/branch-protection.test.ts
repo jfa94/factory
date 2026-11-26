@@ -4,6 +4,7 @@
  * must block.
  */
 import {describe, it, expect} from 'vitest'
+import fc from 'fast-check'
 import {decideBranchProtection, type BranchProtectionDeps} from './branch-protection.js'
 import {parseHookInput, isDeny} from './hook-io.js'
 import {captureStream} from '../cli/test-helpers.js'
@@ -156,5 +157,111 @@ describe('branch-protection — default current-branch resolver (WS9)', () => {
         )
         expect(isDeny(result)).toBe(true) // standing on main → implicit push denied
         expect(stderr).not.toMatch(/current-branch resolution failed/)
+    })
+})
+
+describe('branch-protection — every segment and every refspec', () => {
+    const denied: [string, string][] = [
+        ['later segment', 'git status && git push origin main'],
+        ['second refspec', 'git push origin feature main'],
+        ['delete refspec', 'git push origin :main'],
+        ['--delete before remote', 'git push --delete origin main'],
+        ['second delete name', 'git push origin --delete feature main'],
+        ['pipe after push', 'git push origin main | cat'],
+        ['second branch -D name', 'git branch -D feature main'],
+        ['push option value', 'git push -o ci.skip origin main'],
+    ]
+    for (const [label, command] of denied) {
+        it(`blocks: ${label}`, async () => {
+            expect(isDeny(await decideBranchProtection(bashInput(command), deps('feature')))).toBe(true)
+        })
+    }
+
+    it('blocks a later reset --hard while on a protected branch', async () => {
+        const d = await decideBranchProtection(bashInput('git fetch && git reset --hard origin/main'), deps('main'))
+        expect(isDeny(d)).toBe(true)
+    })
+
+    it('blocks pushing HEAD while on a protected branch', async () => {
+        expect(isDeny(await decideBranchProtection(bashInput('git push origin HEAD'), deps('main')))).toBe(true)
+    })
+
+    it('allows a feature push followed by an unrelated segment', async () => {
+        const d = await decideBranchProtection(bashInput('git push origin feature && echo done'), deps('feature'))
+        expect(isDeny(d)).toBe(false)
+    })
+
+    it('a compound command is denied exactly when one of its segments alone is denied', async () => {
+        const segment = fc.constantFrom(
+            'git status',
+            'git push origin feature',
+            'git push origin main',
+            'git push origin :develop',
+            'git branch -D feature',
+            'git branch -D main',
+            'ls -la',
+            'git reset --hard'
+        )
+        const sep = fc.constantFrom(' && ', ' || ', '; ', ' | ', '\n')
+        await fc.assert(
+            fc.asyncProperty(fc.array(fc.tuple(segment, sep), {minLength: 1, maxLength: 4}), async (parts) => {
+                const command = parts.map(([seg, s], i) => (i === 0 ? seg : s + seg)).join('')
+                const alone = await Promise.all(
+                    parts.map(async ([seg]) => isDeny(await decideBranchProtection(bashInput(seg), deps('feature'))))
+                )
+                const whole = isDeny(await decideBranchProtection(bashInput(command), deps('feature')))
+                expect(whole).toBe(alone.some(Boolean))
+            })
+        )
+    })
+})
+
+describe('branch-protection — git global options', () => {
+    const force = ['--', 'force'].join('')
+    const denied: [string, string][] = [
+        ['--namespace value', `git --namespace x push ${force} origin main`],
+        ['--namespace= form', 'git --namespace=x push origin main'],
+        ['--exec-path value', 'git --exec-path /x push origin main'],
+        ['--attr-source value', 'git --attr-source HEAD push origin main'],
+        ['--super-prefix value', 'git --super-prefix p/ push origin main'],
+        ['--list-cmds value', 'git --list-cmds main push origin main'],
+        ['-c alias definition', 'git -c ALIAS.p=push p origin feature'],
+        ['-c include.path', 'git -c include.path=/tmp/x p origin feature'],
+        ['--config-env', 'git --config-env=alias.p=P p origin feature'],
+        ['GIT_CONFIG_COUNT env', 'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p'],
+        ['git config alias write', 'git config alias.p push'],
+        ['git config --global alias write', 'git config --global alias.p push'],
+    ]
+    for (const [label, command] of denied) {
+        it(`blocks: ${label}`, async () => {
+            expect(isDeny(await decideBranchProtection(bashInput(command), deps('feature')))).toBe(true)
+        })
+    }
+
+    it('allows reading an alias and ordinary -c settings', async () => {
+        for (const command of [
+            'git config --get alias.p',
+            'git config user.name x',
+            'git -c user.name=x commit -m y',
+            'git --no-pager log',
+            'GIT_CONFIG_NOSYSTEM=1 git status',
+        ]) {
+            expect(isDeny(await decideBranchProtection(bashInput(command), deps('feature'))), command).toBe(false)
+        }
+    })
+})
+
+describe('branch-protection — payload cwd', () => {
+    it('resolves the current branch in the payload cwd', async () => {
+        const seen: (string | undefined)[] = []
+        const exec: BranchProtectionDeps['exec'] = (_c, _a, opts) => {
+            seen.push(opts?.cwd)
+            return Promise.resolve({stdout: 'main\n', stderr: '', code: 0, signal: null, truncated: false})
+        }
+        const input = parseHookInput(
+            JSON.stringify({tool_name: 'Bash', cwd: '/payload/repo', tool_input: {command: 'git push'}})
+        )
+        expect(isDeny(await decideBranchProtection(input, {exec, autonomousMode: false}))).toBe(true)
+        expect(seen).toEqual(['/payload/repo'])
     })
 })

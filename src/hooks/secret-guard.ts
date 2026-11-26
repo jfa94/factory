@@ -22,6 +22,7 @@
  *
  * git is reached ONLY through the injected exec seam, so units run without git.
  */
+import {resolve} from 'node:path'
 import {EXIT, type ExitCode} from '../shared/exit-codes.js'
 import {exec as defaultExec, type ExecResult} from '../shared/exec.js'
 import {detectSecrets} from '../shared/secret-patterns.js'
@@ -195,7 +196,7 @@ export async function decideSecretGuard(input: HookInput | null, deps: SecretGua
         return allow()
     }
 
-    const cwd = deps.cwd ?? process.cwd()
+    const cwd = deps.cwd ?? input?.cwd ?? process.cwd()
     const autonomousMode = deps.autonomousMode ?? process.env.FACTORY_AUTONOMOUS_MODE === '1'
     const execFn = deps.exec ?? defaultExec
 
@@ -234,7 +235,7 @@ export async function decideSecretGuard(input: HookInput | null, deps: SecretGua
 
     // Resolve the target repo with LAST-WINS `-C <dir>` (matches branch-protection);
     // a first-match scan let `git -C <clean> -C <secret> commit` evade the guard.
-    const commitDir = inv.workDir.length > 0 ? inv.workDir : cwd
+    const commitDir = inv.workDir.length > 0 ? resolve(cwd, inv.workDir) : cwd
 
     // Confirm the target is a git repo; non-git → fail closed.
     const repo = await execOrDeny(

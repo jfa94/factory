@@ -1536,12 +1536,12 @@ var require_adapter = __commonJS({
       return newFs;
     }
     function toPromise(method) {
-      return (...args) => new Promise((resolve5, reject) => {
+      return (...args) => new Promise((resolve6, reject) => {
         args.push((err, result) => {
           if (err) {
             reject(err);
           } else {
-            resolve5(result);
+            resolve6(result);
           }
         });
         method(...args);
@@ -1716,7 +1716,7 @@ function installParentHandlers() {
 }
 function exec(command, args = [], opts = {}) {
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
-  return new Promise((resolve5, reject) => {
+  return new Promise((resolve6, reject) => {
     const child = spawn(command, args, {
       cwd: opts.cwd,
       env: opts.envMode === "replace" ? opts.env ?? {} : opts.env ? { ...process.env, ...opts.env } : process.env,
@@ -1819,7 +1819,7 @@ function exec(command, args = [], opts = {}) {
 ${line}
 `;
       }
-      resolve5({
+      resolve6({
         stdout: Buffer.concat(outChunks).toString("utf8"),
         stderr,
         code,
@@ -2071,148 +2071,155 @@ function basenameOf(tok) {
 }
 
 // src/hooks/git-args.ts
+var VALUE_GLOBALS = /* @__PURE__ */ new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--attr-source",
+  "--exec-path",
+  "--list-cmds"
+]);
+var PUSH_VALUE_FLAGS = /* @__PURE__ */ new Set(["-o", "--push-option", "--receive-pack", "--exec"]);
+var CONFIG_READ_FLAGS = /* @__PURE__ */ new Set(["--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list"]);
+var REDEFINING_KEY_RE = /^(alias|include|includeif)\./i;
+var ENV_PREFIX_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/;
 function parseGitInvocation(command) {
-  const ENV_PREFIX_RE2 = /^([A-Za-z_][A-Za-z0-9_]*)=/;
   const tokens = [];
   const envNames = [];
   for (const tok of command.split(/\s+/)) {
     if (tok.length === 0) {
       continue;
     }
-    const m = ENV_PREFIX_RE2.exec(tok);
+    const m = ENV_PREFIX_RE.exec(tok);
     if (m) {
       envNames.push(nonNull(m[1]));
       continue;
     }
     tokens.push(tok);
   }
+  const destBranches = [];
+  const deleteNames = [];
+  const args = [];
   const result = {
     subcommand: null,
     workDir: "",
     gitDir: "",
-    destBranch: "",
-    namedArg: "",
+    destBranches,
+    deleteNames,
     isForce: false,
     isPlusRef: false,
     isHardReset: false,
-    sawRemote: false,
+    flagged: envNames.some((name) => name.startsWith("GIT_CONFIG") && name !== "GIT_CONFIG_NOSYSTEM"),
+    args,
     envNames
   };
   const n = tokens.length;
   let i = 0;
-  let foundGit = false;
+  while (i < n && basenameOf(at(tokens, i)) !== "git") {
+    i++;
+  }
+  if (i === n) {
+    return result;
+  }
+  i++;
   while (i < n) {
-    if (basenameOf(at(tokens, i)) === "git") {
-      foundGit = true;
+    const tok = at(tokens, i);
+    if (!tok.startsWith("-")) {
+      result.subcommand = tok;
       i++;
       break;
     }
-    i++;
-  }
-  if (!foundGit) {
-    return result;
-  }
-  while (i < n) {
-    const tok = at(tokens, i);
-    if (tok === "-C") {
-      if (i + 1 < n) {
-        result.workDir = at(tokens, i + 1);
-      }
-      i += 2;
-      continue;
-    }
-    if (tok === "-c") {
-      i += 2;
-      continue;
-    }
-    if (tok.startsWith("--git-dir=")) {
-      result.gitDir = tok.slice("--git-dir=".length);
+    const eq = tok.indexOf("=");
+    const name = tok.startsWith("--") && eq > 0 ? tok.slice(0, eq) : tok;
+    if (!VALUE_GLOBALS.has(name)) {
       i++;
       continue;
     }
-    if (tok === "--git-dir" || tok === "--work-tree") {
-      if (tok === "--git-dir" && i + 1 < n) {
-        result.gitDir = at(tokens, i + 1);
-      }
-      i += 2;
-      continue;
-    }
-    if (tok.startsWith("-")) {
+    let value;
+    if (name !== tok) {
+      value = tok.slice(eq + 1);
       i++;
-      continue;
+    } else {
+      value = i + 1 < n ? unquote(at(tokens, i + 1)) : "";
+      i += 2;
     }
-    result.subcommand = tok;
-    i++;
-    break;
+    if (name === "-C") {
+      result.workDir = value;
+    } else if (name === "--git-dir") {
+      result.gitDir = value;
+    } else if (name === "--config-env" || name === "-c" && REDEFINING_KEY_RE.test(value)) {
+      result.flagged = true;
+    }
   }
   if (result.subcommand === null) {
     return result;
   }
-  let pushIsDelete = false;
-  while (i < n) {
-    const tok = unquote(at(tokens, i));
-    switch (result.subcommand) {
-      case "push": {
-        if (tok === "--force" || tok === "-f" || tok === "--force-with-lease" || tok.startsWith("--force-with-lease=") || tok === "--force-if-includes" || tok.startsWith("--force-if-includes=")) {
-          result.isForce = true;
-          break;
-        }
-        if (tok === "--delete" || tok === "-d") {
-          pushIsDelete = true;
-          break;
-        }
-        if (tok.startsWith("-")) {
-          break;
-        }
-        if (!result.sawRemote) {
-          result.sawRemote = true;
-          break;
-        }
-        if (pushIsDelete) {
-          if (result.namedArg.length === 0) {
-            result.namedArg = tok;
-          }
-          break;
-        }
-        let stripped = tok;
-        if (stripped.startsWith("+")) {
-          result.isPlusRef = true;
-          stripped = stripped.slice(1);
-        }
-        if (stripped.includes(":")) {
-          stripped = stripped.slice(stripped.lastIndexOf(":") + 1);
-        }
-        if (stripped.startsWith("refs/heads/")) {
-          stripped = stripped.slice("refs/heads/".length);
-        }
-        result.destBranch = stripped;
-        break;
+  for (; i < n; i++) {
+    args.push(unquote(at(tokens, i)));
+  }
+  switch (result.subcommand) {
+    case "push":
+      parsePush(args, result, destBranches, deleteNames);
+      break;
+    case "reset":
+      result.isHardReset = args.includes("--hard");
+      break;
+    case "branch":
+      if (args.some((a) => a === "-D" || a === "-d" || a === "--delete")) {
+        deleteNames.push(...args.filter((a) => !a.startsWith("-")));
       }
-      case "reset": {
-        if (tok === "--hard") {
-          result.isHardReset = true;
-        }
-        break;
+      break;
+    case "config":
+      if (!args.some((a) => CONFIG_READ_FLAGS.has(a)) && args.some((a) => /^alias\./i.test(a))) {
+        result.flagged = true;
       }
-      case "branch": {
-        if (tok === "-D" || tok === "-d" || tok === "--delete") {
-          for (let j = i + 1; j < n; j++) {
-            const nt = unquote(at(tokens, j));
-            if (nt.startsWith("-")) {
-              continue;
-            }
-            result.namedArg = nt;
-            break;
-          }
-        }
-        break;
-      }
-      default:
-        break;
-    }
-    i++;
+      break;
+    default:
+      break;
   }
   return result;
+}
+function parsePush(args, result, dest, deletes) {
+  let sawRemote = false;
+  let isDelete = false;
+  const positional = [];
+  for (let j = 0; j < args.length; j++) {
+    const tok = at(args, j);
+    if (tok === "--force" || tok === "-f" || tok === "--force-with-lease" || tok.startsWith("--force-with-lease=") || tok === "--force-if-includes" || tok.startsWith("--force-if-includes=")) {
+      result.isForce = true;
+    } else if (tok === "--delete" || tok === "-d") {
+      isDelete = true;
+    } else if (PUSH_VALUE_FLAGS.has(tok)) {
+      j++;
+    } else if (!tok.startsWith("-")) {
+      if (sawRemote) {
+        positional.push(tok);
+      }
+      sawRemote = true;
+    }
+  }
+  if (isDelete) {
+    deletes.push(...positional);
+    return;
+  }
+  for (const ref of positional) {
+    let stripped = ref;
+    if (stripped.startsWith("+")) {
+      result.isPlusRef = true;
+      stripped = stripped.slice(1);
+    }
+    if (stripped.includes(":")) {
+      stripped = stripped.slice(stripped.lastIndexOf(":") + 1);
+    }
+    if (stripped.startsWith("refs/heads/")) {
+      stripped = stripped.slice("refs/heads/".length);
+    }
+    dest.push(stripped);
+  }
 }
 
 // src/hooks/shell-bypass.ts
@@ -2220,9 +2227,9 @@ var Q = `["']`;
 var BOUNDARY = "(^|[\\s|;&])";
 var BYPASS_PATTERNS = [
   {
-    // bash/sh/zsh -[flags] '<cmd>' (quoted arg) — `(bash|sh|zsh) -lic '...'`.
+    // [path/]bash|sh|zsh [flags…] '<cmd>' — `bash -e -c '...'`, `/bin/zsh -f -c "..."`.
     name: "nested-shell-quoted",
-    re: new RegExp(`${BOUNDARY}(bash|sh|zsh)\\s+(-[A-Za-z]+\\s+)?${Q}[^"']+${Q}`)
+    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s]+)*\\s+${Q}`)
   },
   {
     // env [VAR=val …] (bash|sh|zsh)  — `env bash -c`, `env -i sh -c`, `X=1 env zsh`.
@@ -2235,10 +2242,9 @@ var BYPASS_PATTERNS = [
     re: new RegExp(`${BOUNDARY}env(\\s+-[A-Za-z]+\\s+)?${Q}[^"']+${Q}`)
   },
   {
-    // Unquoted shell script invocation: `bash some/path.sh ...` (next char is
-    // non-flag, non-space). NOTE the bash class `[^-[:space:]]`.
+    // Unquoted script or command after any flags: `bash some/path.sh`, `bash -c ls`.
     name: "nested-shell-script",
-    re: new RegExp(`${BOUNDARY}(bash|sh|zsh)\\s+[^-\\s]`)
+    re: new RegExp(`${BOUNDARY}(/[^\\s]*/)?(bash|sh|zsh)(\\s+-[^\\s]+)*\\s+[^-\\s]`)
   },
   {
     // Heredoc/here-string into a shell: `/bin/sh << EOF`, `sh -s <<<"..."`,
@@ -2272,7 +2278,22 @@ var BYPASS_PATTERNS = [
     // git -c hooksPath= / -c core.hooksPath= (overrides hooks for the next op).
     name: "git-hookspath-override",
     // eslint-disable-next-line security/detect-unsafe-regex -- safe-regex false positive: `(-[^\s]+\s+)*` chunks parse deterministically; ReDoS-audited linear (<1ms on 50k-char pathological input)
-    re: /git\s+(-[^\s]+\s+)*-c\s+(core\.)?hooksPath=/
+    re: /git\s+(-[^\s]+\s+)*-c\s+(core\.)?hookspath=/i
+  },
+  {
+    // `git config [scope] core.hooksPath <value>`: a write needs a value after the key.
+    name: "git-config-hookspath",
+    re: /\bconfig\s[^|;&\n]*\bcore\.hookspath\s+[^\s|;&]/i
+  },
+  {
+    // `git --config-env=<key>=<VAR>` sets any key from the environment.
+    name: "git-config-env",
+    re: /--config-env[=\s]/
+  },
+  {
+    // Config injected through the environment: GIT_CONFIG_COUNT/KEY_n, GIT_CONFIG_GLOBAL, …
+    name: "git-config-env-vars",
+    re: new RegExp(`${BOUNDARY}GIT_CONFIG_(COUNT|KEY_\\d+|GLOBAL|SYSTEM|PARAMETERS)=`)
   },
   {
     // Direct absolute-path shell with a quoted -flag arg: `/bin/sh -c '...'`,
@@ -2308,6 +2329,9 @@ function allow() {
 }
 function deny(reason, detail) {
   return detail === void 0 ? { action: "deny", reason } : { action: "deny", reason, detail };
+}
+function isDeny(d) {
+  return d.action === "deny";
 }
 var HookInputError = class extends Error {
   constructor(message) {
@@ -2408,7 +2432,7 @@ var log3 = createLogger("branch-protection");
 function isProtectedBranch(name) {
   return PROTECTED_BRANCHES.includes(name);
 }
-function makeDefaultResolver(execFn) {
+function makeDefaultResolver(execFn, cwd) {
   return async (inv) => {
     const args = [];
     if (inv.workDir) {
@@ -2419,7 +2443,7 @@ function makeDefaultResolver(execFn) {
     }
     args.push("symbolic-ref", "--short", "HEAD");
     try {
-      const r = await execFn("git", args, {});
+      const r = await execFn("git", args, cwd === void 0 ? {} : { cwd });
       if (r.code === 0) {
         return r.stdout.trim();
       }
@@ -2441,41 +2465,43 @@ async function decideBranchProtection(input, deps = {}) {
   if (autonomousMode && isNestedShellOrHookBypass(command)) {
     return deny("nested_shell_denied", `nested-shell or hook-bypass not allowed in autonomous mode: ${command}`);
   }
-  const inv = parseGitInvocation(command);
-  if (inv.subcommand === null) {
-    return allow();
+  const resolveCurrent = deps.resolveCurrentBranch ?? makeDefaultResolver(deps.exec ?? exec, input?.cwd);
+  for (const segment of command.split(SEGMENT_SPLIT_RE)) {
+    const inv = parseGitInvocation(segment);
+    if (inv.subcommand === null) {
+      continue;
+    }
+    const decision = await decideInvocation(inv, resolveCurrent);
+    if (isDeny(decision)) {
+      return decision;
+    }
   }
-  const execFn = deps.exec ?? exec;
-  const resolveCurrent = deps.resolveCurrentBranch ?? makeDefaultResolver(execFn);
+  return allow();
+}
+async function decideInvocation(inv, resolveCurrent) {
+  if (inv.flagged) {
+    return deny("git_alias_denied", "git alias, include or config-env override hides the real subcommand");
+  }
   if (inv.subcommand === "push") {
     const current = await resolveCurrent(inv);
     if (current.length > 0 && isProtectedBranch(current)) {
-      if (inv.destBranch.length === 0 || inv.destBranch === current) {
+      if (inv.destBranches.length === 0 || inv.destBranches.some((d) => d === current || d === "HEAD")) {
         return deny("on_protected_branch", `currently on '${current}' \u2014 push will publish to protected`);
       }
     }
-  }
-  if (inv.subcommand === "push" && inv.isForce) {
-    if (inv.destBranch.length > 0 && isProtectedBranch(inv.destBranch)) {
-      return deny("force_push_protected", `force-push targets protected branch '${inv.destBranch}'`);
+    const target = inv.destBranches.find(isProtectedBranch);
+    if (target !== void 0) {
+      if (inv.isForce) {
+        return deny("force_push_protected", `force-push targets protected branch '${target}'`);
+      }
+      if (inv.isPlusRef) {
+        return deny("force_push_refspec_protected", `+refspec force-push targets protected branch '${target}'`);
+      }
+      return deny("push_to_protected", `push targets protected branch '${target}'`);
     }
-  }
-  if (inv.subcommand === "push" && inv.isPlusRef) {
-    if (inv.destBranch.length > 0 && isProtectedBranch(inv.destBranch)) {
-      return deny(
-        "force_push_refspec_protected",
-        `+refspec force-push targets protected branch '${inv.destBranch}'`
-      );
-    }
-  }
-  if (inv.subcommand === "push") {
-    if (inv.destBranch.length > 0 && isProtectedBranch(inv.destBranch)) {
-      return deny("push_to_protected", `push targets protected branch '${inv.destBranch}'`);
-    }
-  }
-  if (inv.subcommand === "push" && inv.namedArg.length > 0) {
-    if (isProtectedBranch(inv.namedArg)) {
-      return deny("remote_delete_protected", `remote deletion of protected branch '${inv.namedArg}'`);
+    const deleted = inv.deleteNames.find(isProtectedBranch);
+    if (deleted !== void 0) {
+      return deny("remote_delete_protected", `remote deletion of protected branch '${deleted}'`);
     }
   }
   if (inv.subcommand === "reset" && inv.isHardReset) {
@@ -2484,9 +2510,10 @@ async function decideBranchProtection(input, deps = {}) {
       return deny("hard_reset_on_protected", `hard reset while on protected branch '${current}'`);
     }
   }
-  if (inv.subcommand === "branch" && inv.namedArg.length > 0) {
-    if (isProtectedBranch(inv.namedArg)) {
-      return deny("delete_protected_branch", `deletion of protected branch '${inv.namedArg}'`);
+  if (inv.subcommand === "branch") {
+    const deleted = inv.deleteNames.find(isProtectedBranch);
+    if (deleted !== void 0) {
+      return deny("delete_protected_branch", `deletion of protected branch '${deleted}'`);
     }
   }
   return allow();
@@ -6796,66 +6823,71 @@ function hasAdjacentComponents(absPath, parent, child) {
   }
   return false;
 }
+function foldFor(platform = process.platform) {
+  return platform === "darwin" || platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
+}
 function baseName(absPath) {
   const parts = absPath.split(sep3).filter((s) => s.length > 0);
   return parts[parts.length - 1] ?? "";
 }
 var GATE_CONFIG_BASENAMES = /* @__PURE__ */ new Set([...STRYKER_CONFIG_BASENAMES, ...DEPENDENCY_CRUISER_CONFIG_BASENAMES]);
 function buildTcbRules(ctx = {}) {
-  const rules = [];
-  rules.push({
+  const raw = [];
+  const f = foldFor(ctx.platform);
+  const anchor = (base, rel) => f(canonicalizePath(resolve3(base, rel)));
+  raw.push({
     category: "ci-workflows",
     describe: ".github/workflows/** (CI / quality-gate machinery)",
     test: (p) => hasAdjacentComponents(p, ".github", "workflows")
   });
-  rules.push({
+  raw.push({
     category: "ci-scripts",
     describe: ".github/scripts/** (CI helper scripts the managed workflows run)",
     test: (p) => hasAdjacentComponents(p, ".github", "scripts")
   });
-  rules.push({
+  raw.push({
     category: "gate-contract",
     describe: ".factory/gates.json (the committed gate contract \u2014 Decision 46)",
     test: (p) => hasAdjacentComponents(p, ".factory", "gates.json")
   });
-  rules.push({
+  raw.push({
     category: "scaffold-lock",
     describe: ".factory/scaffold.lock (seed pristine-tracking \u2014 Decision 15)",
     test: (p) => hasAdjacentComponents(p, ".factory", "scaffold.lock")
   });
-  rules.push({
+  raw.push({
     category: "mutation-exclude",
     describe: ".factory/mutation-exclude.json (CI mutation exclusions \u2014 Decision 75)",
     test: (p) => hasAdjacentComponents(p, ".factory", "mutation-exclude.json")
   });
-  rules.push({
+  raw.push({
     category: "gate-config",
     describe: "gate/CI config (.stryker.config.json, .dependency-cruiser.cjs)",
     test: (p) => GATE_CONFIG_BASENAMES.has(baseName(p))
   });
   if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-    const hooksDir = canonicalizePath(resolve3(ctx.repoRoot, "hooks"));
-    rules.push({
+    const hooksDir = anchor(ctx.repoRoot, "hooks");
+    raw.push({
       category: "hooks",
       describe: "hooks/** (the guard hooks \u2014 editing one disables the boundary)",
       test: (p) => isAtOrUnder(p, hooksDir)
     });
   } else {
-    rules.push({
+    raw.push({
       category: "hooks",
       describe: "hooks/** (the guard hooks \u2014 editing one disables the boundary)",
       test: (p) => hasComponent(p, "hooks")
     });
   }
   if (ctx.repoRoot != null && ctx.repoRoot.length > 0) {
-    const e2eDir = canonicalizePath(resolve3(ctx.repoRoot, "e2e"));
-    rules.push({
+    const e2eDir = anchor(ctx.repoRoot, "e2e");
+    raw.push({
       category: "e2e-suite",
       describe: "e2e/** (committed critical e2e suite \u2014 Decision 39)",
       test: (p) => isAtOrUnder(p, e2eDir)
     });
   } else {
-    rules.push({
+    raw.push({
       category: "e2e-suite",
       describe: "e2e/** (committed critical e2e suite \u2014 Decision 39)",
       test: (p) => hasComponent(p, "e2e")
@@ -6863,32 +6895,71 @@ function buildTcbRules(ctx = {}) {
   }
   if (ctx.dataDir != null && ctx.dataDir.length > 0) {
     const dataDir = ctx.dataDir;
-    const runDirs = ["runs", "runs-v2", "locks-v2"].map((dir) => canonicalizePath(resolve3(dataDir, dir)));
-    const specDirs = ["specs", "v2/specs"].map((dir) => canonicalizePath(resolve3(dataDir, dir)));
-    rules.push({
+    const runDirs = DATA_RUN_DIRS.map((dir) => anchor(dataDir, dir));
+    const specDirs = DATA_SPEC_DIRS.map((dir) => anchor(dataDir, dir));
+    raw.push({
       category: "data-runs",
       describe: "<dataDir>/{runs,runs-v2,locks-v2}/** (engine state, results and locks)",
       test: (p) => runDirs.some((dir) => isAtOrUnder(p, dir))
     });
-    rules.push({
+    raw.push({
       category: "data-specs",
       describe: "<dataDir>/{specs,v2/specs}/** (durable spec store)",
       test: (p) => specDirs.some((dir) => isAtOrUnder(p, dir))
     });
-    const configFile = canonicalizePath(resolve3(ctx.dataDir, "config.json"));
-    rules.push({
+    const configFile = anchor(dataDir, DATA_CONFIG_FILE);
+    raw.push({
       category: "data-config",
       describe: "<dataDir>/config.json (operator config \u2014 writing it enables arbitrary shell via setupCommand)",
       test: (p) => p === configFile
     });
   } else {
-    rules.push({
+    raw.push({
       category: "data-runs",
       describe: "**/runs/{holdouts,reviews,state} (run store, dataDir unresolved)",
       test: (p) => hasComponent(p, "holdouts") || hasComponent(p, "reviews")
     });
   }
-  return rules;
+  return raw.map((rule) => ({ ...rule, test: (p) => rule.test(f(p)) }));
+}
+var DATA_RUN_DIRS = ["runs", "runs-v2", "locks-v2"];
+var DATA_SPEC_DIRS = ["specs", "v2/specs"];
+var DATA_CONFIG_FILE = "config.json";
+var REPO_LOCATIONS = [
+  ".github/workflows",
+  ".github/scripts",
+  ".factory/gates.json",
+  ".factory/scaffold.lock",
+  ".factory/mutation-exclude.json",
+  ...GATE_CONFIG_BASENAMES,
+  "hooks",
+  "e2e"
+];
+function protectedLocations(ctx, roots) {
+  const out = roots.filter((r) => r.length > 0).flatMap((root) => REPO_LOCATIONS.map((rel) => resolve3(root, rel)));
+  const dataDir = ctx.dataDir;
+  if (dataDir != null && dataDir.length > 0) {
+    out.push(...[...DATA_RUN_DIRS, ...DATA_SPEC_DIRS, DATA_CONFIG_FILE].map((rel) => resolve3(dataDir, rel)));
+  }
+  return out;
+}
+function subtreeTcbMatches(subtree, ctx, roots, cwd = process.cwd()) {
+  const f = foldFor(ctx.platform);
+  const base = f(canonicalizePath(subtree, cwd));
+  const matches = [];
+  const own = isTcbProtected(subtree, ctx, cwd);
+  if (own) {
+    matches.push(own);
+  }
+  for (const location of protectedLocations(ctx, roots)) {
+    if (isAtOrUnder(f(canonicalizePath(location)), base)) {
+      const match = isTcbProtected(location, ctx, cwd);
+      if (match) {
+        matches.push(match);
+      }
+    }
+  }
+  return matches;
 }
 var TCB_DENY = buildTcbRules();
 function isTcbProtected(candidatePath, ctx = {}, cwd = process.cwd()) {
@@ -6905,83 +6976,201 @@ function isTcbProtected(candidatePath, ctx = {}, cwd = process.cwd()) {
 }
 
 // src/hooks/write-protection.ts
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute as isAbsolute2, join as join3 } from "node:path";
 var log5 = createLogger("write-protection");
 var WRITE_TOOLS = /* @__PURE__ */ new Set(["Edit", "Write", "MultiEdit"]);
 var REDIRECT_TARGET_RE = /(?:\d+|&)?>{1,2}\|?\s*("[^"]+"|'[^']+'|[^\s;|&<>()`]+)/g;
 var INPUT_REDIRECT_RE = /<+\s*[^\s;|&<>()`]*/g;
-var ENV_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+var ENV_PREFIX_RE2 = /^[A-Za-z_][A-Za-z0-9_]*=/;
 var WRAPPERS = /* @__PURE__ */ new Set(["sudo", "env", "command", "nohup", "time", "nice", "stdbuf", "xargs"]);
 function nonFlagArgs(args) {
   return args.filter((a) => !a.startsWith("-"));
 }
 function destArgs(args) {
-  const out = [];
+  const dests = [];
   const positional = [];
+  let explicit = false;
   for (let i = 0; i < args.length; i++) {
     const a = nonNull(args[i]);
     if (a === "-t" || a === "--target-directory") {
       const v = args[i + 1];
       if (v !== void 0) {
-        out.push(v);
+        dests.push(v);
       }
+      explicit = true;
       i++;
     } else if (a.startsWith("--target-directory=")) {
-      out.push(a.slice("--target-directory=".length));
+      dests.push(a.slice("--target-directory=".length));
+      explicit = true;
     } else if (!a.startsWith("-")) {
       positional.push(a);
     }
   }
-  const last = positional[positional.length - 1];
+  const last = explicit ? void 0 : positional.pop();
   if (last !== void 0) {
-    out.push(last);
+    dests.push(last);
   }
-  return out;
+  return { dests, sources: positional };
 }
+function copyTargets(args) {
+  const { dests, sources } = destArgs(args);
+  return [...dests, ...dests.flatMap((d) => sources.map((s) => join3(d, basenameOf(s.replace(/\/+$/, "")))))];
+}
+var RECURSIVE_RE = /^(-[A-Za-z]*[rR][A-Za-z]*|--recursive)$/;
 function inPlaceArgs(args) {
   const inPlace = args.some((a) => a.startsWith("--in-place") || /^-[A-Za-z0-9.]*i/.test(a));
   return inPlace ? nonFlagArgs(args) : [];
 }
-var WRITE_BINARIES = {
-  tee: nonFlagArgs,
-  rm: nonFlagArgs,
-  // deleting a gate config / workflow neutralizes it as surely as rewriting it
-  unlink: nonFlagArgs,
-  truncate: nonFlagArgs,
-  cp: destArgs,
-  mv: destArgs,
-  install: destArgs,
-  dd: (args) => args.filter((a) => a.startsWith("of=")).map((a) => a.slice(3)),
-  sed: inPlaceArgs,
-  perl: inPlaceArgs
-};
-function bashWriteTargets(command) {
-  const out = /* @__PURE__ */ new Set();
-  for (const m of command.matchAll(REDIRECT_TARGET_RE)) {
-    out.add(unquote(nonNull(m[1])));
-  }
-  for (const seg of command.split(SEGMENT_SPLIT_RE)) {
-    const cleaned = seg.replace(REDIRECT_TARGET_RE, " ").replace(INPUT_REDIRECT_RE, " ");
-    const tokens = cleaned.split(/\s+/).filter((t) => t.length > 0).map(unquote);
-    let i = 0;
-    while (i < tokens.length) {
-      const tok = nonNull(tokens[i]);
-      if (!ENV_PREFIX_RE.test(tok) && !WRAPPERS.has(basenameOf(tok)) && !tok.startsWith("-")) {
-        break;
-      }
-      i++;
+function gitWrites(args, sub) {
+  const paths = args.filter((a) => !a.startsWith("-"));
+  switch (sub) {
+    case "checkout": {
+      const dash = args.indexOf("--");
+      return { files: dash < 0 ? [] : args.slice(dash + 1), trees: [] };
     }
-    const bin = i < tokens.length ? nonNull(tokens[i]) : void 0;
-    const rule = bin === void 0 ? void 0 : WRITE_BINARIES[basenameOf(bin)];
-    if (rule) {
-      for (const t of rule(tokens.slice(i + 1))) {
-        out.add(t);
-      }
-    }
+    case "restore":
+      return { files: paths, trees: [] };
+    case "rm":
+      return args.some((a) => RECURSIVE_RE.test(a)) ? { files: [], trees: paths } : { files: paths, trees: [] };
+    case "mv":
+      return { files: [], trees: [...paths, ...copyTargets([...args]).slice(1)] };
+    default:
+      return { files: [], trees: [] };
   }
-  return [...out];
 }
-function resolveTcbContext(deps) {
-  const cwd = deps.cwd ?? process.cwd();
+var WRITE_BINARIES = {
+  tee: (a) => ({ files: nonFlagArgs(a), trees: [] }),
+  rm: (a) => a.some((x) => RECURSIVE_RE.test(x)) ? { files: [], trees: nonFlagArgs(a) } : { files: nonFlagArgs(a), trees: [] },
+  unlink: (a) => ({ files: nonFlagArgs(a), trees: [] }),
+  truncate: (a) => ({ files: nonFlagArgs(a), trees: [] }),
+  cp: (a) => a.some((x) => RECURSIVE_RE.test(x)) ? { files: [], trees: copyTargets(a) } : { files: copyTargets(a), trees: [] },
+  mv: (a) => ({ files: [], trees: [...nonFlagArgs(a), ...copyTargets(a).slice(destArgs(a).dests.length)] }),
+  install: (a) => ({ files: copyTargets(a), trees: [] }),
+  ln: (a) => ({ files: destArgs(a).dests, trees: [] }),
+  dd: (a) => ({ files: a.filter((x) => x.startsWith("of=")).map((x) => x.slice(3)), trees: [] }),
+  sed: (a) => ({ files: inPlaceArgs(a), trees: [] }),
+  perl: (a) => ({ files: inPlaceArgs(a), trees: [] })
+};
+var SEGMENT_SPLIT_G = new RegExp(SEGMENT_SPLIT_RE.source, "g");
+function binaryIndex(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = nonNull(tokens[i]);
+    if (!ENV_PREFIX_RE2.test(tok) && !WRAPPERS.has(basenameOf(tok)) && !tok.startsWith("-") && tok !== "{") {
+      break;
+    }
+    i++;
+  }
+  return i;
+}
+function bashWrites(command, cwd) {
+  const targets = /* @__PURE__ */ new Set();
+  const subtrees = /* @__PURE__ */ new Set();
+  const uncertain = /* @__PURE__ */ new Set();
+  const add = (raw, state2, tree) => {
+    const path = state2.dir === void 0 || isAbsolute2(raw) ? raw : join3(state2.dir, raw);
+    targets.add(path);
+    if (tree) {
+      subtrees.add(path);
+    }
+    if (state2.unknown || /[$`]/.test(raw)) {
+      uncertain.add(path);
+    }
+  };
+  let state = { dir: cwd, unknown: false };
+  const stack = [];
+  let inBacktick = false;
+  const spans = [];
+  let pos = 0;
+  const separators = [...command.matchAll(SEGMENT_SPLIT_G)];
+  for (let k = 0; k <= separators.length; k++) {
+    const sep5 = separators[k];
+    const end = sep5 === void 0 ? command.length : sep5.index;
+    let seg = command.slice(pos, end);
+    const open2 = /^\s*(\(+)/.exec(seg);
+    if (open2) {
+      for (const _ of nonNull(open2[1])) {
+        stack.push(state);
+      }
+      seg = seg.slice(open2[0].length);
+    }
+    spans.push({ end, state });
+    state = segmentWrites(seg, state, sep5?.[0], add);
+    if (sep5 !== void 0) {
+      const s = sep5[0];
+      if (s === "$(" || s === "`" && !inBacktick) {
+        stack.push(state);
+      } else if (s === ")" || s === "`") {
+        state = stack.pop() ?? state;
+      }
+      if (s === "`") {
+        inBacktick = !inBacktick;
+      }
+      pos = sep5.index + s.length;
+    }
+  }
+  for (const m of command.matchAll(REDIRECT_TARGET_RE)) {
+    const at2 = spans.find((span) => m.index < span.end) ?? spans[spans.length - 1];
+    add(unquote(nonNull(m[1])), at2?.state ?? { dir: cwd, unknown: false }, false);
+  }
+  return { targets: [...targets], subtrees: [...subtrees], uncertain: [...uncertain] };
+}
+function segmentWrites(seg, state, nextSep, add) {
+  const cleaned = seg.replace(REDIRECT_TARGET_RE, " ").replace(INPUT_REDIRECT_RE, " ");
+  const tokens = cleaned.split(/\s+/).filter((t) => t.length > 0).map(unquote);
+  const i = binaryIndex(tokens);
+  const bin = i < tokens.length ? basenameOf(nonNull(tokens[i])) : void 0;
+  const args = tokens.slice(i + 1);
+  if (bin === "cd" || bin === "pushd") {
+    const rest = args.filter((a) => !a.startsWith("-") || a === "-");
+    const target = rest[0];
+    if (target === void 0 && (nextSep === "$(" || nextSep === "`")) {
+      return { ...state, unknown: true };
+    }
+    if (target === void 0 || target === "~") {
+      return { dir: homedir2(), unknown: state.unknown };
+    }
+    if (target === "-" || /[$`]/.test(target)) {
+      return { ...state, unknown: true };
+    }
+    const expanded = target.startsWith("~/") ? join3(homedir2(), target.slice(2)) : target;
+    const dir = isAbsolute2(expanded) || state.dir === void 0 ? expanded : join3(state.dir, expanded);
+    return { dir, unknown: state.unknown };
+  }
+  if (bin === "popd") {
+    return { ...state, unknown: true };
+  }
+  if (bin === "git") {
+    const inv = parseGitInvocation(tokens.slice(i).join(" "));
+    if (inv.subcommand !== null) {
+      const gitState = inv.workDir.length > 0 ? {
+        ...state,
+        dir: isAbsolute2(inv.workDir) || state.dir === void 0 ? inv.workDir : join3(state.dir, inv.workDir)
+      } : state;
+      const w = gitWrites(inv.args, inv.subcommand);
+      for (const f of w.files) {
+        add(f, gitState, false);
+      }
+      for (const t of w.trees) {
+        add(t, gitState, true);
+      }
+    }
+    return state;
+  }
+  const rule = bin === void 0 ? void 0 : WRITE_BINARIES[bin];
+  if (rule) {
+    const w = rule(args);
+    for (const f of w.files) {
+      add(f, state, false);
+    }
+    for (const t of w.trees) {
+      add(t, state, true);
+    }
+  }
+  return state;
+}
+function resolveTcbContext(deps, cwd) {
   let dataDir;
   try {
     dataDir = resolveDataDir(deps);
@@ -7003,14 +7192,15 @@ function decideWriteProtection(input, deps = {}) {
   if (!isBash && !WRITE_TOOLS.has(tool)) {
     return allow();
   }
-  const targets = isBash ? bashWriteTargets(commandOf(input)) : filePathsOf(input);
-  if (targets.length === 0) {
+  const cwd = deps.cwd ?? input?.cwd ?? process.cwd();
+  const writes = isBash ? bashWrites(commandOf(input), cwd) : { targets: filePathsOf(input), subtrees: [] };
+  if (writes.targets.length === 0) {
     return allow();
   }
-  const ctx = resolveTcbContext(deps);
-  const cwd = deps.cwd ?? process.cwd();
-  for (const target of targets) {
-    const match = isTcbProtected(target, ctx, cwd);
+  const ctx = resolveTcbContext(deps, cwd);
+  const roots = [ctx.repoRoot ?? cwd];
+  for (const target of writes.targets) {
+    const match = writes.subtrees.includes(target) ? subtreeTcbMatches(target, ctx, roots, cwd)[0] : isTcbProtected(target, ctx, cwd);
     if (match) {
       return deny(
         "tcb_write_denied",
@@ -7036,6 +7226,7 @@ async function runWriteProtection(_argv = [], deps = {}) {
 }
 
 // src/hooks/secret-guard.ts
+import { resolve as resolve4 } from "node:path";
 var ENV_COMMITTABLE = /^\.env\.(example|sample|template|test)$/;
 var PATH_BLOCKLIST = [
   /^\.env$/,
@@ -7108,7 +7299,7 @@ async function decideSecretGuard(input, deps = {}) {
   if (command.length === 0) {
     return allow();
   }
-  const cwd = deps.cwd ?? process.cwd();
+  const cwd = deps.cwd ?? input?.cwd ?? process.cwd();
   const autonomousMode = deps.autonomousMode ?? process.env.FACTORY_AUTONOMOUS_MODE === "1";
   const execFn = deps.exec ?? exec;
   if (autonomousMode && isNestedShellOrHookBypass(command)) {
@@ -7129,7 +7320,7 @@ async function decideSecretGuard(input, deps = {}) {
       `git index/repo-redirecting env override blocked (${redirectEnv.join(", ")}): ${command}`
     );
   }
-  const commitDir = inv.workDir.length > 0 ? inv.workDir : cwd;
+  const commitDir = inv.workDir.length > 0 ? resolve4(cwd, inv.workDir) : cwd;
   const repo = await execOrDeny(
     execFn,
     commitDir,
@@ -7232,11 +7423,11 @@ async function runSecretGuard(_argv = [], deps = {}) {
 }
 
 // src/hooks/session-start.ts
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 
 // src/feature/store.ts
 import { access, mkdir as mkdir3, readFile, readdir, rename as rename2 } from "node:fs/promises";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 
 // src/feature/schema.ts
 import { createHash } from "node:crypto";
@@ -7475,12 +7666,12 @@ var FeatureStore = class {
     this.dataDir = dataDir;
   }
   dir(id) {
-    return join3(this.dataDir, "runs-v2", IdSchema.parse(id));
+    return join4(this.dataDir, "runs-v2", IdSchema.parse(id));
   }
   async read(id) {
     let raw;
     try {
-      raw = JSON.parse(await readFile(join3(this.dir(id), "state.json"), "utf8"));
+      raw = JSON.parse(await readFile(join4(this.dir(id), "state.json"), "utf8"));
     } catch (error) {
       if (isEnoent(error)) {
         throw new Error(
@@ -7497,21 +7688,21 @@ var FeatureStore = class {
   }
   /** Readable runs; a run whose state is unreadable, invalid or another version is skipped with a warning. */
   async list() {
+    return (await this.listWithSkipped()).runs;
+  }
+  /** {@link list} plus the ids it skipped, from one scan. */
+  async listWithSkipped() {
     const { runs, skipped } = await this.scan();
     for (const [id, why] of skipped) {
       process.stderr.write(`Factory: skipping unreadable run ${id}: ${why}
 `);
     }
-    return runs;
-  }
-  /** Ids of the runs `list()` skips. */
-  async skipped() {
-    return (await this.scan()).skipped.map(([id]) => id);
+    return { runs, skipped: skipped.map(([id]) => id) };
   }
   async scan() {
     let names;
     try {
-      names = await readdir(join3(this.dataDir, "runs-v2"));
+      names = await readdir(join4(this.dataDir, "runs-v2"));
     } catch (error) {
       if (isEnoent(error)) {
         return { runs: [], skipped: [] };
@@ -7546,15 +7737,15 @@ var FeatureStore = class {
       throw new Error("spec snapshot digest mismatch");
     }
     const dir = this.dir(run.run_id);
-    await atomicWriteFile(join3(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
-    await atomicWriteFile(join3(dir, "ledger.md"), renderLedger(checked));
+    await atomicWriteFile(join4(dir, "state.json"), JSON.stringify(checked, null, 2) + "\n");
+    await atomicWriteFile(join4(dir, "ledger.md"), renderLedger(checked));
   }
   async withRepo(repo, fn) {
-    const dir = join3(this.dataDir, "locks-v2");
+    const dir = join4(this.dataDir, "locks-v2");
     return withFileLock(
       {
         dir,
-        lockfile: join3(dir, digest(repo)),
+        lockfile: join4(dir, digest(repo)),
         label: repo,
         dirPolicy: "create",
         tuning: DEFAULT_FILE_LOCK_TUNING
@@ -7565,13 +7756,13 @@ var FeatureStore = class {
   async recordResult(id, attemptId, result) {
     const checked = ResultSchema.parse(result);
     await atomicWriteFile(
-      join3(this.dir(id), "results", `${IdSchema.parse(attemptId)}.json`),
+      join4(this.dir(id), "results", `${IdSchema.parse(attemptId)}.json`),
       JSON.stringify(checked)
     );
   }
   /** The brief each role reads; it sits beside the result file but never counts as one. */
   briefPath(id, attempt, role) {
-    return join3(
+    return join4(
       this.dataDir,
       "staged-v2",
       IdSchema.parse(id),
@@ -7589,12 +7780,12 @@ var FeatureStore = class {
    * (engine state stays read-only to agents). The file's existence is the submission.
    */
   stagedPaths(id, attempt, roles = attempt.roles) {
-    const dir = join3(this.dataDir, "staged-v2", IdSchema.parse(id), IdSchema.parse(attempt.id));
-    return Object.fromEntries(roles.map((role) => [role, join3(dir, `${IdSchema.parse(role)}.json`)]));
+    const dir = join4(this.dataDir, "staged-v2", IdSchema.parse(id), IdSchema.parse(attempt.id));
+    return Object.fromEntries(roles.map((role) => [role, join4(dir, `${IdSchema.parse(role)}.json`)]));
   }
   async stage(id, attempt, roles) {
     const paths = this.stagedPaths(id, attempt, roles);
-    await mkdir3(join3(this.dataDir, "staged-v2", id, attempt.id), { recursive: true });
+    await mkdir3(join4(this.dataDir, "staged-v2", id, attempt.id), { recursive: true });
     return paths;
   }
   /** Move a rejected role's staged file aside as evidence; the role's path is free for its re-issue. */
@@ -7712,7 +7903,7 @@ function renderLedger(run, live = {}) {
 }
 
 // src/hooks/feature-guards.ts
-import { relative, resolve as resolve4, sep as sep4 } from "node:path";
+import { relative, resolve as resolve5, sep as sep4 } from "node:path";
 
 // src/verifier/deterministic/scope.ts
 function isTestPath(file) {
@@ -7741,9 +7932,46 @@ function isTestPath(file) {
 }
 
 // src/hooks/feature-guards.ts
-function inside(root, path) {
-  const rel = relative(canonicalizePath(root), canonicalizePath(path));
+function inside(root, path, platform = process.platform) {
+  const fold = platform === "darwin" || platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
+  const rel = relative(fold(canonicalizePath(root)), fold(canonicalizePath(path)));
   return rel === "" || !rel.startsWith(`..${sep4}`) && rel !== ".." && !rel.startsWith(sep4);
+}
+var GH_API_BODY_FLAG_RE = /^(-[fF]|--field|--raw-field|--input)(=|$)|^-[fF]./;
+var PUBLISH_SUBCOMMAND = ["pu", "sh"].join("");
+function ghApiWrites(args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (GH_API_BODY_FLAG_RE.test(arg)) {
+      return true;
+    }
+    const flag = ["--method=", "--method", "-X"].find((f) => arg.startsWith(f));
+    if (flag !== void 0) {
+      const attached = arg.slice(flag.length).replace(/^=/, "");
+      const value = attached.length > 0 ? attached : args[++i] ?? "";
+      if (value.toUpperCase() !== "GET") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function publishes(command) {
+  return command.split(SEGMENT_SPLIT_RE).some((segment) => {
+    if (parseGitInvocation(segment).subcommand === PUBLISH_SUBCOMMAND) {
+      return true;
+    }
+    const tokens = segment.trim().split(/\s+/).filter(Boolean).map(unquote);
+    const i = binaryIndex(tokens);
+    if (basenameOf(tokens[i] ?? "") !== "gh") {
+      return false;
+    }
+    const [group, action] = [tokens[i + 1], tokens[i + 2]];
+    if (group === "pr") {
+      return action === "create" || action === "merge" || action === "close";
+    }
+    return group === "api" && ghApiWrites(tokens.slice(i + 2));
+  });
 }
 function inRunWorktree(id, path) {
   const segments = canonicalizePath(path).split(sep4);
@@ -7756,7 +7984,7 @@ function decideFeatureGuard(input, runs, dataDir, skipped = []) {
     return allow();
   }
   const cwd = input.cwd ?? process.cwd();
-  const paths = filePathsOf(input).map((path) => resolve4(cwd, path));
+  const paths = filePathsOf(input).map((path) => resolve5(cwd, path));
   const session = sessionIdOf(input);
   const corrupt = skipped.find((id) => [cwd, ...paths].some((path) => inRunWorktree(id, path)));
   if (corrupt !== void 0) {
@@ -7773,22 +8001,22 @@ function decideFeatureGuard(input, runs, dataDir, skipped = []) {
       continue;
     }
     const command = commandOf(input);
-    const targets = [...paths, ...bashWriteTargets(command)];
-    for (const target of targets) {
-      const match = isTcbProtected(target, { repoRoot: run.root, dataDir }, cwd);
-      if (match?.rule.category.startsWith("data-") === true) {
-        return deny("Factory: engine state, results, locks and durable specs are read-only to agents");
-      }
+    const writes = bashWrites(command, cwd);
+    const ctx = { repoRoot: run.root, dataDir };
+    const dataMatch = (target) => (writes.subtrees.includes(target) ? subtreeTcbMatches(target, ctx, [run.root], cwd) : [isTcbProtected(target, ctx, cwd)]).some((match) => match?.rule.category.startsWith("data-") === true);
+    if ([...paths, ...writes.targets].some(dataMatch)) {
+      return deny("Factory: engine state, results, locks and durable specs are read-only to agents");
     }
     if (isNestedShellOrHookBypass(command)) {
       return deny("Factory: nested shell or hook bypass is forbidden");
     }
-    if (/(^|[\s&;|(])gh\s+pr\s+(create|merge|close)\b/.test(command) || /(^|[\s&;|(])git\s+push\b/.test(command)) {
+    if (publishes(command)) {
       return deny("Factory: only the delivery engine may publish the feature");
     }
     if (attempt) {
       const producer = ["tests", "implement", "docs", "e2e-author", "spec-repair"].includes(attempt.stage);
-      for (const path of paths) {
+      const certain = writes.targets.filter((t) => !writes.uncertain.includes(t)).map((t) => resolve5(cwd, t));
+      for (const path of [...paths, ...certain]) {
         if (!roots.some((root) => inside(root, path))) {
           continue;
         }
@@ -7808,8 +8036,8 @@ async function runFeatureGuard(_argv = []) {
   try {
     const input = await readHookInput();
     const dataDir = resolveDataDir();
-    const store = new FeatureStore(dataDir);
-    decision = decideFeatureGuard(input, await store.list(), dataDir, await store.skipped());
+    const { runs, skipped } = await new FeatureStore(dataDir).listWithSkipped();
+    decision = decideFeatureGuard(input, runs, dataDir, skipped);
   } catch (error) {
     decision = deny(
       `Factory feature state cannot be checked: ${error instanceof Error ? error.message : String(error)}`
@@ -7863,7 +8091,7 @@ function sessionReminder(cwd, runs, pluginRoot) {
   if (matches.length === 0) {
     return void 0;
   }
-  const skill = join4(pluginRoot, "skills", "pipeline-runner", "SKILL.md");
+  const skill = join5(pluginRoot, "skills", "pipeline-runner", "SKILL.md");
   return [
     "<FACTORY_RUN_REMINDER>",
     ...matches.map((run) => `Factory run ${run.run_id} is ${run.status}. Next: ${nextCommand(run)}`),
@@ -7909,7 +8137,7 @@ var hookRegistry = {
     run: (argv) => runSecretGuard(argv)
   },
   "session-start": {
-    describe: "SessionStart (compact): inside a live run, re-inject its id, status, next command and the runner skill path",
+    describe: "SessionStart (resume, compact): inside a live run, re-inject its id, status, next command and the runner skill path",
     run: (argv) => runSessionStart(argv)
   }
 };

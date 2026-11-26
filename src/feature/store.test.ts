@@ -29,7 +29,7 @@ describe('FeatureStore integrity checks', () => {
         await writeFile(file, '')
         const broken = new FeatureStore(file)
         await expect(broken.exists('run')).rejects.toThrow(/ENOTDIR/)
-        await expect(broken.skipped()).rejects.toThrow(/ENOTDIR/)
+        await expect(broken.listWithSkipped()).rejects.toThrow(/ENOTDIR/)
     })
 
     it('refuses to write a run whose spec digest does not match its snapshot', async () => {

@@ -58,4 +58,6 @@ export interface TcbContext {
     readonly repoRoot?: string
     /** The plugin data dir absolute path (out-of-repo `runs/`, `specs/`). */
     readonly dataDir?: string | undefined
+    /** Platform whose path case rules apply (defaults to `process.platform`; injectable for tests). */
+    readonly platform?: NodeJS.Platform
 }

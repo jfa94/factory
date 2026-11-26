@@ -1,6 +1,6 @@
 /**
- * SessionStart (compact) hook. A compaction can drop the runner skill from context, so
- * this re-points a session sitting inside a non-terminal run's root or worktree at the
+ * SessionStart (resume, compact) hook. A compaction can drop the runner skill from context,
+ * and a resumed session has a new id the Stop hook does not know until `next-action`; this re-points a session sitting inside a non-terminal run's root or worktree at the
  * absolute skill path and the run's exact next command. Elsewhere it emits nothing.
  */
 import {join} from 'node:path'

@@ -412,3 +412,31 @@ describe('secret-guard — token-aware commit/push detection', () => {
         expect(isDeny(d)).toBe(true) // scanned /b (the commit repo), caught the secret
     })
 })
+
+describe('secret-guard — payload cwd', () => {
+    function recordingExec(dirs: string[]): ExecFn {
+        return (_cmd, args = []) => {
+            dirs.push(at(args, 1))
+            return Promise.resolve(ok(args.includes('--name-only') ? 'src/x.ts' : ''))
+        }
+    }
+
+    it('runs git in the payload cwd when no cwd is injected', async () => {
+        const dirs: string[] = []
+        const input = parseHookInput(
+            JSON.stringify({tool_name: 'Bash', cwd: '/payload/repo', tool_input: {command: 'git commit -m x'}})
+        )
+        await decideSecretGuard(input, {exec: recordingExec(dirs)})
+        expect(dirs.length).toBeGreaterThan(0)
+        expect(new Set(dirs)).toEqual(new Set(['/payload/repo']))
+    })
+
+    it('resolves a relative -C against the payload cwd', async () => {
+        const dirs: string[] = []
+        const input = parseHookInput(
+            JSON.stringify({tool_name: 'Bash', cwd: '/payload/repo', tool_input: {command: 'git -C sub commit -m x'}})
+        )
+        await decideSecretGuard(input, {exec: recordingExec(dirs)})
+        expect(new Set(dirs)).toEqual(new Set(['/payload/repo/sub']))
+    })
+})

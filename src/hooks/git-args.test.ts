@@ -4,6 +4,7 @@
  * of parseGitInvocation is exercised through branch-protection's tests.
  */
 import {describe, it, expect} from 'vitest'
+import fc from 'fast-check'
 import {parseGitInvocation} from './git-args.js'
 
 describe('parseGitInvocation — envNames', () => {
@@ -32,6 +33,48 @@ describe('parseGitInvocation — envNames', () => {
         const inv = parseGitInvocation('git -C /repo push origin develop:main')
         expect(inv.envNames).toEqual([])
         expect(inv.workDir).toBe('/repo')
-        expect(inv.destBranch).toBe('main')
+        expect(inv.destBranches).toEqual(['main'])
+    })
+})
+
+describe('parseGitInvocation — global options and arguments', () => {
+    const globals = fc.constantFrom(
+        ['-C', '/r'],
+        ['-c', 'user.name=x'],
+        ['--git-dir', '/r/.git'],
+        ['--git-dir=/r/.git'],
+        ['--work-tree', '/r'],
+        ['--work-tree=/r'],
+        ['--namespace', 'ns'],
+        ['--namespace=ns'],
+        ['--super-prefix', 'p/'],
+        ['--config-env=a.b=E'],
+        ['--attr-source', 'HEAD'],
+        ['--attr-source=HEAD'],
+        ['--exec-path', '/x'],
+        ['--exec-path=/x'],
+        ['--list-cmds=main'],
+        ['--no-pager'],
+        ['-p'],
+        ['--bare'],
+        ['--literal-pathspecs']
+    )
+    it('prefixing global options never changes the parsed subcommand', () => {
+        fc.assert(
+            fc.property(fc.array(globals, {maxLength: 5}), fc.constantFrom('push', 'reset', 'status'), (opts, sub) => {
+                const inv = parseGitInvocation(['git', ...opts.flat(), sub, 'origin', 'main'].join(' '))
+                expect(inv.subcommand).toBe(sub)
+            })
+        )
+    })
+
+    it('collects every push destination and delete name', () => {
+        expect(parseGitInvocation('git push origin a b:c +d refs/heads/e').destBranches).toEqual(['a', 'c', 'd', 'e'])
+        expect(parseGitInvocation('git push --delete origin x y').deleteNames).toEqual(['x', 'y'])
+        expect(parseGitInvocation('git branch -D x y').deleteNames).toEqual(['x', 'y'])
+    })
+
+    it('records the arguments after the subcommand, unquoted', () => {
+        expect(parseGitInvocation('git restore -- "a.ts" b.ts').args).toEqual(['--', 'a.ts', 'b.ts'])
     })
 })

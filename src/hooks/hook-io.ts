@@ -185,9 +185,9 @@ export function emitPermissionDecision(
 }
 
 /**
- * Emit the legacy `{decision:"block",reason,detail}` JSON on STDERR (the shape
- * the bash write-protection / branch-protection / secret-commit guards used).
- * Some guards still surface this form; kept for parity. No-op for an allow.
+ * Emit `{decision:"block",reason,detail}` JSON through `write` (stderr by default).
+ * The Stop hook passes stdout, where Claude Code reads a block decision.
+ * No-op for an allow.
  */
 export function emitBlockDecision(
     decision: HookDecision,
