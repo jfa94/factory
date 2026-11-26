@@ -24,33 +24,34 @@ of another version cannot be read; `state --list` skips it with a warning.
 
 ## Run fields
 
-| Field                                             | Meaning                                                                                   |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `version`, `run_id`, `repo`, `root`               | Schema version 2, run id, `owner/name`, repository root.                                  |
-| `branch`, `worktree`                              | Feature branch `factory/<issue>-<id>` and its worktree `.claude/worktrees/feature-<id>`.  |
-| `base_branch`, `remote`                           | Resolved base branch and remote (`origin`).                                               |
-| `ship_mode`                                       | `live`, `no-ship` or `local`.                                                             |
-| `debug`, `e2e`, `ignore_quota`                    | Creation flags.                                                                           |
-| `owner_session`                                   | Claude Code session currently driving the run.                                            |
-| `spec`, `spec_digest`                             | Frozen spec snapshot and its digest; a mismatch makes the run unreadable.                 |
-| `status`, `stop_reason`, `wait_since`             | Lifecycle (below).                                                                        |
-| `stage`, `task_index`                             | Current stage and task.                                                                   |
-| `accepted_sha`, `task_base_sha`, `slice_base_sha` | Last accepted HEAD and the bases of the current task and slice.                           |
-| `verified_feature`                                | HEAD and spec digest recorded by final acceptance; delivery must match both.              |
-| `attempts`                                        | Repair passes spent per scope (`task:<id>`, `slice:<id>`, `feature`, `spec`).             |
-| `in_flight`                                       | The outstanding attempt (below).                                                          |
-| `checkpoints`                                     | Accepted tasks with their HEAD.                                                           |
-| `question`, `answers`                             | Pending spec-loop question and recorded answers.                                          |
-| `feedback`                                        | Repair feedback carried into the next producer brief.                                     |
-| `rejections`                                      | Per-role rejection reasons since the last accepted result.                                |
-| `transient_failures`                              | Consecutive transient infrastructure failures.                                            |
-| `final_pass`                                      | The scheduled repair is its scope's last pass; its producer runs on Opus.                 |
-| `rereview`                                        | `{boundary, base, claims}` for a repair's scoped re-review.                               |
-| `claims`, `confirmed_claims`, `after_confirm`     | Review claims awaiting confirmation, confirmed blockers, and the boundary they return to. |
-| `candidate_satisfied`                             | The current task was reported already satisfied and is being verified.                    |
-| `repaired_spec`                                   | A spec revision awaiting review.                                                          |
-| `delivery`                                        | `pr_number`, `head_sha`, `url`, `outcome` (`merged`, `no-change`, `review`).              |
-| `audit`                                           | Append-only events: `at`, `event`, `stage`, `head_sha`, `details`.                        |
+| Field                                             | Meaning                                                                                                                             |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `version`, `run_id`, `repo`, `root`               | Schema version 2, run id, `owner/name`, repository root.                                                                            |
+| `branch`, `worktree`                              | Feature branch `factory/<issue>-<id>` and its worktree `.claude/worktrees/feature-<id>`.                                            |
+| `base_branch`, `remote`                           | Resolved base branch and remote (`origin`).                                                                                         |
+| `ship_mode`                                       | `live`, `no-ship` or `local`.                                                                                                       |
+| `debug`, `e2e`, `ignore_quota`                    | Creation flags.                                                                                                                     |
+| `owner_session`                                   | Claude Code session currently driving the run.                                                                                      |
+| `spec`, `spec_digest`                             | Frozen spec snapshot and its digest; a mismatch makes the run unreadable.                                                           |
+| `status`, `stop_reason`, `wait_since`             | Lifecycle (below).                                                                                                                  |
+| `stage`, `task_index`                             | Current stage and task.                                                                                                             |
+| `accepted_sha`, `task_base_sha`, `slice_base_sha` | Last accepted HEAD and the bases of the current task and slice.                                                                     |
+| `verified_feature`                                | HEAD and spec digest recorded by final acceptance; delivery must match both.                                                        |
+| `attempts`                                        | Repair passes spent per scope (`task:<id>`, `slice:<id>`, `feature`, `spec`).                                                       |
+| `in_flight`                                       | The outstanding attempt (below).                                                                                                    |
+| `checkpoints`                                     | Accepted tasks with their HEAD.                                                                                                     |
+| `question`, `answers`                             | Pending question (spec loop or exhausted repair budget) and recorded answers.                                                       |
+| `exhausted`                                       | `{scope, boundary, feedback}` of a repair budget that ran out; cleared by `resume`.                                                 |
+| `feedback`                                        | Repair feedback carried into the next producer brief.                                                                               |
+| `rejections`                                      | Per-role rejection reasons since the last accepted result.                                                                          |
+| `transient_failures`                              | Consecutive transient infrastructure failures.                                                                                      |
+| `final_pass`                                      | The scheduled repair is its scope's last pass; its producer runs on Opus.                                                           |
+| `rereview`                                        | `{boundary, base, claims}` for a repair's scoped re-review.                                                                         |
+| `claims`, `confirmed_claims`, `after_confirm`     | Review claims awaiting confirmation, confirmed blockers, and the review boundary (also the boundary a scheduled repair returns to). |
+| `candidate_satisfied`                             | The current task was reported already satisfied and is being verified.                                                              |
+| `repaired_spec`                                   | A spec revision awaiting review.                                                                                                    |
+| `delivery`                                        | `pr_number`, `head_sha`, `url`, `outcome` (`merged`, `no-change`, `review`).                                                        |
+| `audit`                                           | Append-only events: `at`, `event`, `stage`, `head_sha`, `details`.                                                                  |
 
 ## Stages
 
@@ -134,6 +135,16 @@ claims are dropped.
 While `question` is set, `resume` requires `--answer`; the answer is appended to
 `answers` and the question is cleared.
 
+When a scope's repair passes run out, the run parks (`producer`, or `spec` for the
+spec scope) with `exhausted` and a `question`. `resume --answer <guidance>` grants
+one pass: the scope's count drops to two and the recorded repair is scheduled as
+its final pass, so another failure parks and asks again. When the park happened
+while confirming review claims (stage `confirm`), `resume --answer <reason> --accept`
+instead accepts the remaining confirmed claims and continues past that review.
+`--accept` is refused anywhere else. Both choices are audited (`repair pass granted`,
+`residual claims accepted`). A run parked by rc.15 or earlier has no `exhausted`
+record; cancel and rerun it.
+
 If a review snapshot was modified, the attempt is retired and a fresh one with a
 new snapshot is issued.
 
@@ -149,7 +160,8 @@ it carries `models: {<producer role>: "opus"}` and audits `model escalated`. The
 flag clears when that producer's result is recorded.
 
 An accepted spec revision resumes at the first unaccepted task with `claims`,
-`confirmed_claims`, `rereview` and `candidate_satisfied` cleared. When the current
+`confirmed_claims`, `rereview` and `candidate_satisfied` cleared. When the last
+accepted task ended its slice, it returns to `slice-check` instead. When the current
 task had not been accepted, `task_base_sha` returns to the last accepted
 checkpoint (`accepted_sha`), so commits made before the repair are judged with the
 restarted task instead of forming its baseline.

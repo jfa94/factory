@@ -650,6 +650,14 @@ So E2 substitutes the placeholder to the resolved absolute path at `factory auto
 - Higher bar on reviewer reliability and recovery automation: every disagreement or failure the system cannot resolve is a gap to close in the agents/scripts, not a supported off-ramp.
 - Until the crutches are retired, a Run can still stop for a human in those two cases. This is accepted as interim, and should be tracked as debt against the autonomy goal rather than relied upon.
 
+**Amendment (2026-11-26, v2.0.0-rc.16 - operator choices at an exhausted repair budget).** The
+budget is unchanged: three repair passes per task, slice, feature and spec scope. When a scope
+runs out, the run parks with the boundary, its feedback (`exhausted`) and a question. The
+operator either grants one more pass with `resume --answer <guidance>`, or, at a task, slice or
+feature review, accepts the remaining confirmed claims with `resume --answer <reason> --accept`.
+Both are audited. Before this, an exhausted review dropped its claims and boundary, so the park
+could not be resumed.
+
 ---
 
 ## Decision 20: Objective Ranking — Quality Maximised Under an Autonomy Constraint

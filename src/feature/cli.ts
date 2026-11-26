@@ -26,7 +26,7 @@ factory spec resolve|gate|store --issue <n>
 factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
 factory next-action --run <id> --driver <session>
 factory run stop --run <id>
-factory resume --run <id> [--answer <text>] [--recover] [--ship live|no-ship]
+factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship]
 factory run cancel --run <id>
 factory state --run <id> [--ledger]
 factory state --list
@@ -36,6 +36,8 @@ Each execute envelope carries "prompts" (one two-line prompt per role, naming th
 brief) and "staged" (per-role result paths); write each agent's reply verbatim to its
 staged path and next-action consumes them. --recover, after the previous agent has stopped,
 consumes a complete staged result, redispatches missing roles, or retires the attempt.
+At exhausted repair passes, resume --answer grants one more pass; at a review, adding
+--accept accepts the remaining confirmed claims instead.
 Submitting the feature acceptance result pushes and opens the PR in the same call;
 --local parks the verified feature before any remote write until resume --ship.
 Legacy runs are preserved but cannot execute. One active feature run per repository.
@@ -65,14 +67,14 @@ export function featureCommand(name: string): Subcommand {
                     : name === 'debug'
                       ? ['base', 'repo', 'run-id', 'ignore-quota']
                       : name === 'resume'
-                        ? ['run', 'answer', 'recover', 'ship']
+                        ? ['run', 'answer', 'accept', 'recover', 'ship']
                         : name === 'next-action'
                           ? ['run', 'driver']
                           : name === 'state'
                             ? ['run', 'list', 'ledger']
                             : ['run']
             const args = parseArgs(argv, {
-                booleans: ['no-ship', 'local', 'e2e', 'ignore-quota', 'recover', 'list', 'ledger'],
+                booleans: ['no-ship', 'local', 'e2e', 'ignore-quota', 'recover', 'accept', 'list', 'ledger'],
                 allowed,
             })
             if (
@@ -226,6 +228,7 @@ export function featureCommand(name: string): Subcommand {
                         ...(args.has('answer') ? {answer: args.requireFlag('answer')} : {}),
                         ...(args.has('ship') ? {ship: shipAuthorization(args.requireFlag('ship'))} : {}),
                         recover: args.has('recover'),
+                        accept: args.has('accept'),
                     })
                 )
                 return EXIT.OK

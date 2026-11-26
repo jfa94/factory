@@ -8245,7 +8245,13 @@ var FeatureRunSchema = external_exports.object({
   }).optional(),
   claims: external_exports.array(ClaimSchema),
   confirmed_claims: external_exports.array(ClaimSchema).default([]),
+  /**
+   * Review boundary while its claims are confirmed (stage `confirm`), and the boundary a
+   * scheduled repair returns to once its producer finishes.
+   */
   after_confirm: StageSchema.optional(),
+  /** The boundary whose repair passes ran out; `resume --answer` grants or accepts from it. */
+  exhausted: external_exports.object({ scope: external_exports.string(), boundary: StageSchema, feedback: external_exports.array(external_exports.string()) }).optional(),
   candidate_satisfied: external_exports.boolean(),
   repaired_spec: FeatureSpecSchema.optional(),
   delivery: external_exports.object({
@@ -11477,6 +11483,7 @@ var PRODUCERS = ["tests", "implement", "docs", "e2e-author", "spec-repair"];
 var REISSUES = 2;
 var BLOCKED = "agent reported blocked:";
 var TRANSIENT_LIMIT = 5;
+var KEPT = "the staged result is kept; fix the cause and run `resume --recover` again, or cancel the run";
 var FeatureEngine = class {
   constructor(store, runtime) {
     this.store = store;
@@ -11700,7 +11707,16 @@ var FeatureEngine = class {
       if (options.cancel === true) {
         run4.status = "cancelled";
         this.audit(run4, "cancelled; branch and work preserved", {});
+        retired = run4.in_flight;
         return;
+      }
+      if (options.accept === true) {
+        if (options.answer === void 0) {
+          throw new Error("--accept requires --answer <reason>");
+        }
+        if (run4.exhausted === void 0 || run4.stage !== "confirm") {
+          throw new Error("accept applies only to a review whose repair passes are exhausted");
+        }
       }
       if (options.ship !== void 0) {
         if (run4.ship_mode !== "local") {
@@ -11724,53 +11740,34 @@ var FeatureEngine = class {
       } else if (run4.question !== void 0) {
         throw new Error(`answer required: ${run4.question}`);
       }
+      if (run4.exhausted !== void 0 && options.answer !== void 0) {
+        const { scope, boundary, feedback } = run4.exhausted;
+        delete run4.exhausted;
+        if (options.accept === true) {
+          this.audit(run4, "residual claims accepted", { boundary, claims: feedback, answer: options.answer });
+          run4.feedback = [];
+          await this.reviewPassed(run4, boundary);
+        } else {
+          this.audit(run4, "repair pass granted", { scope, boundary, answer: options.answer });
+          run4.attempts[scope] = REPAIR_PASSES - 1;
+          this.repair(run4, boundary, feedback);
+        }
+      }
       if (run4.in_flight) {
-        if (options.recover !== true) {
-          throw new Error("attempt still leased; stop its agent, then resume --recover");
-        }
         const attempt2 = run4.in_flight;
-        let staged;
-        try {
-          staged = await this.store.staged(id, attempt2);
-        } catch (error) {
-          staged = error instanceof Error ? error : new Error(String(error));
-        }
-        if (!(staged instanceof Error) && "missing" in staged) {
-          if (staged.missing.length < attempt2.roles.length) {
-            attempt2.redispatch = staged.missing;
-            this.audit(run4, "partial result retained; missing roles redispatched", {
-              attempt: attempt2.id,
-              missing: staged.missing
-            });
-          } else {
-            this.audit(run4, "interrupted attempt retired; work retained", attempt2);
-            delete run4.in_flight;
-            retired = attempt2;
+        if (options.recover !== true) {
+          const present = await this.store.stagedPresent(id, attempt2);
+          if (!attempt2.roles.every((role) => present.includes(role))) {
+            throw new Error("attempt still leased; stop its agent, then resume --recover");
           }
         } else {
-          const recovered = structuredClone(run4);
-          recovered.status = "running";
-          delete recovered.stop_reason;
-          try {
-            if (staged instanceof Error) {
-              throw staged;
-            }
-            await this.accept(recovered, staged.result);
-            run4 = recovered;
-            retired = attempt2;
-            this.audit(run4, "durable result recovered", attempt2.id);
+          const recovered = await this.recover(run4, attempt2);
+          retired = recovered.retired;
+          if (recovered.accepted) {
+            run4 = recovered.run;
             if (run4.status === "parked") {
               return run4;
             }
-          } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
-            this.audit(run4, "invalid durable result retired; evidence and work retained", {
-              attempt: attempt2,
-              reason
-            });
-            run4.feedback = [...run4.feedback, `Previous result rejected: ${reason}`];
-            delete run4.in_flight;
-            retired = attempt2;
           }
         }
       }
@@ -11793,6 +11790,52 @@ var FeatureEngine = class {
       }
       return run4;
     });
+  }
+  /** Consume, partially redispatch or retire a stopped agent's attempt. */
+  async recover(run4, attempt) {
+    const staged = await this.store.staged(run4.run_id, attempt).catch((error) => {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; ${KEPT}`);
+    });
+    if ("missing" in staged) {
+      const invalid = Object.entries(staged.invalid);
+      if (invalid.length) {
+        const reason = invalid.map(([role, why]) => `${role}: ${why}`).join("; ");
+        this.audit(run4, "invalid durable result retired; evidence and work retained", { attempt, reason });
+        run4.feedback = [...run4.feedback, `Previous result rejected: ${reason}`];
+        delete run4.in_flight;
+        return { run: run4, retired: attempt, accepted: false };
+      }
+      if (staged.missing.length < attempt.roles.length) {
+        attempt.redispatch = staged.missing;
+        this.audit(run4, "partial result retained; missing roles redispatched", {
+          attempt: attempt.id,
+          missing: staged.missing
+        });
+        return { run: run4, accepted: false };
+      }
+      this.audit(run4, "interrupted attempt retired; work retained", attempt);
+      delete run4.in_flight;
+      return { run: run4, retired: attempt, accepted: false };
+    }
+    const recovered = structuredClone(run4);
+    recovered.status = "running";
+    delete recovered.stop_reason;
+    try {
+      await this.accept(recovered, staged.result);
+    } catch (error) {
+      if (!(error instanceof ResultRejected)) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)}; ${KEPT}`);
+      }
+      this.audit(run4, "invalid durable result retired; evidence and work retained", {
+        attempt,
+        reason: error.message
+      });
+      run4.feedback = [...run4.feedback, `Previous result rejected: ${error.message}`];
+      delete run4.in_flight;
+      return { run: run4, retired: attempt, accepted: false };
+    }
+    this.audit(recovered, "durable result recovered", attempt.id);
+    return { run: recovered, retired: attempt, accepted: true };
   }
   async mutate(id, fn) {
     const initial = await this.store.read(id);
@@ -11872,6 +11915,11 @@ var FeatureEngine = class {
     const used = run4.attempts[scope] ?? 0;
     run4.feedback = feedback;
     if (used >= REPAIR_PASSES) {
+      run4.exhausted = { scope, boundary, feedback };
+      run4.question = [
+        `${scope}: repair passes exhausted. Run resume --answer <guidance> to grant one more pass`,
+        ...run4.stage === "confirm" ? ["or resume --answer <reason> --accept to accept the remaining confirmed claims"] : []
+      ].join(", ");
       this.park(
         run4,
         scope === "spec" ? "spec" : "producer",
@@ -11886,7 +11934,8 @@ var FeatureEngine = class {
       delete run4.final_pass;
     }
     run4.after_confirm = boundary;
-    run4.stage = scope === "spec" ? "spec-repair" : "implement";
+    run4.stage = scope === "spec" ? "spec-repair" : boundary === "tests" ? "tests" : "implement";
+    delete run4.wait_since;
     this.audit(run4, "repair scheduled", { scope, pass: used + 1, feedback });
   }
   /** Scope the next review at `boundary` to the repair; a repeat repair keeps the first base so the diff spans every round. */
@@ -12033,6 +12082,13 @@ var FeatureEngine = class {
       return;
     }
     if (result.status === "already-satisfied") {
+      const task = this.task(run4);
+      if (run4.checkpoints.some((checkpoint) => checkpoint.task_id === task.task_id)) {
+        throw new ResultRejected(
+          attempt.roles,
+          "already-satisfied applies only to an unaccepted task; this repair is for an accepted slice or feature"
+        );
+      }
       if (run4.stage !== "tests" && (run4.stage !== "implement" || head !== run4.task_base_sha)) {
         throw new ResultRejected(attempt.roles, "already-satisfied requires an unchanged task checkpoint");
       }
@@ -12054,9 +12110,6 @@ var FeatureEngine = class {
             "test-writer must commit task tests that demonstrably fail by assertion, or by importing a declared task module absent at the task base",
             ...red.details
           ]);
-          if (run4.status !== "parked") {
-            run4.stage = "tests";
-          }
         } else {
           this.audit(run4, "red observed", { kind: red.red, details: red.details });
           run4.stage = "implement";
@@ -12216,12 +12269,21 @@ var FeatureEngine = class {
         run4.spec = run4.repaired_spec;
         run4.spec_digest = digest(run4.spec);
         delete run4.repaired_spec;
-        run4.task_base_sha = run4.checkpoints.length <= run4.task_index ? run4.accepted_sha : head;
-        run4.task_index = run4.checkpoints.length;
         run4.claims = [];
         run4.confirmed_claims = [];
         run4.candidate_satisfied = false;
         delete run4.rereview;
+        delete run4.after_confirm;
+        {
+          const last = run4.spec.tasks[run4.checkpoints.length - 1];
+          const next = run4.spec.tasks[run4.checkpoints.length];
+          if (run4.checkpoints.length > run4.task_index && next?.slice_id !== last?.slice_id) {
+            run4.stage = "slice-check";
+            break;
+          }
+        }
+        run4.task_base_sha = run4.checkpoints.length <= run4.task_index ? run4.accepted_sha : head;
+        run4.task_index = run4.checkpoints.length;
         run4.stage = run4.task_index >= run4.spec.tasks.length ? "docs" : "tests";
         break;
       case "prepare":
@@ -13531,7 +13593,7 @@ factory spec resolve|gate|store --issue <n>
 factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
 factory next-action --run <id> --driver <session>
 factory run stop --run <id>
-factory resume --run <id> [--answer <text>] [--recover] [--ship live|no-ship]
+factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship]
 factory run cancel --run <id>
 factory state --run <id> [--ledger]
 factory state --list
@@ -13541,6 +13603,8 @@ Each execute envelope carries "prompts" (one two-line prompt per role, naming th
 brief) and "staged" (per-role result paths); write each agent's reply verbatim to its
 staged path and next-action consumes them. --recover, after the previous agent has stopped,
 consumes a complete staged result, redispatches missing roles, or retires the attempt.
+At exhausted repair passes, resume --answer grants one more pass; at a review, adding
+--accept accepts the remaining confirmed claims instead.
 Submitting the feature acceptance result pushes and opens the PR in the same call;
 --local parks the verified feature before any remote write until resume --ship.
 Legacy runs are preserved but cannot execute. One active feature run per repository.
@@ -13561,9 +13625,9 @@ function featureCommand(name) {
   return {
     describe: `Feature ${name} (v2)`,
     run: withUsageGuard(`factory ${name}`, async (argv) => {
-      const allowed = name === "run" && argv[0] === "create" ? ["issue", "repo", "run-id", "no-ship", "local", "e2e", "ignore-quota"] : name === "debug" ? ["base", "repo", "run-id", "ignore-quota"] : name === "resume" ? ["run", "answer", "recover", "ship"] : name === "next-action" ? ["run", "driver"] : name === "state" ? ["run", "list", "ledger"] : ["run"];
+      const allowed = name === "run" && argv[0] === "create" ? ["issue", "repo", "run-id", "no-ship", "local", "e2e", "ignore-quota"] : name === "debug" ? ["base", "repo", "run-id", "ignore-quota"] : name === "resume" ? ["run", "answer", "accept", "recover", "ship"] : name === "next-action" ? ["run", "driver"] : name === "state" ? ["run", "list", "ledger"] : ["run"];
       const args = parseArgs(argv, {
-        booleans: ["no-ship", "local", "e2e", "ignore-quota", "recover", "list", "ledger"],
+        booleans: ["no-ship", "local", "e2e", "ignore-quota", "recover", "accept", "list", "ledger"],
         allowed
       });
       if (name === "run" && !["create", "stop", "cancel"].includes(args.positionals[0] ?? "") && args.positionals.length > 0) {
@@ -13704,7 +13768,8 @@ function featureCommand(name) {
           await engine.resume(id, {
             ...args.has("answer") ? { answer: args.requireFlag("answer") } : {},
             ...args.has("ship") ? { ship: shipAuthorization(args.requireFlag("ship")) } : {},
-            recover: args.has("recover")
+            recover: args.has("recover"),
+            accept: args.has("accept")
           })
         );
         return EXIT.OK;

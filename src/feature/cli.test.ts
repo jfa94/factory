@@ -203,6 +203,7 @@ describe('v2 CLI contract', () => {
         expect(await new FeatureStore(dataDir).read('local')).toMatchObject({ship_mode: 'local'})
         expect(await call('resume', '--run', 'local', '--ship', 'merge')).toBe(2)
         expect(await call('resume', '--run', 'local', '--ship', 'live')).toBe(0)
+        await expect(call('resume', '--run', 'local', '--accept')).rejects.toThrow('--accept requires --answer')
         expect(await new FeatureStore(dataDir).read('local')).toMatchObject({ship_mode: 'live'})
     })
     it('creates a debug review from a committed diff without authorizing merge', async () => {

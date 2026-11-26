@@ -112,12 +112,16 @@ delete branches, change protection, or edit engine state.
 
 Inspect `factory state --run <id> --ledger`. Resume with
 `factory resume --run <id>`, supplying `--answer <text>` for a pending question.
-Answers remain in the ledger and every later brief.
+Answers remain in the ledger and every later brief. At exhausted repair passes,
+`--answer <guidance>` grants one more pass; at a review, `--answer <reason> --accept`
+accepts the remaining confirmed claims. Only the user chooses `--accept`.
 
 If a dispatched agent was interrupted, first establish that it has stopped, then
 use `factory resume --run <id> --recover`. Recovery consumes a complete staged
 result, keeps a partial review panel and re-issues only its missing roles on the
-same attempt, or retires the attempt while retaining work. A new session may
+same attempt, or retires the attempt while retaining work. If recovery fails for
+any reason other than a rejected result, the staged result is kept; report the
+error and do not retry in a loop. A new session may
 consume an older attempt's staged files with its own driver identity; writing a
 finished agent's output to its original attempt path is not relabeling. Never
 move a result to another attempt's path.

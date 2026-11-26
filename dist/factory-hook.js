@@ -7077,7 +7077,13 @@ var FeatureRunSchema = external_exports.object({
   }).optional(),
   claims: external_exports.array(ClaimSchema),
   confirmed_claims: external_exports.array(ClaimSchema).default([]),
+  /**
+   * Review boundary while its claims are confirmed (stage `confirm`), and the boundary a
+   * scheduled repair returns to once its producer finishes.
+   */
   after_confirm: StageSchema.optional(),
+  /** The boundary whose repair passes ran out; `resume --answer` grants or accepts from it. */
+  exhausted: external_exports.object({ scope: external_exports.string(), boundary: StageSchema, feedback: external_exports.array(external_exports.string()) }).optional(),
   candidate_satisfied: external_exports.boolean(),
   repaired_spec: FeatureSpecSchema.optional(),
   delivery: external_exports.object({

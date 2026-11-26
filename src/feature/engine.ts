@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {join} from 'node:path'
-import {type FeatureStore, type Staged} from './store.js'
+import {type FeatureStore} from './store.js'
 import {ResultRejected, TransientFailure, type FeatureRuntime} from './ports.js'
 import {
     VERSION,
@@ -26,6 +26,7 @@ const PRODUCERS: readonly Stage[] = ['tests', 'implement', 'docs', 'e2e-author',
 const REISSUES = 2
 const BLOCKED = 'agent reported blocked:'
 const TRANSIENT_LIMIT = 5
+const KEPT = 'the staged result is kept; fix the cause and run `resume --recover` again, or cancel the run'
 
 export class FeatureEngine {
     constructor(
@@ -268,7 +269,13 @@ export class FeatureEngine {
 
     async resume(
         id: string,
-        options: {answer?: string; recover?: boolean; cancel?: boolean; ship?: 'live' | 'no-ship'} = {}
+        options: {
+            answer?: string
+            accept?: boolean
+            recover?: boolean
+            cancel?: boolean
+            ship?: 'live' | 'no-ship'
+        } = {}
     ): Promise<FeatureRun> {
         let retired: Attempt | undefined
         const resumed = await this.mutate(id, async (initial) => {
@@ -279,7 +286,16 @@ export class FeatureEngine {
             if (options.cancel === true) {
                 run.status = 'cancelled'
                 this.audit(run, 'cancelled; branch and work preserved', {})
+                retired = run.in_flight
                 return
+            }
+            if (options.accept === true) {
+                if (options.answer === undefined) {
+                    throw new Error('--accept requires --answer <reason>')
+                }
+                if (run.exhausted === undefined || run.stage !== 'confirm') {
+                    throw new Error('accept applies only to a review whose repair passes are exhausted')
+                }
             }
             if (options.ship !== undefined) {
                 if (run.ship_mode !== 'local') {
@@ -303,54 +319,35 @@ export class FeatureEngine {
             } else if (run.question !== undefined) {
                 throw new Error(`answer required: ${run.question}`)
             }
+            if (run.exhausted !== undefined && options.answer !== undefined) {
+                const {scope, boundary, feedback} = run.exhausted
+                delete run.exhausted
+                if (options.accept === true) {
+                    this.audit(run, 'residual claims accepted', {boundary, claims: feedback, answer: options.answer})
+                    run.feedback = []
+                    await this.reviewPassed(run, boundary)
+                } else {
+                    this.audit(run, 'repair pass granted', {scope, boundary, answer: options.answer})
+                    run.attempts[scope] = REPAIR_PASSES - 1
+                    this.repair(run, boundary, feedback)
+                }
+            }
             if (run.in_flight) {
-                if (options.recover !== true) {
-                    throw new Error('attempt still leased; stop its agent, then resume --recover')
-                }
                 const attempt = run.in_flight
-                let staged: Staged | Error
-                try {
-                    staged = await this.store.staged(id, attempt)
-                } catch (error) {
-                    staged = error instanceof Error ? error : new Error(String(error))
-                }
-                if (!(staged instanceof Error) && 'missing' in staged) {
-                    if (staged.missing.length < attempt.roles.length) {
-                        // Same attempt, same snapshot: only the missing roles run again.
-                        attempt.redispatch = staged.missing
-                        this.audit(run, 'partial result retained; missing roles redispatched', {
-                            attempt: attempt.id,
-                            missing: staged.missing,
-                        })
-                    } else {
-                        this.audit(run, 'interrupted attempt retired; work retained', attempt)
-                        delete run.in_flight
-                        retired = attempt
+                if (options.recover !== true) {
+                    // Every role finished: the next advance consumes the staged results as usual.
+                    const present = await this.store.stagedPresent(id, attempt)
+                    if (!attempt.roles.every((role) => present.includes(role))) {
+                        throw new Error('attempt still leased; stop its agent, then resume --recover')
                     }
                 } else {
-                    const recovered = structuredClone(run)
-                    recovered.status = 'running'
-                    delete recovered.stop_reason
-                    try {
-                        if (staged instanceof Error) {
-                            throw staged
-                        }
-                        await this.accept(recovered, staged.result)
-                        run = recovered
-                        retired = attempt
-                        this.audit(run, 'durable result recovered', attempt.id)
+                    const recovered = await this.recover(run, attempt)
+                    retired = recovered.retired
+                    if (recovered.accepted) {
+                        run = recovered.run
                         if (run.status === 'parked') {
                             return run
                         }
-                    } catch (error) {
-                        const reason = error instanceof Error ? error.message : String(error)
-                        this.audit(run, 'invalid durable result retired; evidence and work retained', {
-                            attempt,
-                            reason,
-                        })
-                        run.feedback = [...run.feedback, `Previous result rejected: ${reason}`]
-                        delete run.in_flight
-                        retired = attempt
                     }
                 }
             }
@@ -374,6 +371,57 @@ export class FeatureEngine {
             }
             return run
         })
+    }
+
+    /** Consume, partially redispatch or retire a stopped agent's attempt. */
+    private async recover(
+        run: FeatureRun,
+        attempt: Attempt
+    ): Promise<{run: FeatureRun; retired?: Attempt; accepted: boolean}> {
+        const staged = await this.store.staged(run.run_id, attempt).catch((error: unknown) => {
+            throw new Error(`${error instanceof Error ? error.message : String(error)}; ${KEPT}`)
+        })
+        if ('missing' in staged) {
+            const invalid = Object.entries(staged.invalid)
+            if (invalid.length) {
+                const reason = invalid.map(([role, why]) => `${role}: ${why}`).join('; ')
+                this.audit(run, 'invalid durable result retired; evidence and work retained', {attempt, reason})
+                run.feedback = [...run.feedback, `Previous result rejected: ${reason}`]
+                delete run.in_flight
+                return {run, retired: attempt, accepted: false}
+            }
+            if (staged.missing.length < attempt.roles.length) {
+                // Same attempt, same snapshot: only the missing roles run again.
+                attempt.redispatch = staged.missing
+                this.audit(run, 'partial result retained; missing roles redispatched', {
+                    attempt: attempt.id,
+                    missing: staged.missing,
+                })
+                return {run, accepted: false}
+            }
+            this.audit(run, 'interrupted attempt retired; work retained', attempt)
+            delete run.in_flight
+            return {run, retired: attempt, accepted: false}
+        }
+        const recovered = structuredClone(run)
+        recovered.status = 'running'
+        delete recovered.stop_reason
+        try {
+            await this.accept(recovered, staged.result)
+        } catch (error) {
+            if (!(error instanceof ResultRejected)) {
+                throw new Error(`${error instanceof Error ? error.message : String(error)}; ${KEPT}`)
+            }
+            this.audit(run, 'invalid durable result retired; evidence and work retained', {
+                attempt,
+                reason: error.message,
+            })
+            run.feedback = [...run.feedback, `Previous result rejected: ${error.message}`]
+            delete run.in_flight
+            return {run, retired: attempt, accepted: false}
+        }
+        this.audit(recovered, 'durable result recovered', attempt.id)
+        return {run: recovered, retired: attempt, accepted: true}
     }
 
     private async mutate(
@@ -471,6 +519,13 @@ export class FeatureEngine {
         const used = run.attempts[scope] ?? 0
         run.feedback = feedback
         if (used >= REPAIR_PASSES) {
+            run.exhausted = {scope, boundary, feedback}
+            run.question = [
+                `${scope}: repair passes exhausted. Run resume --answer <guidance> to grant one more pass`,
+                ...(run.stage === 'confirm'
+                    ? ['or resume --answer <reason> --accept to accept the remaining confirmed claims']
+                    : []),
+            ].join(', ')
             this.park(
                 run,
                 scope === 'spec' ? 'spec' : 'producer',
@@ -485,7 +540,9 @@ export class FeatureEngine {
             delete run.final_pass
         }
         run.after_confirm = boundary
-        run.stage = scope === 'spec' ? 'spec-repair' : 'implement'
+        run.stage = scope === 'spec' ? 'spec-repair' : boundary === 'tests' ? 'tests' : 'implement'
+        // A repair restarts the delivery clock.
+        delete run.wait_since
         this.audit(run, 'repair scheduled', {scope, pass: used + 1, feedback})
     }
 
@@ -657,6 +714,13 @@ export class FeatureEngine {
             return
         }
         if (result.status === 'already-satisfied') {
+            const task = this.task(run)
+            if (run.checkpoints.some((checkpoint) => checkpoint.task_id === task.task_id)) {
+                throw new ResultRejected(
+                    attempt.roles,
+                    'already-satisfied applies only to an unaccepted task; this repair is for an accepted slice or feature'
+                )
+            }
             // The tests stage may commit passing tests that pin already-delivered behavior before
             // reporting; implement must leave the task checkpoint untouched.
             if (run.stage !== 'tests' && (run.stage !== 'implement' || head !== run.task_base_sha)) {
@@ -683,9 +747,6 @@ export class FeatureEngine {
                         'test-writer must commit task tests that demonstrably fail by assertion, or by importing a declared task module absent at the task base',
                         ...red.details,
                     ])
-                    if (run.status !== 'parked') {
-                        run.stage = 'tests'
-                    }
                 } else {
                     this.audit(run, 'red observed', {kind: red.red, details: red.details})
                     run.stage = 'implement'
@@ -863,14 +924,24 @@ export class FeatureEngine {
                 run.spec = run.repaired_spec
                 run.spec_digest = digest(run.spec)
                 delete run.repaired_spec
-                // A task halted mid-way keeps its commits; its restart ranges from the last accepted
-                // checkpoint so the halted RED tests are repaired forward, not run as a failing baseline.
-                run.task_base_sha = run.checkpoints.length <= run.task_index ? run.accepted_sha : head
-                run.task_index = run.checkpoints.length
                 run.claims = []
                 run.confirmed_claims = []
                 run.candidate_satisfied = false
                 delete run.rereview
+                delete run.after_confirm
+                {
+                    // A defect raised at a slice boundary returns there when the slice is still complete.
+                    const last = run.spec.tasks[run.checkpoints.length - 1]
+                    const next = run.spec.tasks[run.checkpoints.length]
+                    if (run.checkpoints.length > run.task_index && next?.slice_id !== last?.slice_id) {
+                        run.stage = 'slice-check'
+                        break
+                    }
+                }
+                // A task halted mid-way keeps its commits; its restart ranges from the last accepted
+                // checkpoint so the halted RED tests are repaired forward, not run as a failing baseline.
+                run.task_base_sha = run.checkpoints.length <= run.task_index ? run.accepted_sha : head
+                run.task_index = run.checkpoints.length
                 run.stage = run.task_index >= run.spec.tasks.length ? 'docs' : 'tests'
                 break
             case 'prepare':

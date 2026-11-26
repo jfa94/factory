@@ -85,6 +85,8 @@ Acceptance evaluation is independent, covers every requested ID, and sees all
 criteria. Producer claims and unrelated green tests cannot establish acceptance.
 
 Execution has three repair passes per boundary; spec generation has five revisions.
+An exhausted boundary parks with a question: `resume --answer` grants one more pass,
+and at a review `--answer <reason> --accept` accepts the remaining confirmed claims.
 The producer dispatch of a boundary's final repair pass runs on Opus; the attempt
 records the override, re-issues keep it, and the ledger audits it.
 

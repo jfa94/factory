@@ -180,7 +180,13 @@ export const FeatureRunSchema = z
             .optional(),
         claims: z.array(ClaimSchema),
         confirmed_claims: z.array(ClaimSchema).default([]),
+        /**
+         * Review boundary while its claims are confirmed (stage `confirm`), and the boundary a
+         * scheduled repair returns to once its producer finishes.
+         */
         after_confirm: StageSchema.optional(),
+        /** The boundary whose repair passes ran out; `resume --answer` grants or accepts from it. */
+        exhausted: z.object({scope: z.string(), boundary: StageSchema, feedback: z.array(z.string())}).optional(),
         candidate_satisfied: z.boolean(),
         repaired_spec: FeatureSpecSchema.optional(),
         delivery: z.object({

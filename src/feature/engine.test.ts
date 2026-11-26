@@ -2,6 +2,7 @@ import {appendFile, mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink} from
 import {dirname, isAbsolute, join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {afterEach, describe, expect, it} from 'vitest'
+import fc from 'fast-check'
 import {exec, execOrThrow, type ExecResult} from '../shared/exec.js'
 import {at} from '../shared/assert.js'
 import {decideFeatureGuard, decideFeatureStop} from '../hooks/feature-guards.js'
@@ -1269,5 +1270,303 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         await git(run.worktree, 'fetch', 'origin')
         await git(run.worktree, 'merge', '--no-edit', 'origin/develop')
         expect(await f.runtime.featureBase(run)).toBe(upstream)
+    })
+})
+
+const CLAIM = {
+    severity: 'important' as const,
+    file: 'value.js',
+    line: 1,
+    quote: 'export const value = 1',
+    claim: 'The value must be two',
+}
+
+/** Drive the first task to task-review with its budget spent, then confirm one claim so repair exhausts. */
+async function exhaustAtTaskReview(f: Fixture): Promise<FeatureAction> {
+    const review = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+    const run = await f.store.read('run')
+    run.attempts['task:first'] = 3
+    await f.store.write(run)
+    return confirmClaim(f, review)
+}
+
+async function confirmClaim(f: Fixture, review: FeatureAction): Promise<FeatureAction> {
+    const confirm = executing(
+        await submit(
+            f,
+            result(review, {
+                reviews: [{reviewer: 'quality-reviewer', claims: [{...CLAIM, id: 'x', reviewer: 'quality-reviewer'}]}],
+            })
+        ),
+        'confirm'
+    )
+    const id = at((await f.store.read('run')).claims, 0).id
+    return submit(f, result(confirm, {confirmations: [{id, confirmed: true, evidence: 'value.js exports one'}]}))
+}
+
+describe('exhausted repair passes (decision 5)', {timeout: 60_000}, () => {
+    it('records the exhausted boundary and asks how to continue', async () => {
+        const f = await fixture()
+        expect(await exhaustAtTaskReview(f)).toMatchObject({kind: 'park'})
+        const run = await f.store.read('run')
+        expect(run.exhausted).toEqual({
+            scope: 'task:first',
+            boundary: 'task-review',
+            feedback: ['value.js:1: The value must be two'],
+        })
+        expect(run.question).toContain('resume --answer <guidance>')
+        expect(run.question).toContain('--accept')
+        await expect(f.engine.resume('run')).rejects.toThrow('answer required')
+    })
+
+    it('grants one final pass that can pass the review', async () => {
+        const f = await fixture()
+        await exhaustAtTaskReview(f)
+        await f.engine.resume('run', {answer: 'Return two'})
+        let run = await f.store.read('run')
+        expect(run).toMatchObject({stage: 'implement', final_pass: true, attempts: {'task:first': 3}})
+        expect(run.exhausted).toBeUndefined()
+        expect(run.audit.some((row) => row.event === 'repair pass granted')).toBe(true)
+        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        expect(await readBrief(action)).toContain('Return two')
+        await commit(action.attempt.worktree, {'value.js': 'export const value = 2\n'}, '[first] value 2')
+        await respond(f, executing(await submit(f, result(action)), 'task-review'))
+        run = await f.store.read('run')
+        expect(run.checkpoints.map((row) => row.task_id)).toEqual(['first'])
+    })
+
+    it('parks again with a new question when the granted pass fails review', async () => {
+        const f = await fixture()
+        await exhaustAtTaskReview(f)
+        await f.engine.resume('run', {answer: 'Return two'})
+        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        await commit(action.attempt.worktree, {'value.js': 'export const value = 1\n// still one\n'}, '[first] retry')
+        const review = executing(await submit(f, result(action)), 'task-review')
+        expect(await confirmClaim(f, review)).toMatchObject({kind: 'park'})
+        const run = await f.store.read('run')
+        expect(run.attempts['task:first']).toBe(3)
+        expect(run.exhausted?.boundary).toBe('task-review')
+        expect(run.question).toContain('--accept')
+    })
+
+    it('accepts the remaining confirmed claims and continues past the review', async () => {
+        const f = await fixture()
+        await exhaustAtTaskReview(f)
+        await f.engine.resume('run', {answer: 'Good enough for now', accept: true})
+        const run = await f.store.read('run')
+        expect(run.checkpoints.map((row) => row.task_id)).toEqual(['first'])
+        expect(run.stage).toBe('slice-check')
+        expect(run.feedback).toEqual([])
+        expect(run.audit.find((row) => row.event === 'residual claims accepted')?.details).toEqual({
+            boundary: 'task-review',
+            claims: ['value.js:1: The value must be two'],
+            answer: 'Good enough for now',
+        })
+    })
+
+    it('refuses --accept outside an exhausted review and leaves the run file untouched', async () => {
+        const f = await fixture()
+        f.runtime.checks = () => Promise.resolve({passed: false, observed: 1, details: ['type error']})
+        let action = await f.engine.advance('run', 'driver')
+        for (let pass = 0; pass < 4; pass++) {
+            const attempt = executing(action, 'implement').attempt
+            await commit(attempt.worktree, {'value.js': `export const value = ${pass + 1}\n`}, `[first] pass ${pass}`)
+            action = await submit(f, result(action))
+        }
+        expect(action).toMatchObject({kind: 'park'})
+        const run = await f.store.read('run')
+        expect(run.exhausted?.boundary).toBe('task-check')
+        expect(run.question).not.toContain('--accept')
+        const file = join(f.store.dir('run'), 'state.json')
+        const before = await readFile(file, 'utf8')
+        await expect(f.engine.resume('run', {answer: 'ship it', accept: true})).rejects.toThrow(
+            'accept applies only to a review whose repair passes are exhausted'
+        )
+        await expect(f.engine.resume('run', {accept: true})).rejects.toThrow('--accept requires --answer')
+        expect(await readFile(file, 'utf8')).toBe(before)
+    })
+
+    it('grants a spec-scope pass as one spec repair', async () => {
+        const f = await fixture()
+        const action = await f.engine.advance('run', 'driver')
+        const run = await f.store.read('run')
+        run.attempts.spec = 3
+        await f.store.write(run)
+        expect(await submit(f, result(action, {status: 'spec-defect', message: 'contradiction'}))).toMatchObject({
+            kind: 'park',
+        })
+        expect((await f.store.read('run')).exhausted).toMatchObject({scope: 'spec', boundary: 'spec-repair'})
+        await f.engine.resume('run', {answer: 'Prefer the PRD'})
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+            kind: 'execute',
+            attempt: {stage: 'spec-repair'},
+        })
+    })
+
+    it('keeps a granted candidate-acceptance pass task-scoped (E2)', async () => {
+        const f = await fixture()
+        let action = await f.engine.advance('run', 'driver')
+        action = await respond(f, action, true) // already-satisfied → task-check → task-review
+        action = executing(await respond(f, action), 'acceptance')
+        const run = await f.store.read('run')
+        run.attempts['task:first'] = 3
+        await f.store.write(run)
+        const acceptance = [{id: 'first:AC1', met: false, evidence: 'value is still zero'}]
+        expect(await submit(f, result(action, {acceptance}))).toMatchObject({kind: 'park'})
+        const parked = await f.store.read('run')
+        expect(parked.exhausted).toMatchObject({scope: 'task:first', boundary: 'task-review'})
+        expect(parked.question).not.toContain('--accept')
+        await expect(f.engine.resume('run', {answer: 'x', accept: true})).rejects.toThrow('accept applies only')
+        const granted = await f.engine.resume('run', {answer: 'Set the value'})
+        expect(granted).toMatchObject({stage: 'implement', attempts: {'task:first': 3}})
+        expect(granted.attempts.feature).toBeUndefined()
+    })
+
+    it('restarts the delivery clock when a repair is scheduled (E3)', async () => {
+        const f = await fixture()
+        const review = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+        const run = await f.store.read('run')
+        run.wait_since = '2026-01-01T00:00:00Z'
+        await f.store.write(run)
+        expect(await confirmClaim(f, review)).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        expect((await f.store.read('run')).wait_since).toBeUndefined()
+    })
+
+    it('keeps refusing --answer on an exhausted park written before the record existed', async () => {
+        const f = await fixture()
+        await exhaustAtTaskReview(f)
+        const run = await f.store.read('run')
+        delete run.exhausted
+        delete run.question
+        await f.store.write(run)
+        await expect(f.engine.resume('run', {answer: 'more'})).rejects.toThrow('answer requires a pending question')
+        expect((await f.engine.resume('run')).status).toBe('running')
+    })
+
+    it('never exceeds the budget and keeps exhausted parks answerable (property)', async () => {
+        const f = await fixture()
+        await exhaustAtTaskReview(f)
+        const parked = await f.store.read('run')
+        await fc.assert(
+            fc.asyncProperty(fc.boolean(), fc.integer({min: 0, max: 3}), async (accept, used) => {
+                const run = structuredClone(parked)
+                run.attempts['task:first'] = used
+                await f.store.write(run)
+                const resumed = await f.engine.resume('run', {answer: 'go', accept})
+                expect(resumed.attempts['task:first'] ?? 0).toBeLessThanOrEqual(3)
+                expect(resumed.exhausted).toBeUndefined()
+                expect(resumed.in_flight).toBeUndefined()
+                expect(resumed.status).toBe('running')
+            }),
+            {numRuns: 12}
+        )
+    })
+})
+
+describe('recovery keeps what it cannot judge (E5)', {timeout: 30_000}, () => {
+    it('rethrows an infrastructure error and keeps the staged result and the run', async () => {
+        const f = await fixture()
+        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        await commit(action.attempt.worktree, {'value.js': 'export const value = 3\n'}, '[first] value 3')
+        const paths = await stage(f, result(action))
+        await f.engine.stop('run')
+        const file = join(f.store.dir('run'), 'state.json')
+        const before = await readFile(file, 'utf8')
+        f.store.recordResult = () => Promise.reject(new Error('disk full'))
+        await expect(f.engine.resume('run', {recover: true})).rejects.toThrow('disk full; the staged result is kept')
+        expect(await readFile(file, 'utf8')).toBe(before)
+        await expect(stat(at(Object.values(paths), 0))).resolves.toBeDefined()
+    })
+
+    it('retires an invalid staged file as an invalid result with its reason as feedback', async () => {
+        const f = await fixture()
+        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        await writeFile(at(Object.values(action.staged), 0), '{not json')
+        await f.engine.stop('run')
+        const run = await f.engine.resume('run', {recover: true})
+        expect(run.in_flight).toBeUndefined()
+        expect(
+            run.audit.some((row) => row.event === 'invalid durable result retired; evidence and work retained')
+        ).toBe(true)
+        expect(run.feedback.join('\n')).toContain('implementer: unparseable JSON')
+    })
+
+    it('resumes without --recover when every role has a staged result', async () => {
+        const f = await fixture()
+        const action = executing(await f.engine.advance('run', 'driver'), 'implement')
+        await commit(action.attempt.worktree, {'value.js': 'export const value = 3\n'}, '[first] value 3')
+        await stage(f, result(action))
+        await f.engine.stop('run')
+        expect((await f.engine.resume('run')).in_flight?.id).toBe(action.attempt.id)
+        expect(await f.engine.advance('run', 'driver')).toMatchObject({
+            kind: 'execute',
+            attempt: {stage: 'task-review'},
+        })
+    })
+
+    it('still requires --recover while a role has no staged result', async () => {
+        const f = await fixture()
+        await f.engine.advance('run', 'driver')
+        await f.engine.stop('run')
+        await expect(f.engine.resume('run')).rejects.toThrow('resume --recover')
+    })
+
+    it('removes the in-flight review snapshot when the run is cancelled', async () => {
+        const f = await fixture()
+        const review = executing(await respond(f, await f.engine.advance('run', 'driver')), 'task-review')
+        await f.engine.resume('run', {cancel: true})
+        await expect(stat(review.attempt.worktree)).rejects.toThrow('ENOENT')
+    })
+})
+
+describe('repair returns to the boundary that raised it', {timeout: 60_000}, () => {
+    it('rejects already-satisfied for a repair of an accepted task', async () => {
+        const f = await fixture()
+        const checks = f.runtime.checks.bind(f.runtime)
+        f.runtime.checks = (run, stage) =>
+            stage === 'slice-check'
+                ? Promise.resolve({passed: false, observed: 1, details: ['slice regression']})
+                : checks(run, stage)
+        let action = await f.engine.advance('run', 'driver')
+        for (let step = 0; step < 6 && (await f.store.read('run')).checkpoints.length === 0; step++) {
+            action = await respond(f, action)
+        }
+        const repair = executing(action, 'implement')
+        expect((await f.store.read('run')).checkpoints).toHaveLength(1)
+        const next = await submit(f, result(repair, {status: 'already-satisfied'}))
+        expect(next).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        const run = await f.store.read('run')
+        expect(run.checkpoints).toHaveLength(1)
+        expect(run.audit.find((row) => row.event === 'result rejected')?.details).toMatchObject({
+            reason: expect.stringContaining('already-satisfied applies only to an unaccepted task') as string,
+        })
+    })
+
+    async function specReview(f: Fixture, checkpointed: boolean): Promise<FeatureAction> {
+        await f.engine.advance('run', 'driver')
+        const run = await f.store.read('run')
+        delete run.in_flight
+        if (checkpointed) {
+            run.checkpoints.push({task_id: 'first', head_sha: run.accepted_sha, spec_digest: run.spec_digest})
+        }
+        run.repaired_spec = structuredClone(run.spec)
+        run.stage = 'spec-review'
+        await f.store.write(run)
+        const review = executing(await f.engine.advance('run', 'driver'), 'spec-review')
+        return submit(f, result(review))
+    }
+
+    it('returns a slice-boundary spec defect to slice-check', async () => {
+        const f = await fixture()
+        expect(await specReview(f, true)).toMatchObject({kind: 'execute', attempt: {stage: 'slice-review'}})
+        const run = await f.store.read('run')
+        expect(run.task_index).toBe(0)
+        expect(run.audit.some((row) => row.event === 'checks executed' && row.stage === 'slice-check')).toBe(true)
+    })
+
+    it('returns a mid-task spec defect to the task it halted', async () => {
+        const f = await fixture()
+        expect(await specReview(f, false)).toMatchObject({kind: 'execute', attempt: {stage: 'implement'}})
+        expect((await f.store.read('run')).task_index).toBe(0)
     })
 })
