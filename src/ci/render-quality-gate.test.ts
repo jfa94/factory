@@ -253,9 +253,14 @@ describe('renderQualityGate — npm stack', () => {
         expect(out).not.toContain('# factory:mutation-end')
         expect(out).not.toContain('# factory:mutation-setup')
         expect(out).not.toContain('Mutation testing skipped')
-        // Mutation scope runs in parallel with Quality, not after it.
-        const doc = parseDocument(out)
-        expect(doc.getIn(['jobs', 'mutation-scope', 'needs'])).toBeUndefined()
+    })
+
+    it.each([
+        ['pnpm', PNPM_OPTS],
+        ['npm', NPM_OPTS],
+    ] as const)('mutation scope waits on Quality (%s)', (_label, opts) => {
+        const doc = parseDocument(renderQualityGate(template, opts))
+        expect(doc.getIn(['jobs', 'mutation-scope', 'needs'])).toBe('quality')
     })
 
     it.each([

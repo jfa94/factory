@@ -392,10 +392,9 @@ base branch plus the contract's `branches`
 (`branches: [<base branch>, <extra>...]`, duplicates collapsed). Its mutation jobs carry no base-ref
 condition, so mutation runs on every such PR, including the factory's feature PR.
 The `Mutation Testing` aggregator job reports the matrix outcome under that single
-check name. The mutation jobs run in parallel with the Quality job, not after it, so
-mutation scope runs even on a PR whose Quality job fails. The aggregator passes only when
-the scope job and the shard matrix both succeeded; a failed, cancelled, skipped or
-timed-out job fails it. Every quality-gate job carries a `timeout-minutes` bound (the waived mutation job: 5), and
+check name. Mutation scope runs only after the Quality job succeeds. The aggregator passes
+only when the scope job and the shard matrix both succeeded; a failed, cancelled, skipped or
+timed-out job fails it, so a failed Quality job also fails `Mutation Testing`. Every quality-gate job carries a `timeout-minutes` bound (the waived mutation job: 5), and
 both workflows run with a read-only token (`permissions: contents: read`).
 
 The PR verdict is **hunk-scoped and cold**. The managed helper reads zero-context

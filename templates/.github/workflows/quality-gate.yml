@@ -58,7 +58,8 @@ jobs:
   # factory:mutation-begin
   # PR mutation verdict (hunk-scoped 2026-08-07):
   #   Runs on every PR the trigger above accepts (the base branch plus
-  #     contract's branches), in parallel with the Quality job.
+  #     contract's branches), only after the Quality job succeeds, so a PR that
+  #     is already red spends no mutation minutes.
   #   The managed helper diffs with zero context. Added files mutate in full;
   #     modified/deletion-seam hunks are padded two lines and merged, so the
   #     threshold grades code the PR changed instead of every touched file.
@@ -68,6 +69,7 @@ jobs:
   #     files, types/data directories, barrels, Next metadata, and quarantine).
   mutation-scope:
     name: Mutation Scope
+    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:

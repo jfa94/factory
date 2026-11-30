@@ -3317,6 +3317,12 @@ skip was safe only on a branch that also required Quality, and a red Quality hid
 mutation verdict until a second push. Cost: mutation scope (and shards with mutable hunks)
 now run on PRs whose Quality job fails.
 
+**Amendment (2026-11-30, v2.0.0-rc.17 - mutation waits on Quality again).** `mutation-scope`
+has `needs: quality` again, to save CI minutes on PRs that are already red. The fail-closed
+aggregator stays: when Quality fails, scope is skipped and `Mutation Testing` fails. Delivery
+counts the skipped `Mutation Scope` as passed (Decision 6) and still reports both failed
+checks, so the implementer sees Quality as the cause.
+
 ---
 
 ## Decision 76 — Prevent invalid specifications, TDD histories, and verifier associations
