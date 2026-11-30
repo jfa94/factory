@@ -6,12 +6,17 @@
  * between the tested TS source and the shipped template fails CI (you forgot to
  * re-run `npm run build`).
  */
+import {execFileSync} from 'node:child_process'
 import {readFileSync} from 'node:fs'
-import {resolve} from 'node:path'
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 import {build, type BuildOptions} from 'esbuild'
 import {describe, expect, it} from 'vitest'
+
+import {exec} from '../shared/exec.js'
 
 import {diffScope, fullScope, isMutablePath, loadExcluded, parseDiffToRanges} from './shard-mutation-scope.js'
 
@@ -74,6 +79,16 @@ describe('mutation scope computation', () => {
         expect(
             parseDiffToRanges(modified('src/a.ts', ['@@ -10,2 +10,2 @@', '@@ -14,1 +14,1 @@', '@@ -18,1 +19,1 @@']))
         ).toEqual(['src/a.ts:8-21'])
+        expect(
+            parseDiffToRanges(
+                modified('src/a.ts', [
+                    '@@ -10,2 +10,2 @@',
+                    '@@ -14,1 +14,1 @@',
+                    '@@ -18,1 +19,1 @@',
+                    '@@ -50,1 +52,1 @@',
+                ])
+            )
+        ).toEqual(['src/a.ts:8-21', 'src/a.ts:50-54'])
     })
 
     it.each([
@@ -198,5 +213,31 @@ describe('loadExcluded — optional repo exclude list', () => {
             throw Object.assign(new Error('denied'), {code: 'EACCES'})
         }
         expect(() => loadExcluded(read)).toThrow('.factory/mutation-exclude.json')
+    })
+})
+
+describe('shipped shard script entry point', () => {
+    it('runs as CI invokes it: full mode prints eight shards; no mode prints usage and fails', async () => {
+        const script = resolve(repoRoot, 'templates/.github/scripts/shard-mutation-scope.mjs')
+        const repo = await mkdtemp(join(tmpdir(), 'factory-shard-entry-'))
+        try {
+            const git = (...args: string[]): string => execFileSync('git', args, {cwd: repo, encoding: 'utf8'})
+            git('init', '-q', '-b', 'main')
+            await mkdir(join(repo, 'src'))
+            await writeFile(join(repo, 'src', 'a.ts'), 'export const a = 1\n')
+            git('add', 'src/a.ts')
+
+            const full = await exec(process.execPath, [script, 'full', 'src'], {cwd: repo})
+            expect(full.code, full.stderr).toBe(0)
+            const shards = JSON.parse(full.stdout) as string[]
+            expect(shards).toHaveLength(8)
+            expect(shards.join(' ')).toContain('src/a.ts')
+
+            const bare = await exec(process.execPath, [script], {cwd: repo})
+            expect(bare.code).toBe(1)
+            expect(bare.stderr).toContain('usage: shard-mutation-scope.mjs')
+        } finally {
+            await rm(repo, {recursive: true, force: true})
+        }
     })
 })

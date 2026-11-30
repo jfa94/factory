@@ -288,14 +288,15 @@ const STRYKER_SEED_REL = '.stryker.config.json'
 const CI_NET_RELS: readonly string[] = [
     QUALITY_GATE_REL,
     '.github/scripts/shard-mutation-scope.mjs',
-    '.github/scripts/shard-mutation-scope.node-test.mjs',
     MUTATION_NIGHTLY_REL,
 ]
+
+/** Shipped as a managed file until rc.16; nothing ran it in target repos. */
+const RETIRED_SHARD_TEST_REL = '.github/scripts/shard-mutation-scope.node-test.mjs'
 
 const TEMPLATE_MANIFEST: readonly TemplateEntry[] = [
     {rel: QUALITY_GATE_REL, policy: 'managed'},
     {rel: '.github/scripts/shard-mutation-scope.mjs', policy: 'managed'},
-    {rel: '.github/scripts/shard-mutation-scope.node-test.mjs', policy: 'managed'},
     {rel: MUTATION_NIGHTLY_REL, policy: 'managed'},
     {rel: STRYKER_SEED_REL, policy: 'seed', nodeOnly: true},
     {rel: '.dependency-cruiser.cjs', policy: 'seed', nodeOnly: true},
@@ -676,28 +677,40 @@ async function preflightManagedFiles(
 }
 
 /**
- * Delete the stale nightly workflow (5c), re-proving pristineness IMMEDIATELY
- * before the unlink: `expectedHash` is what preflight saw — if the file changed
- * in between, fail without deleting.
+ * Delete a pristine managed file (the stale nightly, the retired node test),
+ * re-proving pristineness IMMEDIATELY before the unlink: `expectedHash` is what
+ * preflight saw — if the file changed in between, fail without deleting.
  */
-export async function removeStaleNightly(
+export async function removeProvenManaged(
     targetRoot: string,
+    rel: string,
     expectedHash: string,
     lists: FileLists,
     lock: LockState,
     writer: ScaffoldWriter = diskWriter
 ): Promise<void> {
-    const dest = join(targetRoot, ...MUTATION_NIGHTLY_REL.split('/'))
+    const dest = join(targetRoot, ...rel.split('/'))
     const current = sha256Hex(await readFile(dest, 'utf8'))
     if (current !== expectedHash) {
-        throw new Error(
-            `scaffold: ${MUTATION_NIGHTLY_REL} changed since preflight — not deleting; re-run factory scaffold`
-        )
+        throw new Error(`scaffold: ${rel} changed since preflight — not deleting; re-run factory scaffold`)
     }
     await writer.remove(dest)
-    Reflect.deleteProperty(lock.managed, MUTATION_NIGHTLY_REL)
+    Reflect.deleteProperty(lock.managed, rel)
     lock.dirty = true
-    lists.removed.push(MUTATION_NIGHTLY_REL)
+    lists.removed.push(rel)
+}
+
+/**
+ * Read-only: the retired node test's hash when it is provably pristine (bytes
+ * match the lock's managed hash), else undefined. An edited copy is never deleted.
+ */
+async function preflightRetiredShardTest(targetRoot: string, lock: LockState): Promise<string | undefined> {
+    const dest = join(targetRoot, ...RETIRED_SHARD_TEST_REL.split('/'))
+    if (!existsSync(dest)) {
+        return undefined
+    }
+    const hash = sha256Hex(await readFile(dest, 'utf8'))
+    return hash === lock.managed[RETIRED_SHARD_TEST_REL] ? hash : undefined
 }
 
 /**
@@ -787,6 +800,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         await refuseUnsupportedPackageManager(opts.targetRoot)
     }
     const staleNightlyHash = await preflightManagedFiles(opts, lock, preflightContract, lockLoad.invalid)
+    const retiredShardTestHash = await preflightRetiredShardTest(opts.targetRoot, lock)
 
     // 0b. Protection, read-only, before any write. Without --provision a shortfall
     //     refuses here; with it, provisioning runs after the files are written.
@@ -916,7 +930,7 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
         // Persist the CI-net hashes before the stale-nightly removal below can throw.
         await persistLock()
         if (!gates.contract.gates.mutation.contracted && staleNightlyHash !== undefined) {
-            await removeStaleNightly(opts.targetRoot, staleNightlyHash, lists, lock, writer)
+            await removeProvenManaged(opts.targetRoot, MUTATION_NIGHTLY_REL, staleNightlyHash, lists, lock, writer)
         }
         // The shard script is an esbuild bundle — exclude it from the target's prettier pass.
         await ensurePrettierignore(opts.targetRoot, lists, writer)
@@ -925,6 +939,18 @@ export async function runScaffold(opts: ScaffoldOptions): Promise<ScaffoldReport
             `skipping the CI net (${CI_NET_RELS.join(', ')}) — the quality-gate workflow renders for ` +
                 `npm-stack repos only; stack '${gates.stack}' relies on the local GateRunner`
         )
+    }
+    if (retiredShardTestHash !== undefined) {
+        await removeProvenManaged(opts.targetRoot, RETIRED_SHARD_TEST_REL, retiredShardTestHash, lists, lock, writer)
+    } else if (lock.managed[RETIRED_SHARD_TEST_REL] !== undefined) {
+        Reflect.deleteProperty(lock.managed, RETIRED_SHARD_TEST_REL)
+        lock.dirty = true
+        if (!dryRun && existsSync(join(opts.targetRoot, ...RETIRED_SHARD_TEST_REL.split('/')))) {
+            log.warn(
+                `${RETIRED_SHARD_TEST_REL} is no longer managed by Factory and was left in place because it ` +
+                    'was edited; delete it by hand'
+            )
+        }
     }
     await persistLock()
     if (lists.updated.length > 0) {

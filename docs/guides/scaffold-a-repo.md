@@ -38,7 +38,7 @@ This is idempotent. It:
   declared; the seed uses its parser without type-aware rules) when the target is a
   Node package, resolves the repo's gate contract (`.factory/gates.json`), then writes the
   plugin-managed CI net (`.github/workflows/quality-gate.yml`, its
-  `.github/scripts/shard-mutation-scope.mjs` helper plus its generated test, and —
+  `.github/scripts/shard-mutation-scope.mjs` helper, and —
   only when mutation is contracted — the manually dispatched full-surface
   `.github/workflows/mutation-nightly.yml`). The filename remains stable so
   scaffold updates existing installations in place; its displayed name is

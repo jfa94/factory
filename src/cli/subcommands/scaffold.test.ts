@@ -18,7 +18,7 @@ import {
     resolveTemplatesDir,
     scaffoldCommand,
     resolveScaffoldRepo,
-    removeStaleNightly,
+    removeProvenManaged,
     hasActiveFeatureRun,
 } from './scaffold.js'
 import {sha256Hex} from './scaffold-lock.js'
@@ -203,8 +203,8 @@ describe('runScaffold', () => {
         // The cost-aware shard helper is a plugin-MANAGED file shipped with the CI net.
         expect(report.files_created).toContain('.github/scripts/shard-mutation-scope.mjs')
         expect(existsSync(join(root, '.github', 'scripts', 'shard-mutation-scope.mjs'))).toBe(true)
-        expect(report.files_created).toContain('.github/scripts/shard-mutation-scope.node-test.mjs')
-        expect(existsSync(join(root, '.github', 'scripts', 'shard-mutation-scope.node-test.mjs'))).toBe(true)
+        expect(report.files_created).not.toContain('.github/scripts/shard-mutation-scope.node-test.mjs')
+        expect(existsSync(join(root, '.github', 'scripts', 'shard-mutation-scope.node-test.mjs'))).toBe(false)
         expect(report.files_updated).toEqual([])
         // files_removed is ALWAYS present (5c) — empty on a plain run.
         expect(report.files_removed).toEqual([])
@@ -1461,20 +1461,32 @@ describe('runScaffold', () => {
             expect(await readFile(nightlyPath, 'utf8')).toBe(customizedNightly)
         })
 
-        it('removeStaleNightly re-proves pristineness immediately before deletion (TOCTOU guard, 5c)', async () => {
+        it('removeProvenManaged re-proves pristineness immediately before deletion (TOCTOU guard, 5c)', async () => {
             const nightlyPath = join(root, '.github', 'workflows', 'mutation-nightly.yml')
             await mkdir(dirname(nightlyPath), {recursive: true})
             await writeFile(nightlyPath, 'changed after preflight\n', 'utf8')
             const lists = {created: [], present: [], updated: [], removed: []}
             const lock = {seeds: {}, managed: {'.github/workflows/mutation-nightly.yml': 'stale'}, dirty: false}
 
-            await expect(removeStaleNightly(root, sha256Hex('what preflight saw\n'), lists, lock)).rejects.toThrow(
-                /changed since preflight/
-            )
+            await expect(
+                removeProvenManaged(
+                    root,
+                    '.github/workflows/mutation-nightly.yml',
+                    sha256Hex('what preflight saw\n'),
+                    lists,
+                    lock
+                )
+            ).rejects.toThrow(/changed since preflight/)
             expect(existsSync(nightlyPath)).toBe(true)
             expect(lists.removed).toEqual([])
 
-            await removeStaleNightly(root, sha256Hex('changed after preflight\n'), lists, lock)
+            await removeProvenManaged(
+                root,
+                '.github/workflows/mutation-nightly.yml',
+                sha256Hex('changed after preflight\n'),
+                lists,
+                lock
+            )
             expect(existsSync(nightlyPath)).toBe(false)
             expect(lists.removed).toEqual(['.github/workflows/mutation-nightly.yml'])
             expect(lock.managed).toEqual({})
@@ -1618,6 +1630,76 @@ describe('runScaffold package-manager refusals', () => {
             /no "packageManager": "pnpm@<version>"[\s\S]*corepack use/
         )
         expect(await treeHashes(root)).toEqual(before)
+    })
+})
+
+describe('retired shard node test', () => {
+    const rel = '.github/scripts/shard-mutation-scope.node-test.mjs'
+    const path = (): string => join(root, ...rel.split('/'))
+    const lockPath = (): string => join(root, '.factory', 'scaffold.lock')
+    const readLock = async (): Promise<{managed: Record<string, string>}> =>
+        JSON.parse(await readFile(lockPath(), 'utf8')) as {managed: Record<string, string>}
+
+    /** An rc.16-scaffolded repo: the node test on disk, optionally tracked in the lock. */
+    async function plantRetired(content: string, lockHash: string | null): Promise<void> {
+        await runScaffold(scaffoldOptions())
+        await writeFile(path(), content, 'utf8')
+        if (lockHash !== null) {
+            const lock = JSON.parse(await readFile(lockPath(), 'utf8')) as {managed: Record<string, string>}
+            lock.managed[rel] = lockHash
+            await writeFile(lockPath(), JSON.stringify(lock, null, 2) + '\n', 'utf8')
+        }
+    }
+
+    it('removes a pristine copy, drops its lock entry, and is a no-op afterwards', async () => {
+        await plantRetired('// rc.16 node test\n', sha256Hex('// rc.16 node test\n'))
+        const report = await runScaffold(scaffoldOptions())
+        expect(report.files_removed).toEqual([rel])
+        expect(existsSync(path())).toBe(false)
+        expect((await readLock()).managed).not.toHaveProperty(rel)
+
+        const again = await runScaffold(scaffoldOptions())
+        expect(again.files_removed).toEqual([])
+    })
+
+    it('leaves an edited copy in place, drops its lock entry, and says so without refusing', async () => {
+        await plantRetired('// edited by hand\n', sha256Hex('// rc.16 node test\n'))
+        const cap = captureStream(process.stderr)
+        let report
+        try {
+            report = await runScaffold(scaffoldOptions())
+        } finally {
+            cap.restore()
+        }
+        expect(report.files_removed).toEqual([])
+        expect(await readFile(path(), 'utf8')).toBe('// edited by hand\n')
+        expect((await readLock()).managed).not.toHaveProperty(rel)
+        expect(cap.read()).toContain(`${rel} is no longer managed by Factory and was left in place`)
+    })
+
+    it('ignores a copy with no lock entry', async () => {
+        await plantRetired('// untracked\n', null)
+        const cap = captureStream(process.stderr)
+        let report
+        try {
+            report = await runScaffold(scaffoldOptions())
+        } finally {
+            cap.restore()
+        }
+        expect(report.files_removed).toEqual([])
+        expect(await readFile(path(), 'utf8')).toBe('// untracked\n')
+        expect(cap.read()).not.toContain('no longer managed by Factory')
+    })
+
+    it('--dry-run plans the removal and writes nothing', async () => {
+        await plantRetired('// rc.16 node test\n', sha256Hex('// rc.16 node test\n'))
+        const before = await treeHashes(root)
+        const recorder = new RecordingWriter()
+        await runScaffold(scaffoldOptions({writer: recorder}))
+        expect(await treeHashes(root)).toEqual(before)
+        expect(await describePlan(root, recorder)).toMatch(
+            /^remove \.github\/scripts\/shard-mutation-scope\.node-test\.mjs$/m
+        )
     })
 })
 

@@ -3236,6 +3236,12 @@ the file deliberately contains no Vitest tests. The managed artifact is now name
 `shard-mutation-scope.node-test.mjs`; re-scaffolding removes the legacy managed path
 before installing the renamed test.
 
+**Amendment (2026-11-30, rc.17 — stop shipping the helper test).** Nothing ran
+`shard-mutation-scope.node-test.mjs` in target repos, so it drifted from the helper
+in rc.16. It is no longer shipped. The plugin's vitest suite tests the helper source
+and runs the bundled `.mjs` as CI does. Scaffold deletes a pristine copy; an edited
+copy is left in place, untracked, with a warning.
+
 **Amendment (2026-08-13 — mutable-source predicate single-sourced; PR shard cache
 saves unconditionally).** Two defects in the warm-base architecture, both fixed at
 the root:

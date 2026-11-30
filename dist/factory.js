@@ -10100,13 +10100,12 @@ var STRYKER_SEED_REL = ".stryker.config.json";
 var CI_NET_RELS = [
   QUALITY_GATE_REL,
   ".github/scripts/shard-mutation-scope.mjs",
-  ".github/scripts/shard-mutation-scope.node-test.mjs",
   MUTATION_NIGHTLY_REL
 ];
+var RETIRED_SHARD_TEST_REL = ".github/scripts/shard-mutation-scope.node-test.mjs";
 var TEMPLATE_MANIFEST = [
   { rel: QUALITY_GATE_REL, policy: "managed" },
   { rel: ".github/scripts/shard-mutation-scope.mjs", policy: "managed" },
-  { rel: ".github/scripts/shard-mutation-scope.node-test.mjs", policy: "managed" },
   { rel: MUTATION_NIGHTLY_REL, policy: "managed" },
   { rel: STRYKER_SEED_REL, policy: "seed", nodeOnly: true },
   { rel: ".dependency-cruiser.cjs", policy: "seed", nodeOnly: true },
@@ -10335,18 +10334,24 @@ async function preflightManagedFiles(opts, lock2, contract2, lockInvalid) {
     `files_conflict: managed file(s) differ from both the shipped template and the recorded scaffold hash: ${allConflicts.join(", ")}. Nothing was written (no seeds, gate contract, lock, or protection changes). Managed files are plugin-authored by contract \u2014 restore them (git checkout) or pass --force-managed to overwrite them with the plugin template and re-record their hashes.` + (nightlyConflict ? ` ${nightlyNote}` : "") + (lockInvalid ? ` ${SCAFFOLD_LOCK_REL} is unreadable, so every managed file reads as customized; restore the lock from git or pass --force-managed.` : "")
   );
 }
-async function removeStaleNightly(targetRoot, expectedHash, lists, lock2, writer = diskWriter) {
-  const dest = join9(targetRoot, ...MUTATION_NIGHTLY_REL.split("/"));
+async function removeProvenManaged(targetRoot, rel, expectedHash, lists, lock2, writer = diskWriter) {
+  const dest = join9(targetRoot, ...rel.split("/"));
   const current = sha256Hex(await readFile9(dest, "utf8"));
   if (current !== expectedHash) {
-    throw new Error(
-      `scaffold: ${MUTATION_NIGHTLY_REL} changed since preflight \u2014 not deleting; re-run factory scaffold`
-    );
+    throw new Error(`scaffold: ${rel} changed since preflight \u2014 not deleting; re-run factory scaffold`);
   }
   await writer.remove(dest);
-  Reflect.deleteProperty(lock2.managed, MUTATION_NIGHTLY_REL);
+  Reflect.deleteProperty(lock2.managed, rel);
   lock2.dirty = true;
-  lists.removed.push(MUTATION_NIGHTLY_REL);
+  lists.removed.push(rel);
+}
+async function preflightRetiredShardTest(targetRoot, lock2) {
+  const dest = join9(targetRoot, ...RETIRED_SHARD_TEST_REL.split("/"));
+  if (!existsSync9(dest)) {
+    return void 0;
+  }
+  const hash = sha256Hex(await readFile9(dest, "utf8"));
+  return hash === lock2.managed[RETIRED_SHARD_TEST_REL] ? hash : void 0;
 }
 async function refuseUnsupportedPackageManager(targetRoot) {
   const has = (f) => existsSync9(join9(targetRoot, f));
@@ -10400,6 +10405,7 @@ async function runScaffold(opts) {
     await refuseUnsupportedPackageManager(opts.targetRoot);
   }
   const staleNightlyHash = await preflightManagedFiles(opts, lock2, preflightContract, lockLoad.invalid);
+  const retiredShardTestHash = await preflightRetiredShardTest(opts.targetRoot, lock2);
   const branch = opts.baseBranch;
   const required = effectiveProfiles(opts.config.git, requiredCheckExtras(preflightContract)).run;
   let state = await probeProtection({ ghClient: opts.ghClient, owner: opts.owner, repo: opts.repo, branch });
@@ -10506,13 +10512,24 @@ async function runScaffold(opts) {
     }
     await persistLock();
     if (!gates.contract.gates.mutation.contracted && staleNightlyHash !== void 0) {
-      await removeStaleNightly(opts.targetRoot, staleNightlyHash, lists, lock2, writer);
+      await removeProvenManaged(opts.targetRoot, MUTATION_NIGHTLY_REL, staleNightlyHash, lists, lock2, writer);
     }
     await ensurePrettierignore(opts.targetRoot, lists, writer);
   } else {
     log9.info(
       `skipping the CI net (${CI_NET_RELS.join(", ")}) \u2014 the quality-gate workflow renders for npm-stack repos only; stack '${gates.stack}' relies on the local GateRunner`
     );
+  }
+  if (retiredShardTestHash !== void 0) {
+    await removeProvenManaged(opts.targetRoot, RETIRED_SHARD_TEST_REL, retiredShardTestHash, lists, lock2, writer);
+  } else if (lock2.managed[RETIRED_SHARD_TEST_REL] !== void 0) {
+    Reflect.deleteProperty(lock2.managed, RETIRED_SHARD_TEST_REL);
+    lock2.dirty = true;
+    if (!dryRun && existsSync9(join9(opts.targetRoot, ...RETIRED_SHARD_TEST_REL.split("/")))) {
+      log9.warn(
+        `${RETIRED_SHARD_TEST_REL} is no longer managed by Factory and was left in place because it was edited; delete it by hand`
+      );
+    }
   }
   await persistLock();
   if (lists.updated.length > 0) {
