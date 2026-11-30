@@ -90,9 +90,10 @@ The cache is only written while a statusline is running. `factory scaffold`
 wires `factory statusline` into the repository's gitignored
 `.claude/settings.local.json` (chaining any statusline you already had) and pins
 `FACTORY_DATA_DIR` there, so the cache lands in the data directory the engine
-reads. The command uses the plugin's absolute path; after a plugin update,
-re-run `factory scaffold`, or the old path stops reporting and readings go
-unavailable.
+reads. The command uses the plugin's absolute path, which a plugin update moves.
+Every `/factory:run` runs `factory scaffold` first, which rewrites the path. A run
+resumed after a plugin update still points at the old path, so readings go
+unavailable; run `factory scaffold` by hand, as the unavailable-quota park says.
 
 ## `--ignore-quota`
 
