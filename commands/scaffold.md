@@ -100,7 +100,8 @@ run: a stale `.github/workflows/mutation-nightly.yml` (mutation uncontracted in 
 contract) is removed only while its bytes provably match the scaffold lock's recorded hash —
 a customized/unknown stale nightly is a `files_conflict` refusal that `--force-managed` does
 NOT override (force overwrites toward the template; it never authorizes deleting unproven
-content).
+content). A retired `.github/scripts/shard-mutation-scope.node-test.mjs` is removed the same
+way while pristine; an edited copy is left in place, untracked, with a warning.
 
 ## Step 3 — Handle a protection refusal
 

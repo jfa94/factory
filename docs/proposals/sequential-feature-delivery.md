@@ -166,6 +166,9 @@ provision stalls; agents write their own staged results; verifier evidence; RED 
 tsconfig aliases; spec review blockers and base movement; per-repository contract keys;
 scaffold refusals, write-once seeds, `--dry-run` and the workflow templates; the TDD skill
 folded into its agents; docs. No canary has run against `2.0.0-rc.16`.
+`2.0.0-rc.17`: rc.16 rollout fixes: the unused shard helper node test is no longer shipped
+(scaffold deletes pristine copies); mutation scope waits on Quality again with the aggregator
+still fail-closed; statusline re-scaffold guidance. No canary has run against `2.0.0-rc.17`.
 Canary #9 (issue #17, 2026-10-08, `2.0.0-rc.11`) passed: PR #18 merged into
 `develop` and was observed, with zero manual recovers, zero `environment` parks,
 zero rejected results, two runner compactions, snapshots cleaned and no live fixes.

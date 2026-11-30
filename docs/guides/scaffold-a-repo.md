@@ -143,7 +143,9 @@ It prints a `ScaffoldReport`: `files_created`, `files_present`, `files_updated`
 committed `.factory/scaffold.lock`; commit the lock alongside them), `files_removed` (managed files deleted this run — a stale
 `mutation-nightly.yml` is removed when mutation is uncontracted, but only while its
 bytes provably match the lock; a customized one is a `files_conflict` that even
-`--force-managed` will not delete), `protection` (enabled / strict-up-to-date / required checks /
+`--force-managed` will not delete; the retired
+`.github/scripts/shard-mutation-scope.node-test.mjs` is removed the same way, while an
+edited copy is left in place with a warning), `protection` (enabled / strict-up-to-date / required checks /
 provisioned), and `settings` (created / changed, plus a nested `local` with the same
 shape for `.claude/settings.local.json`). Seed configs are write-once: once present
 they are project-owned, reported under `files_present` and never overwritten; delete one
