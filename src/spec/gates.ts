@@ -13,8 +13,8 @@
  *      task ladders to a PRD requirement AND every PRD requirement is covered by
  *      ≥1 acceptance criterion. An uncovered requirement BLOCKS.
  */
-import type {Prd} from './gh.js'
-import type {SpecTask} from './schema.js'
+import {prdLabel, prdRefOf} from './prd-ref.js'
+import type {Prd, SpecTask} from './schema.js'
 import {nonNull} from '../shared/index.js'
 import {executionOrder, violationsOf} from './execution.js'
 
@@ -422,7 +422,7 @@ export function traceabilityGate(prd: Prd, tasks: SpecTask[]): GateResult {
 
     if (requirements.length === 0) {
         blockers.push(
-            `traceability: PRD #${prd.issue_number} yielded no extractable requirements — ` +
+            `traceability: PRD ${prdLabel(prdRefOf(prd))} yielded no extractable requirements — ` +
                 `cannot verify the spec covers it (PRD is the axiom)`
         )
         return {passed: false, blockers}

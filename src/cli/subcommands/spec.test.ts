@@ -18,13 +18,33 @@ describe('specCommand (dispatch)', () => {
     it('returns USAGE for an unknown action', async () => {
         expect(await specCommand.run(['bogus'])).toBe(EXIT.USAGE)
     })
-    it('returns USAGE when the required --issue is missing (--repo is optional/auto-derived)', async () => {
-        // `--issue` is validated FIRST and short-circuits to USAGE before --repo is
-        // ever resolved, so this exercises the missing-issue edge specifically.
+    it('returns USAGE when no PRD reference is given (--repo is optional/auto-derived)', async () => {
+        // The reference is validated FIRST and short-circuits to USAGE before --repo is resolved.
         expect(await specCommand.run(['resolve'])).toBe(EXIT.USAGE)
     })
-    it('returns USAGE for a non-positive --issue', async () => {
-        expect(await specCommand.run(['gate', '--repo', REPO, '--issue', '0'])).toBe(EXIT.USAGE)
+    it('returns USAGE for a non-positive --gh', async () => {
+        expect(await specCommand.run(['gate', '--repo', REPO, '--gh', '0'])).toBe(EXIT.USAGE)
+    })
+    it('returns USAGE for the retired --issue flag', async () => {
+        expect(await specCommand.run(['gate', '--repo', REPO, '--issue', '1'])).toBe(EXIT.USAGE)
+    })
+    it('returns USAGE when both --gh and --linear are given', async () => {
+        expect(await specCommand.run(['gate', '--repo', REPO, '--gh', '1', '--linear', 'COM-1'])).toBe(EXIT.USAGE)
+    })
+    it('returns USAGE for --linear without --snapshot on resolve', async () => {
+        expect(await specCommand.run(['resolve', '--repo', REPO, '--linear', 'COM-1'])).toBe(EXIT.USAGE)
+    })
+    it('returns USAGE for --snapshot on gate and store', async () => {
+        for (const action of ['gate', 'store']) {
+            expect(await specCommand.run([action, '--repo', REPO, '--linear', 'COM-1', '--snapshot', '/x.json'])).toBe(
+                EXIT.USAGE
+            )
+        }
+    })
+    it('returns USAGE for --snapshot with --gh', async () => {
+        expect(await specCommand.run(['resolve', '--repo', REPO, '--gh', '1', '--snapshot', '/x.json'])).toBe(
+            EXIT.USAGE
+        )
     })
 })
 
@@ -33,7 +53,7 @@ describe('specExitCode', () => {
         const unspecifiable: SpecBuildEnvelope = {
             kind: 'unspecifiable',
             repo: REPO,
-            issue: 1,
+            prd: '#1',
             prd_path: '/scratch/prd.json',
             blockers: ['specifiability: body too short'],
         }
@@ -42,7 +62,7 @@ describe('specExitCode', () => {
         const specDefect: SpecBuildEnvelope = {
             kind: 'spec-defect',
             repo: REPO,
-            issue: 1,
+            prd: '#1',
             source: 'review',
             iterations: 3,
             max_iterations: 3,
@@ -54,7 +74,7 @@ describe('specExitCode', () => {
         const pause: SpecBuildEnvelope = {
             kind: 'pause',
             repo: REPO,
-            issue: 1,
+            prd: '#1',
             scope: '7d',
             reason: 'weekly window breached',
         }

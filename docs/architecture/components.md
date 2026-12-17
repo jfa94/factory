@@ -35,7 +35,9 @@ They are bundled to `dist/factory.js` and `dist/factory-hook.js`.
 ## CLI (`src/cli`)
 
 `main.ts` holds the subcommand registry and `dispatch()`. `args.ts` parses flags
-(unknown flags are usage errors) and `io.ts` emits JSON. The feature commands
+(unknown flags are usage errors) and `io.ts` emits JSON. `prd-ref-args.ts` parses
+the one PRD reference (`--gh` or `--linear`, plus `--snapshot`) shared by `spec` and
+`run create`, and rejects the retired `--issue`. The feature commands
 (`run`, `resume`, `debug`, `next-action`, `state`) are built by
 `featureCommand` in `src/feature/cli.ts`. `subcommands/` holds `spec`, `scaffold`
 (with `scaffold-gates.ts`, `scaffold-lock.ts`, `scaffold-writer.ts`, the single
@@ -53,7 +55,7 @@ The v2 execution core.
 | `store.ts`         | `FeatureStore`: atomic state and ledger writes, repository lock, briefs, staged results, rejection files.       |
 | `runtime.ts`       | `LocalFeatureRuntime`: git, gates, review snapshots, quota, base reconcile, delivery through `gh`.              |
 | `ports.ts`         | The runtime interface and the `ResultRejected` and `TransientFailure` signals.                                  |
-| `brief.ts`         | Renders each role's Markdown brief and the acceptance IDs.                                                      |
+| `brief.ts`         | Renders each role's Markdown brief (PRD discussion included) and the acceptance IDs.                            |
 | `preflight.ts`     | Run-creation checks: gate contract present, base-branch protection sufficient.                                  |
 | `test-evidence.ts` | Parses executed-test counts, assertion failures and load failures from test output.                             |
 | `cli.ts`           | The feature subcommands.                                                                                        |
@@ -68,8 +70,12 @@ PRD-to-spec generation: `build.ts` (the resolve, gate and store actions and the
 bounded revision loop), `gates.ts` (deterministic spec gates and PRD requirement
 extraction), `review.ts` (56/60 plus dimension-floor adjudication), `execution.ts`
 (dependency order and safe paths), `snapshot.ts` (base commit and repository
-contracts), `store.ts` and `paths.ts` (the durable spec store), `gh.ts` (PRD
-fetch) and `agents.ts` (the pinned generator and reviewer model).
+contracts), `store.ts` and `paths.ts` (the durable spec store), PRD intake and
+`agents.ts` (the pinned generator and reviewer model). PRD intake is `prd-ref.ts`
+(a PRD's identity: a GitHub issue number or a Linear id, and the key used in spec
+ids, scratch dirs and branch names), `prd-source.ts` (fetch by source, and the
+discussion size check), `gh.ts` (GitHub fetch through `gh`, comments included) and
+`linear.ts` (validation of the runner-written Linear snapshot).
 
 ## Verifier (`src/verifier/deterministic`)
 

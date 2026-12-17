@@ -1,5 +1,6 @@
 import {describe, it, expect} from 'vitest'
-import {parseSpecTasks, parseSpecManifest, SpecTaskSchema} from './schema.js'
+import {parseSpecTasks, parseSpecManifest, PrdSchema, SpecTaskSchema} from './schema.js'
+import {digest} from '../feature/schema.js'
 import {at} from '../shared/index.js'
 
 const validTask = {
@@ -98,5 +99,26 @@ describe('SpecManifest', () => {
                 tasks: [],
             })
         ).toThrow()
+    })
+})
+
+describe('PrdSchema identity and digest compatibility', () => {
+    const base = {title: 'T', body: '- Do it.', labels: [], body_truncated: false}
+
+    it('an rc.17-shaped PRD parses unchanged, so its digest is stable', () => {
+        const old = {issue_number: 5, ...base}
+        expect(PrdSchema.parse(old)).toEqual(old)
+        expect(digest(PrdSchema.parse(old))).toBe(digest(old))
+    })
+
+    it('requires exactly one of issue_number and linear_id', () => {
+        expect(() => PrdSchema.parse(base)).toThrow()
+        expect(() => PrdSchema.parse({...base, issue_number: 5, linear_id: 'COM-1'})).toThrow()
+        expect(PrdSchema.parse({...base, linear_id: 'COM-1'}).linear_id).toBe('COM-1')
+    })
+
+    it('rejects empty comment and attachment lists, which would change digests', () => {
+        expect(() => PrdSchema.parse({...base, issue_number: 5, comments: []})).toThrow()
+        expect(() => PrdSchema.parse({...base, linear_id: 'COM-1', attachments: []})).toThrow()
     })
 })

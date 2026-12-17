@@ -4,11 +4,17 @@ Prepare the target repository with `/factory:scaffold`. Commit its gate configur
 and ensure the base branch has strict required checks. Provisioning remote branch
 protection requires authorization. Run execution does not weaken that protection.
 
-Start from a GitHub PRD issue:
+Start from a GitHub or Linear PRD issue:
 
 ```text
-/factory:run --issue <number> [--repo owner/name] [--no-ship | --local] [--e2e]
+/factory:run (--gh <number> | --linear <ID>) [--repo owner/name] [--no-ship | --local] [--e2e]
 ```
+
+For a Linear PRD, connect the Linear MCP in the session first: the runner reads the
+issue through it before generating the spec and again before creating the run, and
+stops with an error when the MCP is unavailable or the issue cannot be read. Write
+the requirements in the issue description; comments and attachments are passed on
+as context and never become requirements.
 
 The command generates a fresh spec from the PRD and committed repository contracts.
 The bounded generation loop checks requirement coverage, dependency order, shared
@@ -38,7 +44,9 @@ enables: squash, merge commit, rebase (never `--admin`). If the base branch requ
 review, the gh user must be allowed to merge without one (the pull-request bypass list);
 otherwise the merge is refused and the run parks as `ci` at once with the reason. The CI
 deadline counts only minutes with no required check running. No-change completion requires independent
-acceptance evidence and creates no empty PR. `--e2e` adds test authoring and an
+acceptance evidence and creates no empty PR. After an observed merge, a GitHub PRD
+is closed by the engine; for a Linear PRD the runner comments on the issue and moves
+it to Done. `--e2e` adds test authoring and an
 executed Playwright suite before final acceptance. Ship and quota policy persist.
 
 Inspect progress with `factory state --run <id> --ledger`. To stop, use

@@ -12,6 +12,9 @@ import {join} from 'node:path'
 import {repositorySnapshot} from '../../spec/snapshot.js'
 import {resolveBaseBranch} from '../../git/base-branch.js'
 import {parseArgs, UsageError, optionalString} from '../args.js'
+import {parsePrdRefArgs, PRD_REF_FLAGS} from '../prd-ref-args.js'
+import {prdLabel, type PrdRef} from '../../spec/prd-ref.js'
+import {LinearSnapshotReader} from '../../spec/linear.js'
 import {emitJson, emitLine, emitError, emitHelp} from '../io.js'
 import {loadConfig, resolveDataDir} from '../../config/index.js'
 import {defaultSpecBuildRoot} from '../../spec/paths.js'
@@ -29,9 +32,9 @@ export type {SpecBuildDeps, SpecBuildEnvelope}
 const SPEC_HELP = `factory spec — deterministic spec-build seam (resolve → gate → store)
 
 Usage:
-  factory spec resolve [--repo <owner/name>] --issue <n> [--ignore-quota]
-  factory spec gate    [--repo <owner/name>] --issue <n>
-  factory spec store   [--repo <owner/name>] --issue <n>
+  factory spec resolve [--repo <owner/name>] (--gh <n> | --linear <ID> --snapshot <path>) [--ignore-quota]
+  factory spec gate    [--repo <owner/name>] (--gh <n> | --linear <ID>)
+  factory spec store   [--repo <owner/name>] (--gh <n> | --linear <ID>)
 
 --repo is OPTIONAL: auto-derived from the 'origin' remote when omitted; an explicit
 value that disagrees with the remote fails loud.
@@ -40,21 +43,13 @@ The in-session runner drives the agent spawns; the ENGINE bounds the regen loop
 (scratch attempts.json; over spec.maxRegenIterations → terminal spec-defect, exit 1)
 and quota-gates resolve (pause envelope; --ignore-quota overrides). Each action emits
 ONE JSON envelope naming the next step. Scratch JSON is threaded through
-<repo>/.claude/worktrees/spec-build/<repo-key>/<issue>/{prd,generated,verdict,attempts}.json
+<repo>/.claude/worktrees/spec-build/<repo-key>/<prd-key>/{prd,generated,verdict,attempts}.json
 (transient pre-validation agent output, never the plugin data dir).
 
 Actions:
-  resolve  Reuse an existing spec by issue, else fetch the PRD + emit the generate spawn.
+  resolve  Fetch the PRD (a Linear PRD from the --snapshot the runner wrote) + emit the generate spawn.
   gate     Run the deterministic spec gates; emit revise (blockers) or the review spawn.
   store    Adjudicate the review (56/60 + floor); emit revise or persist + emit the pointer.`
-
-function parseIssue(raw: string): number {
-    const n = Number(raw)
-    if (!Number.isInteger(n) || n <= 0) {
-        throw new UsageError(`--issue must be a positive integer, got '${raw}'`)
-    }
-    return n
-}
 
 function gitToplevel(cwd: string): string {
     return execFileSync('git', ['rev-parse', '--show-toplevel'], {cwd, encoding: 'utf8'}).trim()
@@ -65,20 +60,25 @@ function wireDeps(): SpecBuildDeps {
     const dataDir = resolveDataDir({})
     const config = loadConfig({dataDir})
     const featureDataDir = join(dataDir, 'v2')
+    const scratchRoot = defaultSpecBuildRoot(gitToplevel(process.cwd()))
     return {
         store: new SpecStore({dataDir: featureDataDir}),
         featureDataDir,
         snapshot: async () =>
             repositorySnapshot(process.cwd(), await resolveBaseBranch(process.cwd(), config.git.baseBranch)),
         gh: new RealGhClient({bodyMaxBytes: config.spec.prdBodyMaxBytes}),
+        linear: new LinearSnapshotReader({
+            root: scratchRoot,
+            bodyMaxBytes: config.spec.prdBodyMaxBytes,
+        }),
         config,
         usage: new StatuslineUsageSignal({dataDir}),
         now: nowEpoch,
-        scratchRoot: defaultSpecBuildRoot(gitToplevel(process.cwd())),
+        scratchRoot,
     }
 }
 
-type Action = (deps: SpecBuildDeps, repo: string, issue: number) => Promise<SpecBuildEnvelope>
+type Action = (deps: SpecBuildDeps, repo: string, ref: PrdRef) => Promise<SpecBuildEnvelope>
 
 const ACTIONS: Record<string, Action> = {
     resolve: resolveSpec,
@@ -123,30 +123,35 @@ async function run(argv: string[]): Promise<ExitCode> {
         throw new UsageError(`unknown spec action '${action}' (expected resolve | gate | store)`)
     }
 
-    const args = parseArgs(argv.slice(1), {booleans: ['ignore-quota'], allowed: ['issue', 'repo', 'ignore-quota']})
+    const args = parseArgs(argv.slice(1), {
+        booleans: ['ignore-quota'],
+        allowed: [...PRD_REF_FLAGS, 'repo', 'ignore-quota'],
+    })
     if (args.flag('help') === true) {
         return emitHelp(SPEC_HELP)
     }
 
-    // Validate the required --issue FIRST (synchronous usage edge), then resolve the
-    // optional --repo (may probe git) — so a missing/invalid issue stays a fast USAGE.
-    const issue = parseIssue(args.requireFlag('issue'))
+    // Validate the PRD reference FIRST (synchronous usage edge), then resolve the
+    // optional --repo (may probe git) — so a missing/invalid reference stays a fast USAGE.
+    const {ref, snapshot} = parsePrdRefArgs(args, {snapshot: action === 'resolve' ? 'required' : 'forbidden'})
     const repo = await resolveSpecRepo(args)
     const ignoreQuota = args.flag('ignore-quota') === true
 
     const deps = wireDeps()
     const envelope =
-        action === 'resolve' ? await resolveSpec(deps, repo, issue, {ignoreQuota}) : await handler(deps, repo, issue)
+        action === 'resolve'
+            ? await resolveSpec(deps, repo, ref, {ignoreQuota, ...(snapshot !== undefined ? {snapshot} : {})})
+            : await handler(deps, repo, ref)
     emitJson(envelope)
     if (envelope.kind === 'unspecifiable') {
         emitError(
-            `PRD #${issue} is not specifiable — fix the PRD and re-run:\n` +
+            `PRD ${prdLabel(ref)} is not specifiable — fix the PRD and re-run:\n` +
                 envelope.blockers.map((b) => `  - ${b}`).join('\n')
         )
     }
     if (envelope.kind === 'spec-defect') {
         emitError(
-            `spec regeneration bound exhausted for #${issue} ` +
+            `spec regeneration bound exhausted for ${prdLabel(ref)} ` +
                 `(${envelope.iterations}/${envelope.max_iterations}) — rework the PRD (or raise ` +
                 `spec.maxRegenIterations) and re-run; latest blockers:\n` +
                 envelope.blockers.map((b) => `  - ${b}`).join('\n')

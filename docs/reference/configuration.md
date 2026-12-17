@@ -107,7 +107,7 @@ remaining keys are optional, so an older contract still loads:
 | `securityCommand`     | string                        | the `sast` gate skips                                                              | SAST command for the `sast` gate, validated against the security token and runner allowlist.                                                                                                                                                                                                                      |
 | `mutationScoreTarget` | number 0–100                  | `80`                                                                               | Minimum mutation score (%) for the mutation gate.                                                                                                                                                                                                                                                                 |
 | `auditCommand`        | single-line string, or `null` | `pnpm audit --prod --audit-level=high` / `npm audit --omit=dev --audit-level=high` | The CI dependency-audit step. `null` renders no audit step.                                                                                                                                                                                                                                                       |
-| `prTitle`             | single-line string            | `feat: <title> (#<issue>)`                                                         | Title template for the feature PR. `<title>` is the PRD title and `<issue>` its number; nothing else is substituted. Applied only when the PR is created.                                                                                                                                                         |
+| `prTitle`             | single-line string            | `feat: <title> (#<issue>)`                                                         | Title template for the feature PR. `<title>` is the PRD title and `<issue>` its number or Linear id (the default is `feat: <title> (<issue>)`, without `#`, for a Linear PRD); nothing else is substituted. Applied only when the PR is created.                                                                  |
 | `e2e`                 | `{command, dir}`              | `pnpm exec playwright test --reporter=json` under `e2e`                            | The end-to-end suite: a gate command that prints Playwright's JSON report, and the repo-relative directory that holds it. Only the `e2e-author` stage may write that directory.                                                                                                                                   |
 
 **Trust.** `setupCommand` is a shell command that runs on the operator's machine.
@@ -168,12 +168,12 @@ error, never persisted.
 
 The spec-build pipeline.
 
-| Key                   | Type     | Default | Meaning                                                                          |
-| --------------------- | -------- | ------- | -------------------------------------------------------------------------------- |
-| `passReviewThreshold` | int 0–60 | `56`    | The single spec-review pass threshold out of 60.                                 |
-| `dimensionFloor`      | int 0–10 | `5`     | Any rubric dimension scoring `≤` this forces NEEDS_REVISION regardless of total. |
-| `maxRegenIterations`  | int >0   | `5`     | Max generate ⇄ review revision iterations before a loud give-up.                 |
-| `prdBodyMaxBytes`     | int >0   | `65536` | Max bytes of PRD body retained before truncation.                                |
+| Key                   | Type     | Default | Meaning                                                                                                                                                                                            |
+| --------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `passReviewThreshold` | int 0–60 | `56`    | The single spec-review pass threshold out of 60.                                                                                                                                                   |
+| `dimensionFloor`      | int 0–10 | `5`     | Any rubric dimension scoring `≤` this forces NEEDS_REVISION regardless of total.                                                                                                                   |
+| `maxRegenIterations`  | int >0   | `5`     | Max generate ⇄ review revision iterations before a loud give-up.                                                                                                                                   |
+| `prdBodyMaxBytes`     | int >0   | `65536` | Max bytes of PRD body retained before truncation. Also the limit for the PRD discussion (comment bodies plus attachment content); a larger discussion makes `spec resolve` return `unspecifiable`. |
 
 The Decision-21 apex pin (the model/effort the spec generator AND reviewer run at)
 is deliberately **not** a config key: it is an _unconditional_ pin, hard consts in
@@ -205,15 +205,15 @@ and the per-tier review caps.
 `loadConfig` warns loudly (once per process per file) when a raw overlay still
 carries one of these keys:
 
-| Retired key                    | Why it is gone                                                                         | Replacement                                                        |
-| ------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `git.stagingBranch`            | v2 has no staging branch; each run uses one feature branch `factory/<issue>-<run-id>`. | none                                                               |
-| `e2e.testDir`                  | It could only ever hold `e2e`.                                                         | `e2e.dir` in the [contract](#repository-contract-factorygatesjson) |
-| `quality.gateEnv`              | Repository-specific, but install-wide.                                                 | `env` in the contract                                              |
-| `quality.setupCommand`         | Repository-specific, but install-wide.                                                 | `setupCommand` in the contract                                     |
-| `quality.securityCommand`      | Repository-specific, but install-wide.                                                 | `securityCommand` in the contract                                  |
-| `quality.mutationScoreTarget`  | Repository-specific, but install-wide.                                                 | `mutationScoreTarget` in the contract                              |
-| `git.qualityGateExtraBranches` | Repository-specific, but install-wide.                                                 | `branches` in the contract                                         |
+| Retired key                    | Why it is gone                                                                           | Replacement                                                        |
+| ------------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `git.stagingBranch`            | v2 has no staging branch; each run uses one feature branch `factory/<prd-key>-<run-id>`. | none                                                               |
+| `e2e.testDir`                  | It could only ever hold `e2e`.                                                           | `e2e.dir` in the [contract](#repository-contract-factorygatesjson) |
+| `quality.gateEnv`              | Repository-specific, but install-wide.                                                   | `env` in the contract                                              |
+| `quality.setupCommand`         | Repository-specific, but install-wide.                                                   | `setupCommand` in the contract                                     |
+| `quality.securityCommand`      | Repository-specific, but install-wide.                                                   | `securityCommand` in the contract                                  |
+| `quality.mutationScoreTarget`  | Repository-specific, but install-wide.                                                   | `mutationScoreTarget` in the contract                              |
+| `git.qualityGateExtraBranches` | Repository-specific, but install-wide.                                                   | `branches` in the contract                                         |
 
 The last five still parse so scaffold can seed the contract from them; each warning
 names the contract key.

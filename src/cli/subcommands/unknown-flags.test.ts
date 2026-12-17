@@ -12,7 +12,7 @@ afterEach(() => {
 describe('commands refuse flags they do not read', () => {
     it.each([
         ['configure', configureCommand, ['--sett', 'git.baseBranch=x']],
-        ['spec', specCommand, ['resolve', '--issue', '1', '--supersede']],
+        ['spec', specCommand, ['resolve', '--gh', '1', '--supersede']],
         ['scaffold', scaffoldCommand, ['--dry-runn']],
         ['statusline', statuslineCommand, ['--verbose']],
     ] as const)('%s: an unknown flag is a usage error naming it', async (_name, command, argv) => {

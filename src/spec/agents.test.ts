@@ -71,7 +71,7 @@ describe('D21 apex pin — spec generate spawn is UNCONDITIONALLY opus/xhigh', (
 
     it('generate spawn forwards the PRD context the agent needs', () => {
         const s = buildGenerateSpawn(prd)
-        expect(s.context.issue_number).toBe(123)
+        expect(s.context).toMatchObject({issue_number: 123})
         expect(s.context.title).toBe('Checkout')
     })
 })
@@ -90,7 +90,7 @@ describe('buildReviseSpawn — feeds the prior spec + blockers back for an incre
 
     it('forwards the original PRD context (the axiom is preserved across revisions)', () => {
         const s = buildReviseSpawn(prd, generated, blockers)
-        expect(s.context.issue_number).toBe(123)
+        expect(s.context).toMatchObject({issue_number: 123})
         expect(s.context.title).toBe('Checkout')
         expect(s.context.body).toBe(prd.body)
         // labels ride along through the spread (the prior_* keys are disjoint, so the type forbids

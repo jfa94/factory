@@ -1,7 +1,7 @@
 import {appendFile, mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink} from 'node:fs/promises'
 import {dirname, isAbsolute, join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {afterEach, describe, expect, it} from 'vitest'
+import {afterEach, describe, expect, it, vi} from 'vitest'
 import fc from 'fast-check'
 import {exec, execOrThrow, type ExecResult} from '../shared/exec.js'
 import {at} from '../shared/assert.js'
@@ -23,7 +23,11 @@ afterEach(async () => {
 })
 const git = async (cwd: string, ...args: string[]) => (await execOrThrow('git', args, {cwd})).stdout.trim()
 
-async function fixture(mode: 'live' | 'no-ship' | 'local' = 'no-ship', exempt = true) {
+async function fixture(
+    mode: 'live' | 'no-ship' | 'local' = 'no-ship',
+    exempt = true,
+    identity: {issue_number: number} | {linear_id: string} = {issue_number: 17}
+) {
     const dir = await mkdtemp(join(tmpdir(), 'feature-v2-'))
     dirs.push(dir)
     const root = join(dir, 'repo'),
@@ -78,7 +82,7 @@ async function fixture(mode: 'live' | 'no-ship' | 'local' = 'no-ship', exempt = 
         base_sha: sha,
         contracts: {},
         prd: {
-            issue_number: 17,
+            ...identity,
             title: 'Deliver values',
             body: '- Value is available and tests pass.',
             labels: [],
@@ -1288,6 +1292,41 @@ describe('sequential feature execution with real Git', {timeout: 30_000}, () => 
         })
         await expect(f.engine.stop('run')).rejects.toThrow('terminal run')
         expect((await f.store.read('run')).status).toBe('completed')
+    })
+
+    async function mergeAtDeliver(f: Fixture): Promise<FeatureAction> {
+        await f.engine.advance('run')
+        const run = await f.store.read('run')
+        delete run.in_flight
+        run.stage = 'deliver'
+        await f.store.write(run)
+        f.runtime.mergedDelivery = () =>
+            Promise.resolve({kind: 'merged', number: 7, url: 'https://example.invalid/pr/7', head: run.accepted_sha})
+        return f.engine.advance('run')
+    }
+
+    it('closes a GitHub PRD through the runtime and emits no Linear write-back', async () => {
+        const f = await fixture('live')
+        const closed = vi.fn(() => Promise.resolve())
+        f.runtime.closeIssue = closed
+        const action = await mergeAtDeliver(f)
+        expect(action).toMatchObject({kind: 'terminal', delivery: {outcome: 'merged'}})
+        expect(action).not.toHaveProperty('prd_writeback')
+        expect(closed).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks the runner to comment on and finish a Linear PRD once, without a GitHub close', async () => {
+        const f = await fixture('live', true, {linear_id: 'COM-123'})
+        const closed = vi.fn(() => Promise.resolve())
+        f.runtime.closeIssue = closed
+        const action = await mergeAtDeliver(f)
+        expect(action).toMatchObject({
+            kind: 'terminal',
+            prd_writeback: {linear_id: 'COM-123', comment: expect.stringContaining('#7') as string},
+        })
+        expect(closed).not.toHaveBeenCalled()
+        // Re-entry on the terminal run must not repeat the write-back.
+        expect(await f.engine.advance('run')).not.toHaveProperty('prd_writeback')
     })
 
     it('parks a verified local run before any remote write until resume --ship authorizes delivery', async () => {

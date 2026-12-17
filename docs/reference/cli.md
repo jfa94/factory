@@ -10,10 +10,10 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 
 | Command                                                                                                      | Purpose                                                                     |
 | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `factory spec resolve --issue <n> [--ignore-quota]`                                                          | Fetch the PRD and emit the generate spawn.                                  |
-| `factory spec gate --issue <n>`                                                                              | Run the deterministic spec gates; emit revise blockers or the review spawn. |
-| `factory spec store --issue <n>`                                                                             | Adjudicate the review; emit revise or persist the v2 feature spec.          |
-| `factory run create --issue <n> [--no-ship \| --local] [--e2e] [--ignore-quota]`                             | Create a fresh sequential feature run from the stored spec.                 |
+| `factory spec resolve <prd> [--ignore-quota]`                                                                | Fetch the PRD and emit the generate spawn.                                  |
+| `factory spec gate <prd>`                                                                                    | Run the deterministic spec gates; emit revise blockers or the review spawn. |
+| `factory spec store <prd>`                                                                                   | Adjudicate the review; emit revise or persist the v2 feature spec.          |
+| `factory run create <prd> [--no-ship \| --local] [--e2e] [--ignore-quota]`                                   | Create a fresh sequential feature run from the stored spec.                 |
 | `factory next-action --run <id>`                                                                             | Consume staged results, advance, or return the outstanding attempt.         |
 | `factory run stop --run <id>`                                                                                | Park the run explicitly (`operator`) without discarding work.               |
 | `factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ignore-quota] [--ship live\|no-ship]` | Resume a parked run.                                                        |
@@ -25,6 +25,32 @@ Exit codes are listed in [exit-codes.md](./exit-codes.md).
 | `factory configure [--get <k> \| --set <k=v>... \| --unset <k>...]`                                          | Inspect or edit the global config overlay.                                  |
 | `factory statusline`                                                                                         | Statusline writer: caches piped rate limits and shows feature progress.     |
 | `factory wait --seconds <n>`                                                                                 | Sleep n seconds (1–3600), then exit 0; the runner's `wait` timer.           |
+
+`<prd>` is exactly one PRD reference:
+
+| Form                              | PRD                                                                                                                                           |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--gh <n>`                        | GitHub issue `n`, fetched with `gh` (title, body, labels, comments).                                                                          |
+| `--linear <ID>`                   | Linear issue `ID` (`TEAM-123`, case-insensitive; stored upper case).                                                                          |
+| `--linear <ID> --snapshot <path>` | Required form on `spec resolve` and `run create`: the Linear snapshot the runner wrote under `<repo>/.claude/worktrees/` from the Linear MCP. |
+
+`--snapshot` is refused with `--gh` and on `spec gate` and `spec store`. The CLI
+never calls Linear. It reads the snapshot only from under the repository's
+`.claude/worktrees/`, requires its `id` to match `<ID>`, a non-empty title, and every
+attachment to be referenced by the description or a comment, then deletes it, so
+each call needs a fresh snapshot. The retired `--issue` is a usage error naming
+`--gh` and `--linear`.
+
+The snapshot is a JSON object with exactly these keys:
+
+| Key           | Type                           |
+| ------------- | ------------------------------ |
+| `id`          | string, the Linear id          |
+| `title`       | string                         |
+| `description` | string                         |
+| `labels`      | string[]                       |
+| `comments`    | `{author, created_at, body}[]` |
+| `attachments` | `{ref, title, content?}[]`     |
 
 `spec`, `run create`, `debug create` and `scaffold` accept `--repo <owner/name>`.
 It defaults to the `origin` remote; a mismatch with the remote fails.
@@ -51,13 +77,14 @@ The resolved name is recorded on the run and is never written back to config.
 
 ## `spec`
 
-`resolve` always generates a new spec; a stored spec for the issue is replaced
+`resolve` always generates a new spec; a stored spec for the PRD is replaced
 only after the new one passes gate and review.
 Generation is bounded by `spec.maxRegenIterations`; exceeding it is a terminal
 spec defect (exit 1). Resolve is quota-gated; `--ignore-quota` overrides.
 Scratch files live in the target repo under
-`.claude/worktrees/spec-build/<repo-key>/<issue>/`. Stored specs live under
-`<dataDir>/v2/specs/<repo-key>/<spec-id>/`.
+`.claude/worktrees/spec-build/<repo-key>/<prd-key>/`. Stored specs live under
+`<dataDir>/v2/specs/<repo-key>/<spec-id>/`, where `<spec-id>` is
+`<prd-key>-<slug>`. `<prd-key>` is the issue number or the Linear id.
 
 ### Spec envelopes
 
@@ -83,16 +110,21 @@ A missing `generated.json` at `gate` yields a `revise` envelope; a missing
 the verdict schema. Each consumes one iteration of `spec.maxRegenIterations`, the
 same counter invalid output and blocked reviews use. A verdict with any non-blank
 blocker is a revision, whatever its scores. `resolve` refuses a PRD body over
-`spec.prdBodyMaxBytes` with an `unspecifiable` envelope.
+`spec.prdBodyMaxBytes` with an `unspecifiable` envelope, and likewise a discussion
+(comment bodies plus attachment content) larger than `spec.prdBodyMaxBytes`.
 
 PRD extraction preserves wrapped list items and `R1.`-style requirements through
 the next item, paragraph or heading. Fenced examples are excluded from extraction.
-The complete PRD remains visible to generation, review and acceptance.
+Requirements are extracted from the description only. The complete PRD remains
+visible to generation, review and acceptance; comments and attachments are passed
+as a separate discussion field and rendered in briefs under "Discussion (context,
+not requirements)".
 
 ## `run create`
 
-Requires a stored spec for the issue. Creation fails when the live PRD differs
-from the spec snapshot, and when preflight fails (missing gate contract, or
+Requires a stored spec for the PRD. Creation fails when the live PRD (for Linear,
+the `--snapshot` just written) differs from the spec snapshot, comments and
+attachments included, and when preflight fails (missing gate contract, or
 base-branch protection that does not satisfy the required checks). When the base
 has moved since review, creation fails if the reviewed base is not an ancestor of
 the current one, or if the change touched a task file, a path under a task entry,
@@ -123,7 +155,7 @@ also carries `run_id`:
 | `execute`  | `run_id`, `attempt`, `staged`, `prompts`, optional `models` | Dispatch one agent per role.                                             |
 | `wait`     | `reason`, `retry_after_seconds`                             | Call again after the delay (quota, CI, transient failure, live attempt). |
 | `park`     | `reason`                                                    | Stop; a human resumes with `factory resume`.                             |
-| `terminal` | `status`, `delivery`                                        | `completed`, `ready-for-review` or `cancelled`.                          |
+| `terminal` | `status`, `delivery`, optional `prd_writeback`              | `completed`, `ready-for-review` or `cancelled`.                          |
 
 In an `execute` action, `prompts[role]` is a two-line prompt naming the role's
 brief file (`<dataDir>/staged-v2/<run>/<attempt>/<role>.brief.md`), and
@@ -137,6 +169,14 @@ re-issued at most twice before the run parks; see [state-model.md](./state-model
 `models[role]`, when present, is the Agent `model` to dispatch that role on
 (`opus`). It is set only for the producer of a scope's final repair pass and
 mirrors `attempt.models`; when absent, the runner omits `model`.
+
+`prd_writeback` (`{linear_id, comment}`) appears only for a Linear PRD, on the
+terminal action of the transition that observed the merge; later calls do not
+repeat it. The runner posts `comment` on the Linear issue and moves it to Done. A
+GitHub PRD is closed by the engine instead.
+
+The feature PR body reads `Implements #<n>.` or `Implements <ID>.`; the default title
+is in [configuration.md](./configuration.md) (`prTitle`).
 
 Submitting the accepted acceptance result pushes and opens the PR in the same call.
 

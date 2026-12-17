@@ -24,7 +24,22 @@ its reported local setup requirements. Commit the gate contract to the base bran
 through the repository's authorized workflow. Provision remote protection only
 with the user's authorization; creation requires stable strict protection.
 
-Run `factory spec resolve --issue <n>` (optional `--repo owner/name` and
+A PRD is `--gh <n>` (GitHub) or `--linear <ID>` (Linear). Below, `<prd>` stands for whichever
+the user supplied. A Linear PRD needs a snapshot the CLI cannot fetch itself:
+
+1. Before every `factory spec resolve` and every `factory run create` for a Linear PRD, read
+   the issue with the Linear MCP: title, description, labels, every comment (author, time,
+   body), and every attachment or Linear document that the description or a comment
+   references. Text attachments and documents carry their `content`; images and other
+   non-text ones carry only `ref` and `title`.
+2. Write that as JSON to `<repo-root>/.claude/worktrees/linear-<ID>.json` with the keys
+   `id, title, description, labels, comments[{author,created_at,body}],
+attachments[{ref,title,content?}]`, and pass `--snapshot <that path>`.
+3. The CLI deletes the snapshot once it reads it. Never edit, reuse or hand-write one; fetch
+   again for each call. If the issue is missing or inaccessible, or the Linear MCP is not
+   connected, stop and report the error. Write no file.
+
+Run `factory spec resolve <prd>` (optional `--repo owner/name` and
 user-requested `--ignore-quota`). Generation snapshots the current PRD, base commit
 and repository contracts. Do not import a task suite or reuse v1 artifacts.
 
@@ -33,9 +48,9 @@ Drive the returned envelopes:
 - `generate` or `revise`: dispatch `spawn.agent_type` with `spawn.prompt` pasted
   verbatim as the Agent prompt. The brief it names holds the context, and the agent
   writes its own result to `generated_path`. When it returns, call
-  `factory spec gate --issue <n>`.
+  `factory spec gate <prd>`.
 - `review`: dispatch a fresh `spawn.agent_type` the same way; it writes
-  `verdict_path`. Then call `factory spec store --issue <n>`.
+  `verdict_path`. Then call `factory spec store <prd>`.
 - Never copy, retype or repair a spec result file yourself; a missing or invalid
   result is the engine's to judge.
 - `stored`: proceed to creation.
@@ -50,7 +65,7 @@ and explicit dependencies for shared files. Coherent tasks have no three-file ca
 
 ## Create and advance
 
-Run `factory run create --issue <n>`, forwarding user-requested `--no-ship`,
+Run `factory run create <prd>`, forwarding user-requested `--no-ship`,
 `--local`, `--e2e` and `--ignore-quota`. Submitting the feature acceptance result
 pushes the branch and opens the PR in the same `next-action` call; if the user must
 authorize remote writes, obtain it before that call or create the run with `--local`,
@@ -97,6 +112,9 @@ slice and feature checks run longer, and a killed call makes no progress.
 - `park`: stop dispatching and report the persisted reason. Explicit resume is
   required, even if quota recovers.
 - `terminal`: report the exact status and delivery URL or no-change outcome.
+  When it carries `prd_writeback`, post `prd_writeback.comment` on that Linear issue, then
+  move the issue to its team's Done state. If either step fails, report it; do not retry
+  in a loop and do not change the run.
   `ready-for-review` is a complete feature PR awaiting human review.
   `completed` requires a confirmed merge or verified no-change outcome.
 

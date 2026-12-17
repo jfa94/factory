@@ -6,7 +6,7 @@ transitions; the session runner dispatches the exact persisted attempt.
 
 ```mermaid
 flowchart LR
-  PRD[GitHub PRD] --> Spec[Snapshot and validate spec]
+  PRD[GitHub or Linear PRD] --> Spec[Snapshot and validate spec]
   Spec --> Task[Sequential task checks and review]
   Task --> Slice[Integrated slice checks and review]
   Slice --> Task
@@ -43,7 +43,20 @@ it, and a missing result spends one bounded regeneration. A result may arrive
 wrapped in a fence or prose; the parser reads the JSON object inside and the file
 stays verbatim. A review verdict that lists any blocker fails, whatever its
 scores. A PRD body over `spec.prdBodyMaxBytes` is refused rather than specified
-from a truncated copy. Run creation revalidates the live PRD; when the base has
+from a truncated copy.
+
+A PRD is a GitHub issue, fetched with `gh`, or a Linear issue. The CLI never calls
+Linear: the runner reads the issue through the Linear MCP and writes a snapshot under
+`<repo>/.claude/worktrees/`, which the CLI validates strictly and deletes once read.
+The frozen PRD holds the title, description and labels, plus the comments of either
+source and, for Linear, the attachments and documents the description or a comment
+references. Only the description yields requirements and feeds the specifiability
+and traceability gates. Comments and attachments reach the spec agents, and every
+brief that shows the PRD, as a separate discussion marked as context rather than
+requirements. A
+discussion larger than `spec.prdBodyMaxBytes` makes the PRD unspecifiable.
+
+Run creation revalidates the live PRD, comments and attachments included; when the base has
 moved since review, the run starts from a copy of the spec at the current base
 unless the change touched a task file (or a path under a task entry) or
 `.factory/gates.json`, or the reviewed base is not an ancestor of the current one.
@@ -148,10 +161,14 @@ merges into `main`: a live run based on `main` ends ready for review, as do no-s
 and debug runs. Local runs park after full verification and before any
 remote write until resume authorizes live or no-ship delivery. A verified empty feature completes without an empty PR.
 Merge observation precedes no-change detection, including after interrupted delivery.
-After an observed merge, the engine closes the PRD issue with a comment naming the
-PR and base, because GitHub auto-closes issues only on default-branch merges. A
-failed close is audited (`issue close failed`) and does not park the run; debug
-runs and ready-for-review deliveries leave the issue open.
+After an observed merge, the engine closes a GitHub PRD issue with a comment naming
+the PR and base, because GitHub auto-closes issues only on default-branch merges. A
+failed close is audited (`issue close failed`) and does not park the run. For a
+Linear PRD the engine audits `linear write-back requested` and returns the comment
+as `prd_writeback` on the terminal action of that merge transition only; the runner
+posts it and moves the issue to Done. A write-back the runner fails to post is
+reported, not retried, and does not change the run. Debug runs and ready-for-review
+deliveries leave the PRD open.
 
 Scaffolding requires a stable strict branch profile. Existing sufficient protection
 is untouched. Strengthening updates only required status checks and preserves

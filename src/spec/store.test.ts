@@ -2,10 +2,11 @@ import {describe, it, expect, beforeEach, afterEach} from 'vitest'
 import {mkdtemp, rm, readFile, mkdir, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {githubRef} from './prd-ref.js'
 import {SpecStore, makeSpecId} from './store.js'
 import {specDir} from './paths.js'
 import {parseSpecManifest, SpecPointerSchema, type SpecManifest, type SpecTask} from './schema.js'
-import type {Prd} from './gh.js'
+import type {Prd} from './schema.js'
 import {at, nonNull} from '../shared/index.js'
 
 /** The durable PRD snapshot every S9 write persists beside spec.md. */
@@ -55,14 +56,14 @@ function request(over: Partial<SpecManifest> = {}): SpecManifest {
 }
 
 describe('makeSpecId — issue is the stable key, slug via shared slugify', () => {
-    it("spec-id construction: makeSpecId(123,'Checkout Redesign') === '123-checkout-redesign'", () => {
-        expect(makeSpecId(123, 'Checkout Redesign')).toBe('123-checkout-redesign')
+    it("spec-id construction: makeSpecId(githubRef(123),'Checkout Redesign') === '123-checkout-redesign'", () => {
+        expect(makeSpecId(githubRef(123), 'Checkout Redesign')).toBe('123-checkout-redesign')
     })
     it('rejects a non-positive issue', () => {
-        expect(() => makeSpecId(0, 'x')).toThrow()
+        expect(() => makeSpecId(githubRef(0), 'x')).toThrow()
     })
     it('rejects a slug with no usable characters', () => {
-        expect(() => makeSpecId(1, '!!!')).toThrow()
+        expect(() => makeSpecId(githubRef(1), '!!!')).toThrow()
     })
 })
 
@@ -99,12 +100,12 @@ describe('SpecStore PRD snapshot (S9, Decision 47)', () => {
     })
 })
 
-describe('SpecStore.resolveByIssue — lookup by issue number', () => {
+describe('SpecStore.resolveByRef — lookup by issue number', () => {
     it('Δ X: returns an existing request for a known issue number', async () => {
         const store = newStore()
         await store.write(request(), '# spec', PRD)
 
-        const found = await store.resolveByIssue('owner/name', 123)
+        const found = await store.resolveByRef('owner/name', githubRef(123))
         expect(found).not.toBeNull()
         expect(nonNull(found).spec_id).toBe('123-checkout')
         expect(at(nonNull(found).tasks, 0).task_id).toBe('task_1')
@@ -114,36 +115,35 @@ describe('SpecStore.resolveByIssue — lookup by issue number', () => {
         const store = newStore()
         // Stored slug is "checkout"; a rerun would never re-derive it — issue is the key.
         await store.write(request({spec_id: '123-checkout', slug: 'checkout'}), '# spec', PRD)
-        const found = await store.resolveByIssue('owner/name', 123)
+        const found = await store.resolveByRef('owner/name', githubRef(123))
         expect(nonNull(found).spec_id).toBe('123-checkout')
     })
 
     it('returns null when no spec exists for the issue', async () => {
         const store = newStore()
-        expect(await store.resolveByIssue('owner/name', 999)).toBeNull()
+        expect(await store.resolveByRef('owner/name', githubRef(999))).toBeNull()
     })
 
     it('returns null when the repo dir does not exist', async () => {
         const store = newStore()
-        expect(await store.resolveByIssue('nobody/nothing', 1)).toBeNull()
+        expect(await store.resolveByRef('nobody/nothing', githubRef(1))).toBeNull()
     })
 
     it('does not confuse issue 12 with issue 123 (exact issue match)', async () => {
         const store = newStore()
         await store.write(request({spec_id: '123-checkout', issue_number: 123}), '# spec', PRD)
-        expect(await store.resolveByIssue('owner/name', 12)).toBeNull()
+        expect(await store.resolveByRef('owner/name', githubRef(12))).toBeNull()
     })
 
     it('throws loudly on two dirs for the same issue (store-integrity defect)', async () => {
         const store = newStore()
         await store.write(request({spec_id: '123-checkout'}), '# spec', PRD)
         await store.write(request({spec_id: '123-checkout-v2', slug: 'checkout-v2'}), '# spec', PRD)
-        await expect(store.resolveByIssue('owner/name', 123)).rejects.toThrow(/multiple specs/)
+        await expect(store.resolveByRef('owner/name', githubRef(123))).rejects.toThrow(/multiple specs/)
     })
 
-    it('rejects a non-positive issue number', async () => {
-        const store = newStore()
-        await expect(store.resolveByIssue('owner/name', 0)).rejects.toThrow()
+    it('a non-positive issue number cannot form a ref', () => {
+        expect(() => githubRef(0)).toThrow(/positive integer/)
     })
 })
 
@@ -169,40 +169,39 @@ describe('SpecStore.read — round-trips through the durable store', () => {
             join(dir, 'spec.meta.json'),
             JSON.stringify({issue_number: 123, slug: 'broken', repo: 'owner/name', generated_at: 't'})
         )
-        await expect(store.resolveByIssue('owner/name', 123)).rejects.toThrow()
+        await expect(store.resolveByRef('owner/name', githubRef(123))).rejects.toThrow()
     })
 })
 
-describe('SpecStore.deleteByIssue — spec replacement', () => {
+describe('SpecStore.deleteByRef — spec replacement', () => {
     it('deletes the canonical spec dir and returns true when a spec exists', async () => {
         const store = newStore()
         await store.write(request(), '# spec', PRD)
 
-        const deleted = await store.deleteByIssue('owner/name', 123)
+        const deleted = await store.deleteByRef('owner/name', githubRef(123))
         expect(deleted).toBe(true)
-        // resolveByIssue must return null after deletion (the dir is gone)
-        expect(await store.resolveByIssue('owner/name', 123)).toBeNull()
+        // resolveByRef must return null after deletion (the dir is gone)
+        expect(await store.resolveByRef('owner/name', githubRef(123))).toBeNull()
     })
 
     it('returns false (no-op) when no spec exists for the issue', async () => {
         const store = newStore()
-        expect(await store.deleteByIssue('owner/name', 999)).toBe(false)
+        expect(await store.deleteByRef('owner/name', githubRef(999))).toBe(false)
     })
 
     it('returns false (no-op) when the repo dir does not exist', async () => {
         const store = newStore()
-        expect(await store.deleteByIssue('nobody/nothing', 1)).toBe(false)
+        expect(await store.deleteByRef('nobody/nothing', githubRef(1))).toBe(false)
     })
 
     it('is idempotent — a second call returns false and does not throw', async () => {
         const store = newStore()
         await store.write(request(), '# spec', PRD)
-        await store.deleteByIssue('owner/name', 123)
-        expect(await store.deleteByIssue('owner/name', 123)).toBe(false)
+        await store.deleteByRef('owner/name', githubRef(123))
+        expect(await store.deleteByRef('owner/name', githubRef(123))).toBe(false)
     })
 
-    it('rejects a non-positive issue number', async () => {
-        const store = newStore()
-        await expect(store.deleteByIssue('owner/name', 0)).rejects.toThrow()
+    it('a non-positive issue number cannot form a ref', () => {
+        expect(() => githubRef(0)).toThrow(/positive integer/)
     })
 })

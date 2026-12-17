@@ -6,21 +6,21 @@
  * {@link import("./pipeline.js").runSpecPipeline} is split into three
  * runner-sequenced reporter actions; the in-session runner owns the
  * agent spawns AND the bounded regeneration loop, this module owns the
- * deterministic glue (resolveByIssue / PRD fetch / spec gates / review
+ * deterministic glue (resolveByRef / PRD fetch / spec gates / review
  * adjudication / store.write). The `factory spec` subcommand
  * (`src/cli/subcommands/spec.ts`) is a thin CLI wrapper; `/factory:debug`
  * (`src/debug/spec-source.ts`) reuses these UNCHANGED with a synthetic-PRD
  * `SpecBuildDeps` — living here (not in the CLI) keeps that reuse from
  * creating a cli↔debug package cycle.
  *
- * State is threaded through a TRANSIENT scratch dir, `specBuildDir(scratchRoot,repo,issue)`,
+ * State is threaded through a TRANSIENT scratch dir, `specBuildDir(scratchRoot,repo,ref)`,
  * rooted at `<repo>/.claude/worktrees` (`defaultSpecBuildRoot()`) — NOT the plugin dataDir the
  * durable stores use, since this holds only pre-validation agent output, never
  * durable state. It holds four files: `prd.json` (written by `resolve`),
  * `generated.json` (written by the runner after spawning the generator),
  * `verdict.json` (written by the runner after spawning the reviewer), and
  * `attempts.json` (the ENGINE-owned regen counter — reset by `resolve`,
- * consumed at both revise sites). Every action takes a (repo, issue) pair and
+ * consumed at both revise sites). Every action takes a (repo, ref) pair and
  * recomputes the scratch dir, so the runner never threads paths by hand — each
  * envelope also echoes the concrete paths.
  *
@@ -43,7 +43,11 @@ import {atomicWriteFile} from '../shared/atomic-write.js'
 import {stringifyJson, readJsonFile, readAgentJsonFile, unwrapJson, parseJson, JsonParseError} from '../shared/json.js'
 import {specBuildDir, specDir} from './paths.js'
 import {makeSpecId, type SpecStore} from './store.js'
-import type {GhClient, Prd} from './gh.js'
+import type {GhClient} from './gh.js'
+import type {LinearClient} from './linear.js'
+import {discussionSize, fetchPrd} from './prd-source.js'
+import {identityOf, prdLabel, type PrdRef} from './prd-ref.js'
+import type {Prd} from './schema.js'
 import {runSpecGates, specifiabilityGate, extractPrdRequirements} from './gates.js'
 import {decideSpecReview, parseReviewVerdict, type ReviewVerdict} from './review.js'
 import {
@@ -73,14 +77,14 @@ async function withRepositoryContext<C>(
     spawn: SpecSpawnSpec<C>,
     deps: SpecBuildDeps,
     repo: string,
-    issue: number,
+    ref: PrdRef,
     prd: Prd
 ): Promise<SpecSpawnSpec<C>> {
     if (!deps.snapshot) {
         return spawn
     }
     const snapshot = await readJsonFile<RepositorySnapshot>(
-        join(specBuildDir(deps.scratchRoot, repo, issue), 'context.json')
+        join(specBuildDir(deps.scratchRoot, repo, ref), 'context.json')
     )
     return {
         ...spawn,
@@ -159,7 +163,7 @@ export type SpecBuildEnvelope =
            */
           readonly kind: 'pause'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           readonly scope: '5h' | '7d' | 'unavailable'
           readonly reason: string
           readonly resets_at_epoch?: number
@@ -172,7 +176,7 @@ export type SpecBuildEnvelope =
            */
           readonly kind: 'unspecifiable'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           /** Scratch prd.json — already written, kept as an inspection aid. */
           readonly prd_path: string
           readonly blockers: readonly string[]
@@ -181,7 +185,7 @@ export type SpecBuildEnvelope =
           /** No spec yet — spawn the generator, then write `generated_path` and call `gate`. */
           readonly kind: 'generate'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           readonly spawn: SpecDispatch
           readonly prd_path: string
           readonly generated_path: string
@@ -192,7 +196,7 @@ export type SpecBuildEnvelope =
           /** Gates passed — spawn the reviewer, then write `verdict_path` and call `store`. */
           readonly kind: 'review'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           readonly spawn: SpecDispatch
           readonly generated_path: string
           readonly verdict_path: string
@@ -201,7 +205,7 @@ export type SpecBuildEnvelope =
           /** The spec needs revision (gate blockers OR a sub-threshold review) — patch + re-gate. */
           readonly kind: 'revise'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           readonly source: 'gate' | 'review'
           readonly reason: string
           readonly blockers: readonly string[]
@@ -223,7 +227,7 @@ export type SpecBuildEnvelope =
            */
           readonly kind: 'spec-defect'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           readonly source: 'gate' | 'review'
           readonly iterations: number
           readonly max_iterations: number
@@ -234,7 +238,7 @@ export type SpecBuildEnvelope =
           /** PASS — the spec is durably stored; the runner proceeds to `run create`. */
           readonly kind: 'stored'
           readonly repo: string
-          readonly issue: number
+          readonly prd: string
           readonly pointer: SpecPointer
       }
 
@@ -244,6 +248,8 @@ export interface SpecBuildDeps {
     readonly featureDataDir?: string
     readonly store: SpecStore
     readonly gh: GhClient
+    /** Validates the runner-written Linear snapshot; required only for `--linear` PRDs. */
+    readonly linear?: LinearClient
     readonly config: Config
     /** Usage signal for the ENTRY quota gate — read by `resolveSpec` only. */
     readonly usage: UsageSignal
@@ -258,18 +264,18 @@ export interface SpecBuildDeps {
     readonly scratchRoot: string
 }
 
-/** Resolve the scratch paths for a (repo, issue) build. */
+/** Resolve the scratch paths for a (repo, ref) build. */
 function scratchPaths(
     scratchRoot: string,
     repo: string,
-    issue: number
+    ref: PrdRef
 ): {
     prdPath: string
     generatedPath: string
     verdictPath: string
     attemptsPath: string
 } {
-    const dir = specBuildDir(scratchRoot, repo, issue)
+    const dir = specBuildDir(scratchRoot, repo, ref)
     return {
         prdPath: join(dir, PRD_FILE),
         generatedPath: join(dir, GENERATED_FILE),
@@ -303,10 +309,10 @@ async function readAttempts(attemptsPath: string): Promise<number> {
 async function consumeRegenOrDefect(
     deps: SpecBuildDeps,
     repo: string,
-    issue: number,
+    ref: PrdRef,
     {source, blockers}: {source: 'gate' | 'review'; blockers: readonly string[]}
 ): Promise<SpecBuildEnvelope | null> {
-    const {attemptsPath} = scratchPaths(deps.scratchRoot, repo, issue)
+    const {attemptsPath} = scratchPaths(deps.scratchRoot, repo, ref)
     const max = deps.config.spec.maxRegenIterations
     const prior = await readAttempts(attemptsPath)
     if (prior >= max) {
@@ -314,7 +320,7 @@ async function consumeRegenOrDefect(
         return {
             kind: 'spec-defect',
             repo,
-            issue,
+            prd: prdLabel(ref),
             source,
             iterations: prior,
             max_iterations: max,
@@ -335,7 +341,7 @@ async function consumeRegenOrDefect(
 async function quotaPause(
     deps: SpecBuildDeps,
     repo: string,
-    issue: number,
+    ref: PrdRef,
     ignoreQuota: boolean
 ): Promise<SpecBuildEnvelope | null> {
     if (ignoreQuota) {
@@ -348,7 +354,7 @@ async function quotaPause(
     return {
         kind: 'pause',
         repo,
-        issue,
+        prd: prdLabel(ref),
         scope: decision.kind === 'pause-5h' ? '5h' : decision.kind === 'suspend-7d' ? '7d' : 'unavailable',
         reason: decision.reason,
         ...(decision.kind === 'unavailable-halt' ? {} : {resets_at_epoch: decision.resetsAtEpoch}),
@@ -361,22 +367,22 @@ async function quotaPause(
 
 /**
  * Begin generation: fetch the PRD, persist it to the scratch dir, and emit the
- * apex-pinned generate spawn. An existing spec for the issue is NOT deleted here —
+ * apex-pinned generate spawn. An existing spec for the PRD is NOT deleted here —
  * `storeSpec` replaces it only after the new spec passes gate + review, so a
  * mid-loop failure (or quota pause) leaves it intact.
  */
 export async function resolveSpec(
     deps: SpecBuildDeps,
     repo: string,
-    issue: number,
-    {ignoreQuota = false}: {ignoreQuota?: boolean} = {}
+    ref: PrdRef,
+    {ignoreQuota = false, snapshot}: {ignoreQuota?: boolean; snapshot?: string} = {}
 ): Promise<SpecBuildEnvelope> {
-    const prd = await deps.gh.fetchPrd(issue, {repo})
-    const {prdPath, generatedPath, attemptsPath} = scratchPaths(deps.scratchRoot, repo, issue)
+    const prd = await fetchPrd(ref, deps, {repo, snapshot})
+    const {prdPath, generatedPath, attemptsPath} = scratchPaths(deps.scratchRoot, repo, ref)
     await atomicWriteFile(prdPath, stringifyJson(prd))
     if (deps.snapshot) {
         await atomicWriteFile(
-            join(specBuildDir(deps.scratchRoot, repo, issue), 'context.json'),
+            join(specBuildDir(deps.scratchRoot, repo, ref), 'context.json'),
             stringifyJson(await deps.snapshot())
         )
     }
@@ -385,11 +391,26 @@ export async function resolveSpec(
         return {
             kind: 'unspecifiable',
             repo,
-            issue,
+            prd: prdLabel(ref),
             prd_path: prdPath,
             blockers: [
                 `PRD body is ${String(prd.body_bytes ?? 'more than')} bytes, over spec.prdBodyMaxBytes ` +
                     `(${String(deps.config.spec.prdBodyMaxBytes)}); shorten the PRD or raise the setting`,
+            ],
+        }
+    }
+
+    // Comments and attachments are context, never silently clipped: over the cap is a PRD defect.
+    const discussionBytes = discussionSize(prd)
+    if (discussionBytes > deps.config.spec.prdBodyMaxBytes) {
+        return {
+            kind: 'unspecifiable',
+            repo,
+            prd: prdLabel(ref),
+            prd_path: prdPath,
+            blockers: [
+                `PRD comments and attachments are ${discussionBytes} bytes, over spec.prdBodyMaxBytes ` +
+                    `(${String(deps.config.spec.prdBodyMaxBytes)}); trim the discussion or raise the setting`,
             ],
         }
     }
@@ -401,7 +422,7 @@ export async function resolveSpec(
         return {
             kind: 'unspecifiable',
             repo,
-            issue,
+            prd: prdLabel(ref),
             prd_path: prdPath,
             blockers: specifiability.blockers,
         }
@@ -413,7 +434,7 @@ export async function resolveSpec(
     // PRD is broken even over quota), and a mid-loop gate at gate/store would
     // discard the already-paid generator spawn — continuation is bounded by the
     // attempts counter instead. Fail-closed: an unobservable reading pauses.
-    const pause = await quotaPause(deps, repo, issue, ignoreQuota)
+    const pause = await quotaPause(deps, repo, ref, ignoreQuota)
     if (pause) {
         return pause
     }
@@ -424,9 +445,9 @@ export async function resolveSpec(
     return {
         kind: 'generate',
         repo,
-        issue,
+        prd: prdLabel(ref),
         spawn: await dispatch(
-            await withRepositoryContext(buildGenerateSpawn(prd), deps, repo, issue, prd),
+            await withRepositoryContext(buildGenerateSpawn(prd), deps, repo, ref, prd),
             repo,
             'generate',
             generatedPath
@@ -462,8 +483,8 @@ async function readResult(path: string): Promise<string | undefined> {
  * emit the apex-pinned review spawn. `generated.json` is UNTRUSTED agent output, so
  * it is parsed loudly via {@link parseGenerateResult}.
  */
-export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number): Promise<SpecBuildEnvelope> {
-    const {prdPath, generatedPath, verdictPath} = scratchPaths(deps.scratchRoot, repo, issue)
+export async function gateSpec(deps: SpecBuildDeps, repo: string, ref: PrdRef): Promise<SpecBuildEnvelope> {
+    const {prdPath, generatedPath, verdictPath} = scratchPaths(deps.scratchRoot, repo, ref)
     const prd = await readJsonFile<Prd>(prdPath)
     const raw = await readResult(generatedPath)
     let generated: GenerateResult
@@ -479,14 +500,14 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
         const reason =
             error instanceof MissingOutputError ? error.message : `Invalid generated output: ${error.message}`
         const blockers = [reason]
-        const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'gate', blockers})
+        const defect = await consumeRegenOrDefect(deps, repo, ref, {source: 'gate', blockers})
         if (defect) {
             return defect
         }
         return {
             kind: 'revise',
             repo,
-            issue,
+            prd: prdLabel(ref),
             source: 'gate',
             reason,
             blockers,
@@ -506,7 +527,7 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
                     ),
                     deps,
                     repo,
-                    issue,
+                    ref,
                     prd
                 ),
                 repo,
@@ -521,7 +542,7 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
     if (deps.snapshot) {
         try {
             const snapshot = await readJsonFile<RepositorySnapshot>(
-                join(specBuildDir(deps.scratchRoot, repo, issue), 'context.json')
+                join(specBuildDir(deps.scratchRoot, repo, ref), 'context.json')
             )
             validateFeatureSpec({
                 version: 2,
@@ -538,20 +559,20 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
     }
     gates.blockers = [...new Set(gates.blockers)]
     if (!gates.passed) {
-        const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'gate', blockers: gates.blockers})
+        const defect = await consumeRegenOrDefect(deps, repo, ref, {source: 'gate', blockers: gates.blockers})
         if (defect) {
             return defect
         }
         return {
             kind: 'revise',
             repo,
-            issue,
+            prd: prdLabel(ref),
             source: 'gate',
             reason: 'deterministic spec gates blocked the spec',
             blockers: gates.blockers,
             // review_feedback derives from these same blockers — single source, no divergence.
             spawn: await dispatch(
-                await withRepositoryContext(buildReviseSpawn(prd, generated, gates.blockers), deps, repo, issue, prd),
+                await withRepositoryContext(buildReviseSpawn(prd, generated, gates.blockers), deps, repo, ref, prd),
                 repo,
                 'revise',
                 generatedPath
@@ -561,15 +582,15 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
     }
 
     await atomicWriteFile(
-        join(specBuildDir(deps.scratchRoot, repo, issue), 'review-input-digest.json'),
+        join(specBuildDir(deps.scratchRoot, repo, ref), 'review-input-digest.json'),
         stringifyJson(digest(generated))
     )
     return {
         kind: 'review',
         repo,
-        issue,
+        prd: prdLabel(ref),
         spawn: await dispatch(
-            await withRepositoryContext(buildReviewSpawn(prd, generated), deps, repo, issue, prd),
+            await withRepositoryContext(buildReviewSpawn(prd, generated), deps, repo, ref, prd),
             repo,
             'review',
             verdictPath
@@ -589,8 +610,8 @@ export async function gateSpec(deps: SpecBuildDeps, repo: string, issue: number)
  * the durable request and persist it, returning the run-facing pointer. Both
  * `generated.json` and `verdict.json` are UNTRUSTED agent output → parsed loudly.
  */
-export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number): Promise<SpecBuildEnvelope> {
-    const {prdPath, generatedPath, verdictPath} = scratchPaths(deps.scratchRoot, repo, issue)
+export async function storeSpec(deps: SpecBuildDeps, repo: string, ref: PrdRef): Promise<SpecBuildEnvelope> {
+    const {prdPath, generatedPath, verdictPath} = scratchPaths(deps.scratchRoot, repo, ref)
     const generated = parseGenerateResult(await readAgentJsonFile(generatedPath))
     const raw = await readResult(verdictPath)
     let verdict: ReviewVerdict | undefined
@@ -607,7 +628,7 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
     }
     if (verdict === undefined) {
         const blockers = [problem]
-        const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'review', blockers})
+        const defect = await consumeRegenOrDefect(deps, repo, ref, {source: 'review', blockers})
         if (defect) {
             return defect
         }
@@ -615,9 +636,9 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
         return {
             kind: 'review',
             repo,
-            issue,
+            prd: prdLabel(ref),
             spawn: await dispatch(
-                await withRepositoryContext(buildReviewSpawn(prd, generated), deps, repo, issue, prd),
+                await withRepositoryContext(buildReviewSpawn(prd, generated), deps, repo, ref, prd),
                 repo,
                 'review',
                 verdictPath
@@ -628,7 +649,7 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
     }
     if (deps.snapshot) {
         const expected = await readJsonFile<string>(
-            join(specBuildDir(deps.scratchRoot, repo, issue), 'review-input-digest.json')
+            join(specBuildDir(deps.scratchRoot, repo, ref), 'review-input-digest.json')
         )
         if (expected !== digest(generated)) {
             throw new Error('spec changed after review was requested; gate and review again')
@@ -642,7 +663,7 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
     if (decision.decision === 'NEEDS_REVISION') {
         const stated = verdict.blockers.filter((blocker) => blocker.trim() !== '')
         const blockers = stated.length > 0 ? stated : [decision.reason]
-        const defect = await consumeRegenOrDefect(deps, repo, issue, {source: 'review', blockers})
+        const defect = await consumeRegenOrDefect(deps, repo, ref, {source: 'review', blockers})
         if (defect) {
             return defect
         }
@@ -652,12 +673,12 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
         return {
             kind: 'revise',
             repo,
-            issue,
+            prd: prdLabel(ref),
             source: 'review',
             reason: decision.reason,
             blockers,
             spawn: await dispatch(
-                await withRepositoryContext(buildReviseSpawn(prd, generated, blockers), deps, repo, issue, prd),
+                await withRepositoryContext(buildReviseSpawn(prd, generated, blockers), deps, repo, ref, prd),
                 repo,
                 'revise',
                 generatedPath
@@ -666,22 +687,22 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
         }
     }
 
-    const request = buildManifest(repo, issue, generated)
+    const request = buildManifest(repo, ref, generated)
     // S9: snapshot the PRD durably beside the spec — the traceability stage reads
     // it at finalize time (no gh re-fetch; scratch prd.json is transient).
     const prd = await readJsonFile<Prd>(prdPath)
-    // Replace any prior spec for this issue ONLY now that the replacement passed
+    // Replace any prior spec for this PRD ONLY now that the replacement passed
     // gate + review (a regen's old spec survives the whole loop — see resolveSpec).
-    // Delete-then-write, not write-then-delete: deleteByIssue matches by issue
+    // Delete-then-write, not write-then-delete: deleteByRef matches by PRD key
     // prefix and would remove the just-written dir; and a crash between the two
     // degrades to "no spec" (self-healing — the next resolve regenerates), never
     // to two dirs, which resolveByIssue treats as a store-integrity error.
     // Idempotent no-op on the fresh path (nothing matches).
-    await deps.store.deleteByIssue(repo, issue)
+    await deps.store.deleteByRef(repo, ref)
     // feature.json first: the store's own files, written last, are what makes the spec resolvable.
     if (deps.snapshot && deps.featureDataDir !== undefined) {
         const snapshot = await readJsonFile<RepositorySnapshot>(
-            join(specBuildDir(deps.scratchRoot, repo, issue), 'context.json')
+            join(specBuildDir(deps.scratchRoot, repo, ref), 'context.json')
         )
         const feature = validateFeatureSpec({
             version: 2,
@@ -697,7 +718,7 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
         )
     }
     const pointer = await deps.store.write(request, generated.specMd, prd)
-    return {kind: 'stored', repo, issue, pointer}
+    return {kind: 'stored', repo, prd: prdLabel(ref), pointer}
 }
 
 /**
@@ -705,14 +726,14 @@ export async function storeSpec(deps: SpecBuildDeps, repo: string, issue: number
  * `factory spec store` CLI seam produces a request IDENTICALLY to any in-process
  * caller (one source of truth for slug re-derivation + spec-id construction).
  */
-export function buildManifest(repo: string, issueNumber: number, generated: GenerateResult): SpecManifest {
-    const specId = makeSpecId(issueNumber, generated.slug)
+export function buildManifest(repo: string, ref: PrdRef, generated: GenerateResult): SpecManifest {
+    const specId = makeSpecId(ref, generated.slug)
     // Re-derive the canonical slug from the spec_id so the request slug always
     // matches the path segment (the generator's raw slug is sanitized by makeSpecId).
     const slug = specId.replace(/^\d+-/, '')
     return parseSpecManifest({
         spec_id: specId,
-        issue_number: issueNumber,
+        ...identityOf(ref),
         slug,
         repo,
         generated_at: nowIso(),

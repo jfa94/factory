@@ -237,6 +237,12 @@ export const ResultSchema = z.object({
 })
 export type FeatureResult = z.infer<typeof ResultSchema>
 
+/** What the runner posts to Linear once the feature is merged. */
+export interface PrdWriteback {
+    linear_id: string
+    comment: string
+}
+
 export type FeatureAction =
     | {
           kind: 'execute'
@@ -249,4 +255,11 @@ export type FeatureAction =
       }
     | {kind: 'wait'; run_id: string; reason: string; retry_after_seconds: number}
     | {kind: 'park'; run_id: string; reason: string}
-    | {kind: 'terminal'; run_id: string; status: FeatureRun['status']; delivery: FeatureRun['delivery']}
+    | {
+          kind: 'terminal'
+          run_id: string
+          status: FeatureRun['status']
+          delivery: FeatureRun['delivery']
+          /** Linear PRDs only, set on the merge transition: the runner posts the comment and moves the issue to Done. */
+          prd_writeback?: PrdWriteback
+      }

@@ -20,7 +20,8 @@ import {at} from '../shared/index.js'
 import {createLogger} from '../shared/logging.js'
 import {resolveDataDir, type DataDirOptions} from '../config/index.js'
 import {specDir, specsRoot, repoKey} from './paths.js'
-import type {Prd} from './gh.js'
+import {identityOf, parseSpecId, prdKey, prdLabel, type PrdRef} from './prd-ref.js'
+import type {Prd} from './schema.js'
 import {parseSpecManifest, parseSpecTasks, type SpecManifest, type SpecPointer} from './schema.js'
 
 const log = createLogger('spec:store')
@@ -30,34 +31,28 @@ const TASKS_FILE = 'tasks.json'
 const PRD_FILE = 'prd.json'
 
 /**
- * Construct a `spec_id` from the (stable) issue number + a human slug.
- * `makeSpecId(123, "Checkout Redesign") === "123-checkout-redesign"`.
- * The issue number is the rerun lookup key; the slug is derived once at creation
+ * Construct a `spec_id` from the (stable) PRD key + a human slug.
+ * `makeSpecId(githubRef(123), "Checkout Redesign") === "123-checkout-redesign"`,
+ * and `COM-123-checkout-redesign` for a Linear PRD.
+ * The PRD key is the rerun lookup key; the slug is derived once at creation
  * and is never re-derived on a rerun (resolveByIssue wins).
  */
-export function makeSpecId(issueNumber: number, slug: string): string {
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-        throw new Error(`makeSpecId: issue number must be a positive integer, got ${issueNumber}`)
-    }
+export function makeSpecId(ref: PrdRef, slug: string): string {
     const safeSlug = slugify(slug)
     if (safeSlug.length === 0) {
         throw new Error(`makeSpecId: slug '${slug}' has no usable characters`)
     }
-    const specId = `${issueNumber}-${safeSlug}`
+    const specId = `${prdKey(ref)}-${safeSlug}`
     // Validate the final id charset (defense in depth; also catches an oversized
     // composite that would later be rejected by specDir()).
     validateId(specId, 'spec-id')
     return specId
 }
 
-/** Extract the leading issue number from a `spec_id`, or null if it has none. */
-function issueOf(specId: string): number | null {
-    const m = /^(\d+)-/.exec(specId)
-    if (!m) {
-        return null
-    }
-    const n = Number(m[1])
-    return Number.isInteger(n) && n > 0 ? n : null
+/** True when the `spec_id` was minted for this PRD (same key, any slug). */
+function matchesRef(specId: string, ref: PrdRef): boolean {
+    const keyed = parseSpecId(specId)
+    return keyed !== null && prdKey(keyed.ref) === prdKey(ref)
 }
 
 /** The durable spec store. */
@@ -69,17 +64,14 @@ export class SpecStore {
     }
 
     /**
-     * Resolve an existing spec for `(repo, issueNumber)`. Scans the repo's spec
-     * dir for a `spec_id` starting with `<issue>-` and returns its parsed
-     * request, else null. The issue number (not the slug) is the lookup key.
+     * Resolve an existing spec for `(repo, ref)`. Scans the repo's spec
+     * dir for a `spec_id` starting with `<key>-` and returns its parsed
+     * request, else null. The PRD key (not the slug) is the lookup key.
      *
      * @throws if a matching dir exists but its request/tasks are unreadable or
      *         invalid (a corrupt durable spec is loud, never silently a miss).
      */
-    async resolveByIssue(repo: string, issueNumber: number): Promise<SpecManifest | null> {
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-            throw new Error(`resolveByIssue: issue number must be a positive integer, got ${issueNumber}`)
-        }
+    async resolveByRef(repo: string, ref: PrdRef): Promise<SpecManifest | null> {
         const repoRoot = join(specsRoot(this.dataDir), repoKey(repo))
 
         let entries: string[]
@@ -92,17 +84,14 @@ export class SpecStore {
             throw err
         }
 
-        const prefix = `${issueNumber}-`
-        const matches = entries.filter((e) => issueOf(e) === issueNumber && e.startsWith(prefix))
+        const matches = entries.filter((e) => matchesRef(e, ref))
         if (matches.length === 0) {
             return null
         }
         if (matches.length > 1) {
             // Two dirs for the same stable issue key is a store-integrity defect (one
             // spec per issue). Fail loud rather than arbitrarily pick one.
-            throw new Error(
-                `resolveByIssue: multiple specs for issue #${issueNumber} in ${repo}: ${matches.join(', ')}`
-            )
+            throw new Error(`resolveByRef: multiple specs for ${prdLabel(ref)} in ${repo}: ${matches.join(', ')}`)
         }
 
         const specId = at(matches, 0)
@@ -110,16 +99,13 @@ export class SpecStore {
     }
 
     /**
-     * Delete the canonical spec dir for `(repo, issueNumber)`, if one exists.
+     * Delete the canonical spec dir for `(repo, ref)`, if one exists.
      * Called by `storeSpec` immediately before writing a spec, so a regeneration
      * replaces the old spec only AFTER the new one passed gate + review (the old
      * spec, and any run pointing at it, survives the whole regen loop). Returns
      * `true` when a dir was deleted, `false` when nothing matched.
      */
-    async deleteByIssue(repo: string, issueNumber: number): Promise<boolean> {
-        if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-            throw new Error(`deleteByIssue: issue number must be a positive integer, got ${issueNumber}`)
-        }
+    async deleteByRef(repo: string, ref: PrdRef): Promise<boolean> {
         const repoRoot = join(specsRoot(this.dataDir), repoKey(repo))
 
         let entries: string[]
@@ -132,7 +118,7 @@ export class SpecStore {
             throw err
         }
 
-        const matches = entries.filter((e) => issueOf(e) === issueNumber)
+        const matches = entries.filter((e) => matchesRef(e, ref))
         if (matches.length === 0) {
             return false
         }
@@ -140,7 +126,7 @@ export class SpecStore {
         for (const specId of matches) {
             await rm(specDir(this.dataDir, repo, specId), {recursive: true, force: true})
         }
-        log.info(`deleted spec(s) for issue #${issueNumber} in ${repo}: ${matches.join(', ')}`)
+        log.info(`deleted spec(s) for ${prdLabel(ref)} in ${repo}: ${matches.join(', ')}`)
         return true
     }
 
@@ -155,10 +141,11 @@ export class SpecStore {
         // the header fields are intrinsic to the dir identity. This keeps tasks.json
         // a single source of truth rather than duplicating tasks in a separate file.
         const meta = await this.readMeta(dir)
+        const keyed = parseSpecId(specId)
         return parseSpecManifest({
             spec_id: specId,
-            issue_number: issueOf(specId) ?? meta.issue_number,
-            slug: specId.replace(/^\d+-/, ''),
+            ...(keyed ? identityOf(keyed.ref) : {issue_number: meta.issue_number}),
+            slug: keyed ? keyed.slug : specId,
             repo,
             generated_at: meta.generated_at,
             tasks,
@@ -186,6 +173,7 @@ export class SpecStore {
             join(dir, META_FILE),
             stringifyJson({
                 issue_number: parsed.issue_number,
+                linear_id: parsed.linear_id,
                 slug: parsed.slug,
                 repo: parsed.repo,
                 generated_at: parsed.generated_at,
@@ -201,7 +189,8 @@ export class SpecStore {
         return {
             repo: request.repo,
             spec_id: request.spec_id,
-            issue_number: request.issue_number,
+            ...(request.issue_number !== undefined ? {issue_number: request.issue_number} : {}),
+            ...(request.linear_id !== undefined ? {linear_id: request.linear_id} : {}),
         }
     }
 

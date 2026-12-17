@@ -13,11 +13,13 @@ import {
     type FeatureRun,
     type FeatureSpec,
     type FeatureAction,
+    type PrdWriteback,
     type FeatureResult,
     type Stage,
     type Attempt,
 } from './schema.js'
 import {parseGenerateResult} from '../spec/agents.js'
+import {prdKey, prdRefOf} from '../spec/prd-ref.js'
 import {acceptanceIds, currentTask, renderBrief} from './brief.js'
 
 const PANEL = ['quality-reviewer', 'implementation-reviewer', 'silent-failure-hunter', 'systemic-failure-reviewer']
@@ -66,7 +68,7 @@ export class FeatureEngine {
                 run_id: id,
                 repo: input.repo,
                 root: input.root,
-                branch: `factory/${spec.prd.issue_number}-${id}`,
+                branch: `factory/${prdKey(prdRefOf(spec.prd))}-${id}`,
                 worktree: join(input.root, '.claude', 'worktrees', `feature-${id}`),
                 base_branch: input.baseBranch,
                 remote: input.remote,
@@ -564,9 +566,17 @@ export class FeatureEngine {
     private wait(run: FeatureRun, reason: string, seconds = 60): FeatureAction {
         return {kind: 'wait', run_id: run.run_id, reason, retry_after_seconds: seconds}
     }
-    private async closeIssue(run: FeatureRun, pr: number): Promise<void> {
+    /** GitHub PRDs are closed here; a Linear PRD is handed to the runner as a write-back on the terminal action. */
+    private async closeIssue(run: FeatureRun, pr: number): Promise<PrdWriteback | undefined> {
         if (run.debug) {
-            return
+            return undefined
+        }
+        if (run.spec.prd.linear_id !== undefined) {
+            this.audit(run, 'linear write-back requested', {linear_id: run.spec.prd.linear_id})
+            return {
+                linear_id: run.spec.prd.linear_id,
+                comment: `Delivered by #${pr}, merged into ${run.base_branch}.`,
+            }
         }
         try {
             await this.runtime.closeIssue(run, pr)
@@ -574,10 +584,17 @@ export class FeatureEngine {
             // ponytail: the merge already landed; an open issue is cosmetic, so audit instead of parking.
             this.audit(run, 'issue close failed', {message: error instanceof Error ? error.message : String(error)})
         }
+        return undefined
     }
 
-    private terminal(run: FeatureRun): FeatureAction {
-        return {kind: 'terminal', run_id: run.run_id, status: run.status, delivery: run.delivery}
+    private terminal(run: FeatureRun, prdWriteback?: PrdWriteback): FeatureAction {
+        return {
+            kind: 'terminal',
+            run_id: run.run_id,
+            status: run.status,
+            delivery: run.delivery,
+            ...(prdWriteback !== undefined ? {prd_writeback: prdWriteback} : {}),
+        }
     }
 
     private repair(run: FeatureRun, boundary: Stage, feedback: string[]): void {
@@ -1120,8 +1137,7 @@ export class FeatureEngine {
                 run.status = 'completed'
                 run.delivery = {pr_number: merged.number, url: merged.url, head_sha: merged.head, outcome: 'merged'}
                 this.audit(run, 'merge confirmed', merged)
-                await this.closeIssue(run, merged.number)
-                return this.terminal(run)
+                return this.terminal(run, await this.closeIssue(run, merged.number))
             }
             const reconciliation = await this.runtime.reconcileBase(run)
             if (reconciliation === 'merged') {
@@ -1161,10 +1177,10 @@ export class FeatureEngine {
             if (result.kind === 'merged' || result.kind === 'review') {
                 run.status = result.kind === 'merged' ? 'completed' : 'ready-for-review'
                 run.delivery.outcome = result.kind === 'merged' ? 'merged' : 'review'
-                if (result.kind === 'merged') {
-                    await this.closeIssue(run, result.number)
-                }
-                return this.terminal(run)
+                return this.terminal(
+                    run,
+                    result.kind === 'merged' ? await this.closeIssue(run, result.number) : undefined
+                )
             }
             if (result.kind === 'failed') {
                 this.repair(run, 'deliver', [result.reason ?? 'required PR checks failed'])

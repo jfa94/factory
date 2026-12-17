@@ -11,7 +11,9 @@ import {join} from 'node:path'
 
 import {resolveSpec, gateSpec, storeSpec, buildManifest, type SpecBuildDeps} from './build.js'
 import {SpecStore} from './store.js'
-import type {GhClient, Prd} from './gh.js'
+import type {GhClient} from './gh.js'
+import type {Prd} from './schema.js'
+import {githubRef} from './prd-ref.js'
 import {fakeUsageSignal, type UsageReading} from '../quota/index.js'
 import {loadConfig, SPEC_DEFAULTS} from '../config/index.js'
 import {stringifyJson} from '../shared/json.js'
@@ -21,6 +23,7 @@ import {extractPrdRequirements} from './gates.js'
 
 const REPO = 'owner/app'
 const ISSUE = 123
+const REF = githubRef(ISSUE)
 
 /**
  * A HEALTHY PRD (S9: passes the specifiability gate — ≥200 chars of content,
@@ -192,7 +195,7 @@ async function briefContext(spawn: {brief_path: string}): Promise<Record<string,
 
 /** Write a scratch file into the (repo, issue) build dir. */
 async function writeScratch(name: string, value: unknown): Promise<void> {
-    const dir = specBuildDir(dataDir, REPO, ISSUE)
+    const dir = specBuildDir(dataDir, REPO, REF)
     await mkdir(dir, {recursive: true})
     await writeFile(join(dir, name), stringifyJson(value), 'utf8')
 }
@@ -206,7 +209,7 @@ afterEach(async () => {
 
 describe('resolveSpec', () => {
     it('emits the apex-pinned generate spawn + writes prd.json when no spec exists', async () => {
-        const env = await resolveSpec(deps(), REPO, ISSUE)
+        const env = await resolveSpec(deps(), REPO, REF)
         expect(env.kind).toBe('generate')
         if (env.kind !== 'generate') {
             throw new Error('unreachable')
@@ -249,7 +252,7 @@ describe('resolveSpec specifiability refusal (S9 — Δ pre-generation, zero age
                 },
             },
             REPO,
-            ISSUE
+            REF
         )
         expect(env).toMatchObject({kind: 'unspecifiable'})
         const blocker = env.kind === 'unspecifiable' ? env.blockers.join('') : ''
@@ -258,15 +261,36 @@ describe('resolveSpec specifiability refusal (S9 — Δ pre-generation, zero age
         expect(blocker).toContain(String(base.config.spec.prdBodyMaxBytes))
     })
 
+    it('refuses a PRD whose discussion exceeds the size cap instead of truncating it', async () => {
+        const base = depsWithBody(PRD_BODY)
+        const max = base.config.spec.prdBodyMaxBytes
+        const env = await resolveSpec(
+            {
+                ...base,
+                gh: {
+                    fetchPrd: async (n: number) => ({
+                        ...(await base.gh.fetchPrd(n)),
+                        comments: [{author: 'a', created_at: '2026-01-01T00:00:00Z', body: 'x'.repeat(max + 1)}],
+                    }),
+                },
+            },
+            REPO,
+            REF
+        )
+        expect(env).toMatchObject({kind: 'unspecifiable'})
+        const blocker = env.kind === 'unspecifiable' ? env.blockers.join('') : ''
+        expect(blocker).toContain('PRD comments and attachments')
+    })
+
     it('Δ an unspecifiable PRD emits the refusal envelope instead of generate', async () => {
-        const env = await resolveSpec(depsWithBody(TRIVIAL_BODY), REPO, ISSUE)
+        const env = await resolveSpec(depsWithBody(TRIVIAL_BODY), REPO, REF)
         expect(env.kind).toBe('unspecifiable')
         if (env.kind !== 'unspecifiable') {
             throw new Error('unreachable')
         }
 
         expect(env.repo).toBe(REPO)
-        expect(env.issue).toBe(ISSUE)
+        expect(env.prd).toBe('#123')
         expect(env.blockers.length).toBe(3)
         expect(env.blockers.every((b) => b.startsWith('specifiability:'))).toBe(true)
         // No spawn — the refusal is free.
@@ -281,9 +305,9 @@ describe('resolveSpec specifiability refusal (S9 — Δ pre-generation, zero age
 describe('resolveSpec over an existing spec', () => {
     it('emits generate even when a spec is already stored', async () => {
         const store = new SpecStore({dataDir})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
+        await store.write(buildManifest(REPO, REF, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
 
-        const env = await resolveSpec(deps(), REPO, ISSUE)
+        const env = await resolveSpec(deps(), REPO, REF)
         expect(env.kind).toBe('generate')
     })
 
@@ -291,31 +315,31 @@ describe('resolveSpec over an existing spec', () => {
         // A mid-loop failure (crash, quota pause) must leave the old spec — and any
         // active run pointing at it — intact. Deletion happens at storeSpec time.
         const store = new SpecStore({dataDir})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
+        await store.write(buildManifest(REPO, REF, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
 
-        await resolveSpec(deps(), REPO, ISSUE)
-        expect((await store.resolveByIssue(REPO, ISSUE))?.spec_id).toBe(`${ISSUE}-email-login`)
+        await resolveSpec(deps(), REPO, REF)
+        expect((await store.resolveByRef(REPO, REF))?.spec_id).toBe(`${ISSUE}-email-login`)
     })
 
     it('storeSpec replaces a different-slug old spec — no two-dirs integrity error', async () => {
         // Regen slug drift: the old spec is `123-email-login`, the regenerated one
         // comes back `123-login-rework`. Store must atomically-adjacently swap them.
         const store = new SpecStore({dataDir})
-        await store.write(buildManifest(REPO, ISSUE, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
+        await store.write(buildManifest(REPO, REF, PASS_GENERATED), PASS_GENERATED.specMd, PRD)
 
-        await resolveSpec(deps(), REPO, ISSUE) // writes scratch prd.json
+        await resolveSpec(deps(), REPO, REF) // writes scratch prd.json
         await writeScratch('generated.json', {...PASS_GENERATED, slug: 'login-rework'})
         await writeScratch('verdict.json', PASS_VERDICT)
 
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('stored')
         if (env.kind !== 'stored') {
             throw new Error('unreachable')
         }
         expect(env.pointer.spec_id).toBe(`${ISSUE}-login-rework`)
-        // Exactly one dir remains for the issue — the new one (resolveByIssue would
+        // Exactly one dir remains for the issue — the new one (resolveByRef would
         // throw loud on two).
-        expect((await store.resolveByIssue(REPO, ISSUE))?.spec_id).toBe(`${ISSUE}-login-rework`)
+        expect((await store.resolveByRef(REPO, REF))?.spec_id).toBe(`${ISSUE}-login-rework`)
     })
 })
 
@@ -329,9 +353,9 @@ describe('gateSpec', () => {
                     contracts: {'docs/architecture/overview.md': 'Use the existing auth service'},
                 }),
         }
-        await resolveSpec(v2, REPO, ISSUE)
+        await resolveSpec(v2, REPO, REF)
         await writeScratch('generated.json', {invalid: 'keep this prior output'})
-        const revision = await gateSpec(v2, REPO, ISSUE)
+        const revision = await gateSpec(v2, REPO, REF)
         expect(revision.kind).toBe('revise')
         if (revision.kind !== 'revise') {
             throw new Error('missing revision')
@@ -344,12 +368,12 @@ describe('gateSpec', () => {
 
     it('rejects uncovered v2 requirements during generation instead of at run creation', async () => {
         const v2 = {...deps(), snapshot: () => Promise.resolve({base_sha: 'a'.repeat(40), contracts: {}})}
-        await resolveSpec(v2, REPO, ISSUE)
+        await resolveSpec(v2, REPO, REF)
         await writeScratch('generated.json', {
             ...PASS_GENERATED,
             tasks: [{...PASS_TASK, slice_id: 'login', requirement_ids: ['R1']}],
         })
-        const revision = await gateSpec(v2, REPO, ISSUE)
+        const revision = await gateSpec(v2, REPO, REF)
         expect(revision).toMatchObject({kind: 'revise'})
         if (revision.kind !== 'revise') {
             throw new Error('missing revision')
@@ -359,7 +383,7 @@ describe('gateSpec', () => {
 
     it('reports every structural violation once in a single revision', async () => {
         const v2 = {...deps(), snapshot: () => Promise.resolve({base_sha: 'a'.repeat(40), contracts: {}})}
-        await resolveSpec(v2, REPO, ISSUE)
+        await resolveSpec(v2, REPO, REF)
         await writeScratch('generated.json', {
             ...PASS_GENERATED,
             tasks: [
@@ -367,7 +391,7 @@ describe('gateSpec', () => {
                 {...PASS_TASK, task_id: 'T2', slice_id: 'login', requirement_ids: ['R1'], depends_on: ['T9']},
             ],
         })
-        const revision = await gateSpec(v2, REPO, ISSUE)
+        const revision = await gateSpec(v2, REPO, REF)
         if (revision.kind !== 'revise') {
             throw new Error('missing revision')
         }
@@ -382,7 +406,7 @@ describe('gateSpec', () => {
 
     it('refuses to store output changed after the v2 gate/review snapshot', async () => {
         const v2 = {...deps(), snapshot: () => Promise.resolve({base_sha: 'a'.repeat(40), contracts: {}})}
-        await resolveSpec(v2, REPO, ISSUE)
+        await resolveSpec(v2, REPO, REF)
         const generated = {
             ...PASS_GENERATED,
             tasks: [
@@ -394,16 +418,16 @@ describe('gateSpec', () => {
             ],
         }
         await writeScratch('generated.json', generated)
-        expect(await gateSpec(v2, REPO, ISSUE)).toMatchObject({kind: 'review'})
+        expect(await gateSpec(v2, REPO, REF)).toMatchObject({kind: 'review'})
         await writeScratch('verdict.json', PASS_VERDICT)
         await writeScratch('generated.json', {...generated, specMd: '# Replaced after review'})
-        await expect(storeSpec(v2, REPO, ISSUE)).rejects.toThrow('changed')
+        await expect(storeSpec(v2, REPO, REF)).rejects.toThrow('changed')
     })
 
     it('resolves the repository snapshot (and so the base branch) once per spec build', async () => {
         const snapshot = vi.fn(() => Promise.resolve({base_sha: 'a'.repeat(40), contracts: {}}))
         const v2 = {...deps(), snapshot}
-        await resolveSpec(v2, REPO, ISSUE)
+        await resolveSpec(v2, REPO, REF)
         await writeScratch('generated.json', {
             ...PASS_GENERATED,
             tasks: [
@@ -414,15 +438,15 @@ describe('gateSpec', () => {
                 },
             ],
         })
-        expect(await gateSpec(v2, REPO, ISSUE)).toMatchObject({kind: 'review'})
+        expect(await gateSpec(v2, REPO, REF)).toMatchObject({kind: 'review'})
         await writeScratch('verdict.json', PASS_VERDICT)
-        expect(await storeSpec(v2, REPO, ISSUE)).toMatchObject({kind: 'stored'})
+        expect(await storeSpec(v2, REPO, REF)).toMatchObject({kind: 'stored'})
         expect(snapshot).toHaveBeenCalledOnce()
     })
 
     it('gates and stores a fenced generator reply and a fenced verdict with an identical digest', async () => {
         const v2 = {...deps(), snapshot: () => Promise.resolve({base_sha: 'a'.repeat(40), contracts: {}})}
-        await resolveSpec(v2, REPO, ISSUE)
+        await resolveSpec(v2, REPO, REF)
         const generated = {
             ...PASS_GENERATED,
             tasks: [
@@ -433,19 +457,19 @@ describe('gateSpec', () => {
                 },
             ],
         }
-        const dir = specBuildDir(dataDir, REPO, ISSUE)
+        const dir = specBuildDir(dataDir, REPO, REF)
         const fenced = (value: unknown) => `Here is the result:\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`
         await writeFile(join(dir, 'generated.json'), fenced(generated), 'utf8')
-        expect(await gateSpec(v2, REPO, ISSUE)).toMatchObject({kind: 'review'})
+        expect(await gateSpec(v2, REPO, REF)).toMatchObject({kind: 'review'})
         await writeFile(join(dir, 'verdict.json'), fenced(PASS_VERDICT), 'utf8')
-        expect(await storeSpec(v2, REPO, ISSUE)).toMatchObject({kind: 'stored'})
+        expect(await storeSpec(v2, REPO, REF)).toMatchObject({kind: 'stored'})
     })
 
     it('emits revise(source=gate) when a deterministic gate blocks', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // writes prd.json
+        await resolveSpec(deps(), REPO, REF) // writes prd.json
         await writeScratch('generated.json', FAIL_GENERATED)
 
-        const env = await gateSpec(deps(), REPO, ISSUE)
+        const env = await gateSpec(deps(), REPO, REF)
         expect(env.kind).toBe('revise')
         if (env.kind !== 'revise') {
             throw new Error('unreachable')
@@ -464,10 +488,10 @@ describe('gateSpec', () => {
     })
 
     it('emits the apex-pinned review spawn when gates pass', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // writes prd.json
+        await resolveSpec(deps(), REPO, REF) // writes prd.json
         await writeScratch('generated.json', PASS_GENERATED)
 
-        const env = await gateSpec(deps(), REPO, ISSUE)
+        const env = await gateSpec(deps(), REPO, REF)
         expect(env.kind).toBe('review')
         if (env.kind !== 'review') {
             throw new Error('unreachable')
@@ -480,8 +504,8 @@ describe('gateSpec', () => {
     })
 
     it('a generator that wrote no result file gets a bounded revision, not a crash', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
-        const env = await gateSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
+        const env = await gateSpec(deps(), REPO, REF)
         expect(env.kind).toBe('revise')
         if (env.kind !== 'revise') {
             throw new Error('unreachable')
@@ -491,7 +515,7 @@ describe('gateSpec', () => {
 
     it('each dispatch clears the result file it asks the agent to write (no stale result is re-read)', async () => {
         await writeScratch('generated.json', PASS_GENERATED)
-        const generate = await resolveSpec(deps(), REPO, ISSUE)
+        const generate = await resolveSpec(deps(), REPO, REF)
         if (generate.kind !== 'generate') {
             throw new Error('unreachable')
         }
@@ -499,7 +523,7 @@ describe('gateSpec', () => {
 
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', FAIL_VERDICT)
-        const review = await gateSpec(deps(), REPO, ISSUE)
+        const review = await gateSpec(deps(), REPO, REF)
         if (review.kind !== 'review') {
             throw new Error('unreachable')
         }
@@ -507,13 +531,13 @@ describe('gateSpec', () => {
     })
 
     it('returns invalid generated output through bounded revision with its validation errors', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
         // A resurrected legacy classifier value must parse-fail, never silently coerce.
         await writeScratch('generated.json', {
             ...PASS_GENERATED,
             tasks: [{...PASS_TASK, risk_tier: 'routine'}],
         })
-        const result = await gateSpec(deps(), REPO, ISSUE)
+        const result = await gateSpec(deps(), REPO, REF)
         expect(result.kind).toBe('revise')
         if (result.kind !== 'revise') {
             throw new Error('expected revision')
@@ -525,11 +549,11 @@ describe('gateSpec', () => {
 
 describe('storeSpec', () => {
     it('emits revise(source=review) when the verdict trips the dimension floor', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // writes prd.json (the revise spawn embeds the PRD)
+        await resolveSpec(deps(), REPO, REF) // writes prd.json (the revise spawn embeds the PRD)
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', FAIL_VERDICT)
 
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('revise')
         if (env.kind !== 'revise') {
             throw new Error('unreachable')
@@ -553,17 +577,17 @@ describe('storeSpec', () => {
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', FAIL_VERDICT) // NEEDS_REVISION → reads prd.json
         // NOTE: no resolveSpec(), so prd.json is absent.
-        await expect(storeSpec(deps(), REPO, ISSUE)).rejects.toThrow(/prd\.json|ENOENT/)
+        await expect(storeSpec(deps(), REPO, REF)).rejects.toThrow(/prd\.json|ENOENT/)
     })
 
     it('synthesizes [decision.reason] into review_feedback when the reviewer lists no blockers', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // writes prd.json
+        await resolveSpec(deps(), REPO, REF) // writes prd.json
         await writeScratch('generated.json', PASS_GENERATED)
         // The dimension floor (granularity 5 ≤ 5) trips NEEDS_REVISION even with an empty
         // blockers array — exercising the `[decision.reason]` fallback the truthy-branch test misses.
         await writeScratch('verdict.json', {...FAIL_VERDICT, blockers: []})
 
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('revise')
         if (env.kind !== 'revise') {
             throw new Error('unreachable')
@@ -575,11 +599,11 @@ describe('storeSpec', () => {
     })
 
     it('persists the spec on PASS (incl. the durable PRD snapshot) and returns a reusable pointer', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // writes scratch prd.json (S9: store snapshots it)
+        await resolveSpec(deps(), REPO, REF) // writes scratch prd.json (S9: store snapshots it)
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', PASS_VERDICT)
 
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('stored')
         if (env.kind !== 'stored') {
             throw new Error('unreachable')
@@ -594,15 +618,15 @@ describe('storeSpec', () => {
     })
 
     it('a reviewer that wrote no verdict is re-dispatched within the regen bound', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
         await writeScratch('generated.json', PASS_GENERATED)
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('review')
         if (env.kind !== 'review') {
             throw new Error('unreachable')
         }
         expect(await readFile(env.spawn.brief_path, 'utf8')).toContain(env.verdict_path)
-        expect(JSON.parse(await readFile(join(specBuildDir(dataDir, REPO, ISSUE), 'attempts.json'), 'utf8'))).toEqual({
+        expect(JSON.parse(await readFile(join(specBuildDir(dataDir, REPO, REF), 'attempts.json'), 'utf8'))).toEqual({
             iterations: 1,
         })
     })
@@ -611,17 +635,17 @@ describe('storeSpec', () => {
         ['missing a rubric dimension', 'schema'],
         ['that is not JSON', 'json'],
     ])('re-dispatches the reviewer for a verdict %s, spending one revision', async (_name, kind) => {
-        await resolveSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
         await writeScratch('generated.json', PASS_GENERATED)
         const {alignment, ...missingDim} = PASS_VERDICT.per_dimension
         void alignment
-        const dir = specBuildDir(dataDir, REPO, ISSUE)
+        const dir = specBuildDir(dataDir, REPO, REF)
         if (kind === 'schema') {
             await writeScratch('verdict.json', {...PASS_VERDICT, per_dimension: missingDim})
         } else {
             await writeFile(join(dir, 'verdict.json'), '{"decision": ', 'utf8')
         }
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('review')
         await expect(readFile(join(dir, 'verdict.json'), 'utf8')).rejects.toThrow()
         expect(JSON.parse(await readFile(join(dir, 'attempts.json'), 'utf8'))).toEqual({iterations: 1})
@@ -635,11 +659,11 @@ describe('storeSpec', () => {
 
 describe('resolveSpec quota gate (entry-only)', () => {
     it('over the 7d curve on a fresh PRD → pause scope 7d with the reset horizon (no spawn)', async () => {
-        const env = await resolveSpec(depsWithUsage(USAGE_OVER_7D), REPO, ISSUE)
+        const env = await resolveSpec(depsWithUsage(USAGE_OVER_7D), REPO, REF)
         expect(env).toMatchObject({
             kind: 'pause',
             repo: REPO,
-            issue: ISSUE,
+            prd: '#123',
             scope: '7d',
             resets_at_epoch: NOW + 604_800,
         })
@@ -647,42 +671,38 @@ describe('resolveSpec quota gate (entry-only)', () => {
     })
 
     it('over the 5h curve → pause scope 5h', async () => {
-        const env = await resolveSpec(depsWithUsage(USAGE_OVER_5H), REPO, ISSUE)
+        const env = await resolveSpec(depsWithUsage(USAGE_OVER_5H), REPO, REF)
         expect(env).toMatchObject({kind: 'pause', scope: '5h', resets_at_epoch: NOW + 18_000})
     })
 
     it('an unavailable usage reading fails CLOSED → pause scope unavailable, no reset horizon', async () => {
-        const env = await resolveSpec(depsWithUsage(USAGE_UNAVAILABLE), REPO, ISSUE)
+        const env = await resolveSpec(depsWithUsage(USAGE_UNAVAILABLE), REPO, REF)
         expect(env.kind).toBe('pause')
         if (env.kind !== 'pause') {
             throw new Error('unreachable')
         }
         expect(env.scope).toBe('unavailable')
         expect(env.resets_at_epoch).toBeUndefined()
-        expect(Object.keys(env).sort()).toEqual(['issue', 'kind', 'reason', 'repo', 'scope'])
+        expect(Object.keys(env).sort()).toEqual(['kind', 'prd', 'reason', 'repo', 'scope'])
     })
 
     it('an unspecifiable PRD beats the pause (the author learns the PRD is broken even over quota)', async () => {
-        const env = await resolveSpec(
-            {...depsWithBody(TRIVIAL_BODY), usage: fakeUsageSignal(USAGE_OVER_7D)},
-            REPO,
-            ISSUE
-        )
+        const env = await resolveSpec({...depsWithBody(TRIVIAL_BODY), usage: fakeUsageSignal(USAGE_OVER_7D)}, REPO, REF)
         expect(env.kind).toBe('unspecifiable')
     })
 
     it('ignoreQuota:true skips the gate entirely → generate', async () => {
-        const env = await resolveSpec(depsWithUsage(USAGE_OVER_7D), REPO, ISSUE, {ignoreQuota: true})
+        const env = await resolveSpec(depsWithUsage(USAGE_OVER_7D), REPO, REF, {ignoreQuota: true})
         expect(env.kind).toBe('generate')
     })
 
     it('gate and store are NOT quota-gated (a mid-loop pause would waste the paid generator spawn)', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // healthy entry
+        await resolveSpec(deps(), REPO, REF) // healthy entry
         await writeScratch('generated.json', PASS_GENERATED)
-        expect((await gateSpec(depsWithUsage(USAGE_OVER_7D), REPO, ISSUE)).kind).toBe('review')
+        expect((await gateSpec(depsWithUsage(USAGE_OVER_7D), REPO, REF)).kind).toBe('review')
 
         await writeScratch('verdict.json', PASS_VERDICT)
-        expect((await storeSpec(depsWithUsage(USAGE_OVER_7D), REPO, ISSUE)).kind).toBe('stored')
+        expect((await storeSpec(depsWithUsage(USAGE_OVER_7D), REPO, REF)).kind).toBe('stored')
     })
 })
 
@@ -698,26 +718,26 @@ describe('engine-owned regen bound (attempts.json)', () => {
     }
 
     async function readAttemptsFile(): Promise<unknown> {
-        return JSON.parse(await readFile(join(specBuildDir(dataDir, REPO, ISSUE), 'attempts.json'), 'utf8'))
+        return JSON.parse(await readFile(join(specBuildDir(dataDir, REPO, REF), 'attempts.json'), 'utf8'))
     }
 
     it('each revise increments the counter (gate source)', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
         await writeScratch('generated.json', FAIL_GENERATED)
 
-        expect((await gateSpec(deps(), REPO, ISSUE)).kind).toBe('revise')
+        expect((await gateSpec(deps(), REPO, REF)).kind).toBe('revise')
         expect(await readAttemptsFile()).toEqual({iterations: 1})
-        expect((await gateSpec(deps(), REPO, ISSUE)).kind).toBe('revise')
+        expect((await gateSpec(deps(), REPO, REF)).kind).toBe('revise')
         expect(await readAttemptsFile()).toEqual({iterations: 2})
     })
 
     it('over maxRegenIterations → terminal spec-defect with iterations + blockers', async () => {
         const d = depsWithMaxRegens(1)
-        await resolveSpec(d, REPO, ISSUE)
+        await resolveSpec(d, REPO, REF)
         await writeScratch('generated.json', FAIL_GENERATED)
 
-        expect((await gateSpec(d, REPO, ISSUE)).kind).toBe('revise') // 1/1 consumed
-        const env = await gateSpec(d, REPO, ISSUE) // would be regen #2 > 1
+        expect((await gateSpec(d, REPO, REF)).kind).toBe('revise') // 1/1 consumed
+        const env = await gateSpec(d, REPO, REF) // would be regen #2 > 1
         expect(env.kind).toBe('spec-defect')
         if (env.kind !== 'spec-defect') {
             throw new Error('unreachable')
@@ -732,17 +752,17 @@ describe('engine-owned regen bound (attempts.json)', () => {
 
     it('gate and review revises share ONE counter (bounds TOTAL regenerations)', async () => {
         const d = depsWithMaxRegens(2)
-        await resolveSpec(d, REPO, ISSUE)
+        await resolveSpec(d, REPO, REF)
 
         await writeScratch('generated.json', FAIL_GENERATED)
-        expect((await gateSpec(d, REPO, ISSUE)).kind).toBe('revise') // gate: 1/2
+        expect((await gateSpec(d, REPO, REF)).kind).toBe('revise') // gate: 1/2
 
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', FAIL_VERDICT)
-        expect((await storeSpec(d, REPO, ISSUE)).kind).toBe('revise') // review: 2/2
+        expect((await storeSpec(d, REPO, REF)).kind).toBe('revise') // review: 2/2
 
         await writeScratch('generated.json', PASS_GENERATED) // the revised spec
-        const env = await storeSpec(d, REPO, ISSUE) // regen #3 > 2
+        const env = await storeSpec(d, REPO, REF) // regen #3 > 2
         expect(env.kind).toBe('spec-defect')
         if (env.kind !== 'spec-defect') {
             throw new Error('unreachable')
@@ -753,38 +773,38 @@ describe('engine-owned regen bound (attempts.json)', () => {
 
     it('a fresh resolve emitting generate RESETS the counter', async () => {
         const d = depsWithMaxRegens(1)
-        await resolveSpec(d, REPO, ISSUE)
+        await resolveSpec(d, REPO, REF)
         await writeScratch('generated.json', FAIL_GENERATED)
-        expect((await gateSpec(d, REPO, ISSUE)).kind).toBe('revise') // 1/1 consumed
+        expect((await gateSpec(d, REPO, REF)).kind).toBe('revise') // 1/1 consumed
 
         // A new build loop for the same issue starts at zero.
-        await resolveSpec(d, REPO, ISSUE)
+        await resolveSpec(d, REPO, REF)
         expect(await readAttemptsFile()).toEqual({iterations: 0})
-        expect((await gateSpec(d, REPO, ISSUE)).kind).toBe('revise')
+        expect((await gateSpec(d, REPO, REF)).kind).toBe('revise')
     })
 
     it('a missing attempts.json counts as 0 (scratch wipe already breaks the loop via generated.json)', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
         await writeScratch('generated.json', FAIL_GENERATED)
-        await rm(join(specBuildDir(dataDir, REPO, ISSUE), 'attempts.json'), {force: true})
+        await rm(join(specBuildDir(dataDir, REPO, REF), 'attempts.json'), {force: true})
 
-        expect((await gateSpec(deps(), REPO, ISSUE)).kind).toBe('revise')
+        expect((await gateSpec(deps(), REPO, REF)).kind).toBe('revise')
         expect(await readAttemptsFile()).toEqual({iterations: 1})
     })
 
-    it('the spec-defect envelope carries EXACTLY {kind, repo, issue, source, iterations, max_iterations, reason, blockers}', async () => {
+    it('the spec-defect envelope carries EXACTLY {kind, repo, prd, source, iterations, max_iterations, reason, blockers}', async () => {
         const d = depsWithMaxRegens(0)
-        await resolveSpec(d, REPO, ISSUE)
+        await resolveSpec(d, REPO, REF)
         await writeScratch('generated.json', FAIL_GENERATED)
 
-        const env = await gateSpec(d, REPO, ISSUE)
+        const env = await gateSpec(d, REPO, REF)
         expect(env.kind).toBe('spec-defect')
         expect(Object.keys(env).sort()).toEqual([
             'blockers',
-            'issue',
             'iterations',
             'kind',
             'max_iterations',
+            'prd',
             'reason',
             'repo',
             'source',
@@ -797,23 +817,23 @@ describe('engine-owned regen bound (attempts.json)', () => {
 // ---------------------------------------------------------------------------
 
 describe('envelope exact shapes (runner contract)', () => {
-    it('Δ the unspecifiable envelope carries EXACTLY {kind, repo, issue, prd_path, blockers}', async () => {
-        const env = await resolveSpec(depsWithBody(TRIVIAL_BODY), REPO, ISSUE)
+    it('Δ the unspecifiable envelope carries EXACTLY {kind, repo, prd, prd_path, blockers}', async () => {
+        const env = await resolveSpec(depsWithBody(TRIVIAL_BODY), REPO, REF)
         expect(env.kind).toBe('unspecifiable')
-        expect(Object.keys(env).sort()).toEqual(['blockers', 'issue', 'kind', 'prd_path', 'repo'])
+        expect(Object.keys(env).sort()).toEqual(['blockers', 'kind', 'prd', 'prd_path', 'repo'])
     })
 
-    it('the gate-failure revise envelope carries EXACTLY {kind, repo, issue, source, reason, blockers, spawn, generated_path}', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
+    it('the gate-failure revise envelope carries EXACTLY {kind, repo, prd, source, reason, blockers, spawn, generated_path}', async () => {
+        await resolveSpec(deps(), REPO, REF)
         await writeScratch('generated.json', FAIL_GENERATED)
 
-        const env = await gateSpec(deps(), REPO, ISSUE)
+        const env = await gateSpec(deps(), REPO, REF)
         expect(env.kind).toBe('revise')
         expect(Object.keys(env).sort()).toEqual([
             'blockers',
             'generated_path',
-            'issue',
             'kind',
+            'prd',
             'reason',
             'repo',
             'source',
@@ -822,17 +842,17 @@ describe('envelope exact shapes (runner contract)', () => {
     })
 
     it('the review-failure revise envelope has the SAME shape as the gate one (single revise contract)', async () => {
-        await resolveSpec(deps(), REPO, ISSUE)
+        await resolveSpec(deps(), REPO, REF)
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', FAIL_VERDICT)
 
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         expect(env.kind).toBe('revise')
         expect(Object.keys(env).sort()).toEqual([
             'blockers',
             'generated_path',
-            'issue',
             'kind',
+            'prd',
             'reason',
             'repo',
             'source',
@@ -841,17 +861,17 @@ describe('envelope exact shapes (runner contract)', () => {
     })
 
     it('the stored spec is durable — the round-trip survives scratch-dir deletion (reads never touch scratch)', async () => {
-        await resolveSpec(deps(), REPO, ISSUE) // seeds scratch prd.json via the resolve path
+        await resolveSpec(deps(), REPO, REF) // seeds scratch prd.json via the resolve path
         await writeScratch('generated.json', PASS_GENERATED)
         await writeScratch('verdict.json', PASS_VERDICT)
-        const env = await storeSpec(deps(), REPO, ISSUE)
+        const env = await storeSpec(deps(), REPO, REF)
         if (env.kind !== 'stored') {
             throw new Error('unreachable')
         }
 
         // Scratch is transient: nuke the whole build dir, then read everything back
         // from the durable store alone.
-        await rm(specBuildDir(dataDir, REPO, ISSUE), {recursive: true, force: true})
+        await rm(specBuildDir(dataDir, REPO, REF), {recursive: true, force: true})
 
         const store = new SpecStore({dataDir})
         const request = await store.read(REPO, env.pointer.spec_id)

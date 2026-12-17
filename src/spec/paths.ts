@@ -4,6 +4,7 @@
  */
 import {join} from 'node:path'
 import {validateId} from '../shared/ids.js'
+import {prdKey, type PrdRef} from './prd-ref.js'
 
 /** Subdir name for the durable spec store. */
 export const SPECS_DIR = 'specs'
@@ -57,13 +58,10 @@ export function specBuildRoot(root: string): string {
 }
 
 /**
- * `<root>/spec-build/<repo-key>/<issue>` — the TRANSIENT, discardable scratch dir
- * for one generate/review loop, keyed by the PRD issue number. It stays
+ * `<root>/spec-build/<repo-key>/<prd-key>` — the TRANSIENT, discardable scratch dir
+ * for one generate/review loop, keyed by the PRD (issue number or Linear id). It stays
  * agent-writable: the spec agents write their result files here.
  */
-export function specBuildDir(root: string, repo: string, issueNumber: number): string {
-    if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
-        throw new Error(`specBuildDir: issue number must be a positive integer, got ${issueNumber}`)
-    }
-    return join(specBuildRoot(root), repoKey(repo), String(issueNumber))
+export function specBuildDir(root: string, repo: string, ref: PrdRef): string {
+    return join(specBuildRoot(root), repoKey(repo), prdKey(ref))
 }

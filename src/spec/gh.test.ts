@@ -40,6 +40,31 @@ describe('RealGhClient — isolation + loud failures', () => {
         expect(args).toContain('--repo')
     })
 
+    it('maps issue comments, oldest first, and omits the key when there are none', async () => {
+        const issue = {number: 42, title: 'T', body: 'B', labels: []}
+        const withComments = new RealGhClient({
+            exec: fakeExec(
+                execResult({
+                    stdout: JSON.stringify({
+                        ...issue,
+                        comments: [
+                            {author: {login: 'b'}, createdAt: '2026-02-01T00:00:00Z', body: 'later'},
+                            {author: null, createdAt: '2026-01-01T00:00:00Z', body: 'earlier'},
+                        ],
+                    }),
+                })
+            ),
+        })
+        expect((await withComments.fetchPrd(42)).comments).toEqual([
+            {author: 'unknown', created_at: '2026-01-01T00:00:00Z', body: 'earlier'},
+            {author: 'b', created_at: '2026-02-01T00:00:00Z', body: 'later'},
+        ])
+        const none = new RealGhClient({
+            exec: fakeExec(execResult({stdout: JSON.stringify({...issue, comments: []})})),
+        })
+        expect(await none.fetchPrd(42)).not.toHaveProperty('comments')
+    })
+
     it('gh-not-authed surfaces a distinct GhAuthError (loud)', async () => {
         const exec = fakeExec(
             execResult({

@@ -27,6 +27,7 @@ import {join} from 'node:path'
 import {z} from 'zod'
 import {runnerName, validateCommand, type CommandValidation} from '../../shared/command-allowlist.js'
 import {GATE_IDS, type GateId} from './gate-id.js'
+import {prdKey, type PrdRef} from '../../spec/prd-ref.js'
 
 /** Where the contract lives, relative to the target repo root / worktree. */
 export const GATE_CONTRACT_REL = '.factory/gates.json'
@@ -377,9 +378,10 @@ export function requiredCheckExtras(contract: GateContract | undefined): Require
 }
 
 /** The PR title for `title` and `issue` under the contract's template. */
-export function prTitle(contract: GateContract | undefined, title: string, issue: number): string {
-    const template = contract?.prTitle ?? 'feat: <title> (#<issue>)'
-    return template.replace(/<title>|<issue>/g, (token) => (token === '<title>' ? title : String(issue)))
+export function prTitle(contract: GateContract | undefined, title: string, ref: PrdRef): string {
+    const template =
+        contract?.prTitle ?? (ref.source === 'github' ? 'feat: <title> (#<issue>)' : 'feat: <title> (<issue>)')
+    return template.replace(/<title>|<issue>/g, (token) => (token === '<title>' ? title : prdKey(ref)))
 }
 
 /** The end-to-end command argv and directory, defaulting to Playwright under `e2e/`. */

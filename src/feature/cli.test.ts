@@ -23,7 +23,7 @@ const fake = vi.hoisted(() => ({
 vi.mock('../git/index.js', () => ({DefaultGitClient: vi.fn(), resolveRepo: () => Promise.resolve('owner/repo')}))
 vi.mock('../spec/store.js', () => ({
     SpecStore: class {
-        resolveByIssue = fake.resolve
+        resolveByRef = fake.resolve
     },
 }))
 vi.mock('../spec/gh.js', () => ({
@@ -123,7 +123,7 @@ describe('v2 CLI contract', () => {
             vi.spyOn(FeatureStore.prototype, 'withRepo').mockRejectedValue(new LockBusyError('owner/repo'))
 
         it('next-action waits, resume and cancel refuse without a state change', async () => {
-            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
             const before = state()
             hold()
             output = ''
@@ -142,7 +142,7 @@ describe('v2 CLI contract', () => {
         })
 
         it('stop leaves a request that the next advance honours, then clears', async () => {
-            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
             const held = hold()
             output = ''
             expect(await call('run', 'stop', '--run', 'run')).toBe(0)
@@ -159,7 +159,7 @@ describe('v2 CLI contract', () => {
         })
 
         it('resume clears a stale stop request; an idle stop leaves none', async () => {
-            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
             expect(await call('run', 'stop', '--run', 'run')).toBe(0)
             expect(existsSync(marker())).toBe(false)
             await new FeatureStore(dataDir).requestStop('run')
@@ -171,7 +171,7 @@ describe('v2 CLI contract', () => {
         })
 
         it('a busy stop of a terminal run is refused and leaves no request', async () => {
-            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
             expect(await call('run', 'cancel', '--run', 'run')).toBe(0)
             hold()
             await expect(call('run', 'stop', '--run', 'run')).rejects.toThrow('terminal run cannot be stopped')
@@ -180,7 +180,7 @@ describe('v2 CLI contract', () => {
     })
 
     it('refuses next-action and resume from a session rooted in another repository', async () => {
-        expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+        expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
         fake.root = join(dir, 'elsewhere')
         await mkdir(fake.root)
         expect(await call('next-action', '--run', 'run', '--driver', 'driver')).toBe(2)
@@ -189,7 +189,7 @@ describe('v2 CLI contract', () => {
     })
 
     it('hands run ownership to the session that drives next-action or resume', async () => {
-        expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+        expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
         const store = new FeatureStore(dataDir)
         vi.stubEnv('CLAUDE_CODE_SESSION_ID', 'second-session')
         expect(await call('next-action', '--run', 'run')).toBe(0)
@@ -207,7 +207,7 @@ describe('v2 CLI contract', () => {
 
     it('creates a fresh run with persisted flags, lists it, dispatches, stops and recovers', async () => {
         expect(
-            await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship', '--e2e', '--ignore-quota')
+            await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship', '--e2e', '--ignore-quota')
         ).toBe(0)
         expect(fake.preflight).toHaveBeenCalledOnce()
         const store = new FeatureStore(dataDir)
@@ -265,8 +265,8 @@ describe('v2 CLI contract', () => {
         expect(JSON.parse(output)).toMatchObject({status: 'cancelled'})
     })
     it('persists a local ship mode and rejects conflicting or malformed ship flags', async () => {
-        expect(await call('run', 'create', '--issue', '1', '--run-id', 'both', '--no-ship', '--local')).toBe(2)
-        expect(await call('run', 'create', '--issue', '1', '--run-id', 'local', '--local', '--ignore-quota')).toBe(0)
+        expect(await call('run', 'create', '--gh', '1', '--run-id', 'both', '--no-ship', '--local')).toBe(2)
+        expect(await call('run', 'create', '--gh', '1', '--run-id', 'local', '--local', '--ignore-quota')).toBe(0)
         expect(await new FeatureStore(dataDir).read('local')).toMatchObject({ship_mode: 'local'})
         expect(await call('resume', '--run', 'local', '--ship', 'merge')).toBe(2)
         expect(await call('resume', '--run', 'local', '--ship', 'live')).toBe(0)
@@ -274,7 +274,7 @@ describe('v2 CLI contract', () => {
         expect(await new FeatureStore(dataDir).read('local')).toMatchObject({ship_mode: 'live'})
     })
     it('resume --ignore-quota turns quota pacing off for the run', async () => {
-        expect(await call('run', 'create', '--issue', '1', '--run-id', 'paced')).toBe(0)
+        expect(await call('run', 'create', '--gh', '1', '--run-id', 'paced')).toBe(0)
         expect(await new FeatureStore(dataDir).read('paced')).toMatchObject({ignore_quota: false})
         expect(await call('resume', '--run', 'paced', '--ignore-quota')).toBe(0)
         expect(await new FeatureStore(dataDir).read('paced')).toMatchObject({ignore_quota: true})
@@ -315,7 +315,7 @@ describe('v2 CLI contract', () => {
             if (kind === 'protection') {
                 fake.preflight.mockRejectedValue(new Error('protection missing'))
             }
-            await expect(call('run', 'create', '--issue', '1')).rejects.toThrow()
+            await expect(call('run', 'create', '--gh', '1')).rejects.toThrow()
             expect(await new FeatureStore(dataDir).list()).toEqual([])
         }
     )
@@ -333,14 +333,14 @@ describe('v2 CLI contract', () => {
             ['the gate contract', '.factory/gates.json', 'changed .factory/gates.json'],
         ])('refuses when the change touches %s', async (_label, changed, message) => {
             fake.diff.mockReturnValue(`other.ts\n${changed}`)
-            await expect(call('run', 'create', '--issue', '1')).rejects.toThrow(message)
+            await expect(call('run', 'create', '--gh', '1')).rejects.toThrow(message)
             expect(await new FeatureStore(dataDir).list()).toEqual([])
         })
 
         it('refuses when the reviewed base is not an ancestor of the current one', async () => {
             fake.ancestor.mockReturnValue(false)
             fake.diff.mockReturnValue('other.ts')
-            await expect(call('run', 'create', '--issue', '1')).rejects.toThrow('base changed after spec review')
+            await expect(call('run', 'create', '--gh', '1')).rejects.toThrow('base changed after spec review')
             expect(await new FeatureStore(dataDir).list()).toEqual([])
         })
 
@@ -348,7 +348,7 @@ describe('v2 CLI contract', () => {
             fake.diff.mockReturnValue('other.ts\nCLAUDE.md')
             fake.snapshot.mockResolvedValue({base_sha: NEW_BASE, contracts: {'CLAUDE.md': 'current rules'}})
             const before = stored()
-            expect(await call('run', 'create', '--issue', '1', '--run-id', 'run', '--no-ship')).toBe(0)
+            expect(await call('run', 'create', '--gh', '1', '--run-id', 'run', '--no-ship')).toBe(0)
             const run = await new FeatureStore(dataDir).read('run')
             expect(run.spec.base_sha).toBe(NEW_BASE)
             expect(run.spec.contracts).toEqual({'CLAUDE.md': 'current rules'})
@@ -360,8 +360,8 @@ describe('v2 CLI contract', () => {
         expect(await call('run', '--help')).toBe(0)
         expect(output).toContain('Factory v2')
         expect(await call('run', 'reset')).toBe(2)
-        expect(await call('run', 'create', '--issue', '0')).toBe(2)
-        expect(await call('run', 'create', '--issue', '1', '--supersede')).toBe(2)
+        expect(await call('run', 'create', '--gh', '0')).toBe(2)
+        expect(await call('run', 'create', '--gh', '1', '--supersede')).toBe(2)
         expect(await call('next-action', '--run', 'run', '--driver', 'driver', '--results', 'x.json')).toBe(2)
         expect(await call('debug', 'unsupported', '--run-id', 'run')).toBe(2)
     })

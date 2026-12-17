@@ -24,7 +24,7 @@ pass at the feature check. This guide assumes you already know how to
 ## 2. Start the run
 
 ```text
-/factory:run --issue <N> [--repo <owner/name>] --e2e
+/factory:run --gh <N> [--repo <owner/name>] --e2e
 ```
 
 `--e2e` is set at `run create` and persisted on the run. It combines with

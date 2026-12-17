@@ -13,7 +13,10 @@ import {DefaultGitClient, resolveRepo} from '../git/index.js'
 import {resolveBaseBranch} from '../git/base-branch.js'
 import {SpecStore} from '../spec/store.js'
 import {RealGhClient} from '../spec/gh.js'
-import {specDir} from '../spec/paths.js'
+import {LinearSnapshotReader} from '../spec/linear.js'
+import {fetchPrd} from '../spec/prd-source.js'
+import {parsePrdRefArgs, PRD_REF_FLAGS} from '../cli/prd-ref-args.js'
+import {defaultSpecBuildRoot, specDir} from '../spec/paths.js'
 import {repositorySnapshot} from '../spec/snapshot.js'
 import {driftConflicts} from '../spec/execution.js'
 import {FeatureEngine} from './engine.js'
@@ -24,8 +27,8 @@ import {assertFeatureEnvironment} from './preflight.js'
 
 const HELP = `Factory v2 — sequential feature delivery
 
-factory spec resolve|gate|store --issue <n>
-factory run create --issue <n> [--no-ship | --local] [--e2e] [--ignore-quota]
+factory spec resolve|gate|store (--gh <n> | --linear <ID>)   # resolve with --linear also needs --snapshot <path>
+factory run create (--gh <n> | --linear <ID> --snapshot <path>) [--no-ship | --local] [--e2e] [--ignore-quota]
 factory next-action --run <id>
 factory run stop --run <id>
 factory resume --run <id> [--answer <text> [--accept]] [--recover] [--ship live|no-ship] [--ignore-quota]
@@ -65,7 +68,7 @@ export function featureCommand(name: string): Subcommand {
         run: withUsageGuard(`factory ${name}`, async (argv) => {
             const allowed =
                 name === 'run' && argv[0] === 'create'
-                    ? ['issue', 'repo', 'run-id', 'no-ship', 'local', 'e2e', 'ignore-quota']
+                    ? [...PRD_REF_FLAGS, 'repo', 'run-id', 'no-ship', 'local', 'e2e', 'ignore-quota']
                     : name === 'debug'
                       ? ['base', 'repo', 'run-id', 'ignore-quota']
                       : name === 'resume'
@@ -167,21 +170,26 @@ export function featureCommand(name: string): Subcommand {
                     emitJson(run)
                     return EXIT.OK
                 }
-                const issue = Number(args.requireFlag('issue'))
-                if (!Number.isSafeInteger(issue) || issue <= 0) {
-                    throw new UsageError('--issue must be a positive integer')
-                }
+                const {ref, snapshot: prdSnapshot} = parsePrdRefArgs(args, {snapshot: 'required'})
                 const specData = join(dataDir, 'v2')
-                const manifest = await new SpecStore({dataDir: specData}).resolveByIssue(repo, issue)
+                const manifest = await new SpecStore({dataDir: specData}).resolveByRef(repo, ref)
                 if (!manifest) {
                     throw new Error('generate and review a fresh v2 spec first')
                 }
                 let spec = validateFeatureSpec(
                     JSON.parse(await readFile(join(specDir(specData, repo, manifest.spec_id), 'feature.json'), 'utf8'))
                 )
-                const currentPrd = await new RealGhClient({bodyMaxBytes: config.spec.prdBodyMaxBytes}).fetchPrd(issue, {
-                    repo,
-                })
+                const currentPrd = await fetchPrd(
+                    ref,
+                    {
+                        gh: new RealGhClient({bodyMaxBytes: config.spec.prdBodyMaxBytes}),
+                        linear: new LinearSnapshotReader({
+                            root: defaultSpecBuildRoot(root),
+                            bodyMaxBytes: config.spec.prdBodyMaxBytes,
+                        }),
+                    },
+                    {repo, snapshot: prdSnapshot}
+                )
                 const snapshot = await repositorySnapshot(root, baseBranch)
                 if (digest(currentPrd) !== digest(spec.prd)) {
                     throw new Error('PRD changed after spec review; regenerate against the current repository')

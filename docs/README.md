@@ -1,17 +1,19 @@
-<!-- last-documented: 6897011b85bad619bedb1eec401bd6d4e2b8979c -->
+<!-- last-documented: 026b0c8ecc09a0abfc917ca8ef7089a6bb93a16d -->
 
 # Dark Factory Plugin
 
-Factory is a Claude Code plugin that turns a GitHub PRD issue into one reviewed,
-integrated feature pull request without a human in the loop. It is for a developer
-who wants to hand off well-specified features and come back to a PR whose tests,
-checks and reviews already passed.
+Factory is a Claude Code plugin that turns a PRD, written as a GitHub or a Linear
+issue, into one reviewed, integrated feature pull request without a human in the
+loop. It is for a developer who wants to hand off well-specified features and come
+back to a PR whose tests, checks and reviews already passed.
 
 ## What it does
 
 1. **Spec.** A `spec-generator` agent turns the PRD into an executable spec:
    tasks with acceptance criteria, dependencies and slices, snapshotted against the
-   PRD, the base commit and the repository's committed contracts. A `spec-reviewer`
+   PRD, the base commit and the repository's committed contracts. Requirements come
+   from the issue description only; its comments (and, for Linear, the attachments
+   the description or a comment references) are shown as context. A `spec-reviewer`
    scores it, and deterministic checks enforce requirement coverage, dependency
    order and contiguous slices. Up to five revisions are allowed.
 2. **Build.** One run creates one feature branch and worktree from the base branch
@@ -26,6 +28,8 @@ checks and reviews already passed.
 4. **Deliver.** The run opens one PR. With `--no-ship` it stops at a PR ready for
    review; otherwise it completes only after observing the reviewed HEAD merged.
    Factory never merges into `main`; a run based on `main` stops ready for review.
+   After the merge a GitHub PRD is closed, and a Linear PRD is commented on and
+   moved to Done by the runner.
 
 ## Design philosophy
 

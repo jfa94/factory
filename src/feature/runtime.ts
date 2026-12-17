@@ -38,6 +38,7 @@ import {isDbPath} from '../verifier/deterministic/db-detect.js'
 import {evaluate, secondsToNextWindowDay, secondsToNextWindowHour, type UsageSignal} from '../quota/index.js'
 import {safeRepoPath} from '../spec/execution.js'
 import {runSpecGates} from '../spec/gates.js'
+import {prdLabel, prdRefOf} from '../spec/prd-ref.js'
 import {provisionWorktree} from '../git/provision.js'
 import {TransientFailure, type FeatureRuntime, type CheckResult, type DeliveryResult, type QuotaWait} from './ports.js'
 import type {FeatureRun, Stage, Claim, FeatureSpec} from './schema.js'
@@ -600,9 +601,9 @@ export class LocalFeatureRuntime implements FeatureRuntime {
                     '--base',
                     run.base_branch,
                     '--title',
-                    prTitle(await this.contract(run), run.spec.prd.title, run.spec.prd.issue_number),
+                    prTitle(await this.contract(run), run.spec.prd.title, prdRefOf(run.spec.prd)),
                     '--body',
-                    `Implements #${run.spec.prd.issue_number}.\n\nFactory run ${run.run_id}; reviewed HEAD ${head}.\nSpec ${run.spec_digest}.`,
+                    `Implements ${prdLabel(prdRefOf(run.spec.prd))}.\n\nFactory run ${run.run_id}; reviewed HEAD ${head}.\nSpec ${run.spec_digest}.`,
                 ],
                 run.worktree,
                 true
@@ -709,12 +710,16 @@ export class LocalFeatureRuntime implements FeatureRuntime {
     }
 
     async closeIssue(run: FeatureRun, pr: number): Promise<void> {
+        const issueNumber = run.spec.prd.issue_number
+        if (issueNumber === undefined) {
+            throw new Error('closeIssue is for GitHub PRDs; a Linear PRD is written back by the runner')
+        }
         await this.checked(
             'gh',
             [
                 'issue',
                 'close',
-                String(run.spec.prd.issue_number),
+                String(issueNumber),
                 '--repo',
                 run.repo,
                 '--comment',

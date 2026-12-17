@@ -6888,11 +6888,20 @@ import { createHash } from "node:crypto";
 
 // src/spec/schema.ts
 var RiskTierEnum = external_exports.enum(["low", "medium", "high"]);
+var IssueNumberSchema = external_exports.number().int().positive();
+var LinearIdSchema = external_exports.string().regex(/^[A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8}$/);
+var IDENTITY_MESSAGE = "exactly one of issue_number and linear_id is required";
+function hasExactlyOneIdentity(v) {
+  return v.issue_number === void 0 !== (v.linear_id === void 0);
+}
+var PrdCommentSchema = external_exports.object({ author: external_exports.string(), created_at: external_exports.string(), body: external_exports.string() }).strict();
+var PrdAttachmentSchema = external_exports.object({ ref: external_exports.string().min(1), title: external_exports.string(), content: external_exports.string().optional() }).strict();
 var SpecPointerSchema = external_exports.object({
   repo: external_exports.string().min(1),
   spec_id: external_exports.string().min(1),
-  issue_number: external_exports.number().int().positive()
-});
+  issue_number: IssueNumberSchema.optional(),
+  linear_id: LinearIdSchema.optional()
+}).refine(hasExactlyOneIdentity, IDENTITY_MESSAGE);
 var SpecTaskSchema = external_exports.object({
   /** Stable task id within the spec (charset enforced by the consumer). */
   task_id: external_exports.string().min(1),
@@ -6923,22 +6932,28 @@ var SpecTaskSchema = external_exports.object({
 var SpecTasksSchema = external_exports.array(SpecTaskSchema).min(1);
 var SpecManifestSchema = external_exports.object({
   spec_id: external_exports.string().min(1),
-  issue_number: external_exports.number().int().positive(),
+  issue_number: IssueNumberSchema.optional(),
+  linear_id: LinearIdSchema.optional(),
   slug: external_exports.string().min(1),
   /** Repo identity, e.g. "owner/name" (sanitized to a path segment by the store). */
   repo: external_exports.string().min(1),
   /** ISO-8601 creation timestamp. */
   generated_at: external_exports.string().min(1),
   tasks: SpecTasksSchema
-}).strict();
+}).strict().refine(hasExactlyOneIdentity, IDENTITY_MESSAGE);
 var PrdSchema = external_exports.object({
-  issue_number: external_exports.number(),
+  issue_number: external_exports.number().optional(),
+  linear_id: LinearIdSchema.optional(),
   title: external_exports.string(),
   body: external_exports.string(),
   labels: external_exports.array(external_exports.string()),
   body_truncated: external_exports.boolean(),
-  body_bytes: external_exports.number().int().optional()
-}).strict();
+  body_bytes: external_exports.number().int().optional(),
+  /** Discussion context only: never a source of gated requirements. Omitted when empty. */
+  comments: external_exports.array(PrdCommentSchema).min(1).optional(),
+  /** Linear only: attachments referenced by the description or a comment. Omitted when empty. */
+  attachments: external_exports.array(PrdAttachmentSchema).min(1).optional()
+}).strict().refine(hasExactlyOneIdentity, IDENTITY_MESSAGE);
 
 // src/spec/gates.ts
 var STOP_WORDS = new Set(

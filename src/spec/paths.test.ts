@@ -1,3 +1,4 @@
+import {githubRef} from './prd-ref.js'
 import {describe, expect, it} from 'vitest'
 import {join} from 'node:path'
 import {defaultSpecBuildRoot, repoKey, specBuildDir, specDir} from './paths.js'
@@ -41,16 +42,18 @@ describe('spec store layout', () => {
 
 describe('specBuildDir — transient spec-build scratch', () => {
     it('is keyed by (repo, issue) under <root>/spec-build', () => {
-        expect(specBuildDir('/tmp/root', 'acme/widgets', 7)).toBe(join('/tmp/root', 'spec-build', 'acme-widgets', '7'))
+        expect(specBuildDir('/tmp/root', 'acme/widgets', githubRef(7))).toBe(
+            join('/tmp/root', 'spec-build', 'acme-widgets', '7')
+        )
     })
     it('rejects a non-positive or non-integer issue number', () => {
-        expect(() => specBuildDir('/tmp/root', 'acme/widgets', 0)).toThrow(/positive integer/)
-        expect(() => specBuildDir('/tmp/root', 'acme/widgets', 1.5)).toThrow(/positive integer/)
+        expect(() => specBuildDir('/tmp/root', 'acme/widgets', githubRef(0))).toThrow(/positive integer/)
+        expect(() => specBuildDir('/tmp/root', 'acme/widgets', githubRef(1.5))).toThrow(/positive integer/)
     })
     it('roots production scratch under the repo .claude/worktrees/ (exempt from protected-path prompts)', () => {
         const root = defaultSpecBuildRoot('/repo')
         expect(root).toBe(join('/repo', '.claude', 'worktrees'))
-        expect(specBuildDir(root, 'acme/widgets', 7)).toBe(
+        expect(specBuildDir(root, 'acme/widgets', githubRef(7))).toBe(
             join('/repo', '.claude', 'worktrees', 'spec-build', 'acme-widgets', '7')
         )
     })

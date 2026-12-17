@@ -3428,6 +3428,44 @@ the order squash, merge commit, rebase.
 
 ---
 
+## Decision 79 — A PRD Is a GitHub or a Linear Issue (`--gh` | `--linear`)
+
+**Date:** 2026-12-17
+
+**Context:** Comms Centre keeps its PRDs only in Linear and will not mirror them into
+GitHub issues. The factory accepted only `--issue <N>`, fetched with `gh`.
+
+**Decision:** `--issue` is replaced, with no alias, by exactly one of `--gh <N>` or
+`--linear <ID>` on `spec resolve|gate|store`, `run create` and `/factory:run`.
+
+- **Fetch:** the CLI never calls Linear. The runner reads the issue through the Linear MCP
+  and writes a snapshot under `<repo>/.claude/worktrees/`; `--snapshot <path>` is required
+  with `--linear` on `spec resolve` and `run create`. The CLI validates it strictly and
+  deletes it once read, so a stale file cannot satisfy the "PRD changed after spec review"
+  check.
+- **Content:** title, description and comments, for both sources. A Linear snapshot also
+  carries attachments and documents the description or a comment references; non-text ones
+  are recorded as `{ref, title}` without content, and the run does not fail.
+- **Context, not requirements:** only the description feeds requirement extraction and the
+  specifiability and traceability gates. Comments and attachments reach the generator,
+  reviewer and briefs as a separate "Discussion" field, and count for PRD freshness.
+  A discussion larger than `spec.prdBodyMaxBytes` makes the PRD unspecifiable.
+- **Compatibility:** `PrdSchema` takes `issue_number` or `linear_id`, and `comments` and
+  `attachments` are omitted when empty, so existing stored specs and digests are unchanged.
+  Existing GitHub specs whose issues have comments fail the freshness check once and must
+  be regenerated.
+- **Delivery:** the branch is `factory/<COM-123 or number>-<spec id>`. A Linear PR defaults
+  to `feat: <title> (COM-123)` and `Implements COM-123.`; a custom `prTitle` is unchanged.
+- **Write-back:** on an observed merge the terminal action carries `prd_writeback`; the
+  runner comments on the Linear issue and moves it to Done. It is emitted once, at the
+  merge transition. GitHub keeps `closeIssue`.
+
+**Consequences:** If the runner session dies after the merge but before posting, the Linear
+write-back is lost; Linear's own GitHub integration still links the PR from the branch and
+title. The user skills `write-a-prd` and `prd-to-spec` gained the matching Linear source.
+
+---
+
 ## Open Questions
 
 ### Codex Plugin Availability

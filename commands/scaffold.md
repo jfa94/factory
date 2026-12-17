@@ -136,7 +136,7 @@ Report:
 Then remind the user:
 
 - Run `/factory:configure` to inspect or change any setting.
-- Run `/factory:run --issue <N>` to kick off a pipeline (`--repo` auto-derived from origin).
+- Run `/factory:run --gh <N>` (or `--linear <ID>`) to kick off a pipeline (`--repo` auto-derived from origin).
 
 > The bash-era extras (progress files, `init.sh`, TruffleHog prompt, the `safety.*`
 > write-blocklist) are gone: run/spec state lives outside the repo under the data dir, and

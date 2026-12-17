@@ -9,15 +9,32 @@ import {z} from 'zod'
 /** Judged difficulty × stakes of a task. */
 export const RiskTierEnum = z.enum(['low', 'medium', 'high'])
 
+const IssueNumberSchema = z.number().int().positive()
+const LinearIdSchema = z.string().regex(/^[A-Z][A-Z0-9]{0,9}-[1-9]\d{0,8}$/)
+const IDENTITY_MESSAGE = 'exactly one of issue_number and linear_id is required'
+
+function hasExactlyOneIdentity(v: {issue_number?: number | undefined; linear_id?: string | undefined}): boolean {
+    return (v.issue_number === undefined) !== (v.linear_id === undefined)
+}
+
+export const PrdCommentSchema = z.object({author: z.string(), created_at: z.string(), body: z.string()}).strict()
+
+export const PrdAttachmentSchema = z
+    .object({ref: z.string().min(1), title: z.string(), content: z.string().optional()})
+    .strict()
+
 /**
  * A run-facing pointer into the durable spec store, keyed by (repo, spec-id).
  * `spec_id = "<issue>-<slug>"`; the issue number is the stable lookup key.
  */
-export const SpecPointerSchema = z.object({
-    repo: z.string().min(1),
-    spec_id: z.string().min(1),
-    issue_number: z.number().int().positive(),
-})
+export const SpecPointerSchema = z
+    .object({
+        repo: z.string().min(1),
+        spec_id: z.string().min(1),
+        issue_number: IssueNumberSchema.optional(),
+        linear_id: LinearIdSchema.optional(),
+    })
+    .refine(hasExactlyOneIdentity, IDENTITY_MESSAGE)
 export type SpecPointer = z.infer<typeof SpecPointerSchema>
 
 /**
@@ -69,7 +86,8 @@ export const SpecTasksSchema = z.array(SpecTaskSchema).min(1)
 export const SpecManifestSchema = z
     .object({
         spec_id: z.string().min(1),
-        issue_number: z.number().int().positive(),
+        issue_number: IssueNumberSchema.optional(),
+        linear_id: LinearIdSchema.optional(),
         slug: z.string().min(1),
         /** Repo identity, e.g. "owner/name" (sanitized to a path segment by the store). */
         repo: z.string().min(1),
@@ -78,6 +96,7 @@ export const SpecManifestSchema = z
         tasks: SpecTasksSchema,
     })
     .strict()
+    .refine(hasExactlyOneIdentity, IDENTITY_MESSAGE)
 
 export type SpecManifest = z.infer<typeof SpecManifestSchema>
 
@@ -101,11 +120,18 @@ export function parseSpecManifest(raw: unknown): SpecManifest {
  */
 export const PrdSchema = z
     .object({
-        issue_number: z.number(),
+        issue_number: z.number().optional(),
+        linear_id: LinearIdSchema.optional(),
         title: z.string(),
         body: z.string(),
         labels: z.array(z.string()),
         body_truncated: z.boolean(),
         body_bytes: z.number().int().optional(),
+        /** Discussion context only: never a source of gated requirements. Omitted when empty. */
+        comments: z.array(PrdCommentSchema).min(1).optional(),
+        /** Linear only: attachments referenced by the description or a comment. Omitted when empty. */
+        attachments: z.array(PrdAttachmentSchema).min(1).optional(),
     })
     .strict()
+    .refine(hasExactlyOneIdentity, IDENTITY_MESSAGE)
+export type Prd = z.infer<typeof PrdSchema>

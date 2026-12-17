@@ -1,6 +1,6 @@
 # Factory Plugin v2
 
-Factory converts a GitHub PRD into one integrated feature branch and one PR.
+Factory converts a GitHub or Linear PRD into one integrated feature branch and one PR.
 The canonical execution design is [docs/architecture/overview.md](docs/architecture/overview.md).
 Version 1 source is removed; it is preserved at the git tag `archive/v1-engine`.
 Existing v1 run artifacts are kept for diagnosis but cannot execute.

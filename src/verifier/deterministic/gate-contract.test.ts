@@ -1,3 +1,4 @@
+import {githubRef, linearRef} from '../../spec/prd-ref.js'
 import {mkdtemp, mkdir, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -382,10 +383,20 @@ describe('repository keys (Decision 18)', () => {
 
     it('prTitle: default template, a custom one, and one without <issue>', () => {
         const base = GateContractSchema.parse(validContract())
-        expect(prTitle(undefined, 'Export PDF', 7)).toBe('feat: Export PDF (#7)')
-        expect(prTitle({...base, prTitle: 'feat(#<issue>): <title>'}, 'Export PDF', 7)).toBe('feat(#7): Export PDF')
-        expect(prTitle({...base, prTitle: '<title>'}, 'Export PDF', 7)).toBe('Export PDF')
-        expect(prTitle(undefined, 'Use <issue> tags', 7)).toBe('feat: Use <issue> tags (#7)')
+        expect(prTitle(undefined, 'Export PDF', githubRef(7))).toBe('feat: Export PDF (#7)')
+        expect(prTitle({...base, prTitle: 'feat(#<issue>): <title>'}, 'Export PDF', githubRef(7))).toBe(
+            'feat(#7): Export PDF'
+        )
+        expect(prTitle({...base, prTitle: '<title>'}, 'Export PDF', githubRef(7))).toBe('Export PDF')
+        expect(prTitle(undefined, 'Use <issue> tags', githubRef(7))).toBe('feat: Use <issue> tags (#7)')
+    })
+
+    it('prTitle: a Linear PRD gets the id without "#"; a custom template is applied unchanged', () => {
+        const base = GateContractSchema.parse(validContract())
+        expect(prTitle(undefined, 'Export PDF', linearRef('com-7'))).toBe('feat: Export PDF (COM-7)')
+        expect(prTitle({...base, prTitle: 'feat(#<issue>): <title>'}, 'Export PDF', linearRef('COM-7'))).toBe(
+            'feat(#COM-7): Export PDF'
+        )
     })
 
     it('e2eSuite: Playwright under e2e/ by default; the contracted command and dir otherwise', () => {

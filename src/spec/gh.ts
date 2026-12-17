@@ -17,20 +17,11 @@ import type {ExecResult} from '../shared/exec.js'
 import {parseJson} from '../shared/json.js'
 import {createLogger} from '../shared/logging.js'
 import {SPEC_DEFAULTS} from '../config/index.js'
+import type {Prd} from './schema.js'
 
 const log = createLogger('spec:gh')
 
-/** A parsed PRD issue. */
-export interface Prd {
-    issue_number: number
-    title: string
-    body: string
-    labels: string[]
-    /** True iff the body was clipped to the byte cap. */
-    body_truncated: boolean
-    /** The unclipped body size in UTF-8 bytes; present only when clipped. */
-    body_bytes?: number | undefined
-}
+export type {Prd}
 
 /** The injectable PRD-fetch boundary. */
 export interface GhClient {
@@ -64,6 +55,7 @@ interface GhIssueJson {
     title?: unknown
     body?: unknown
     labels?: unknown
+    comments?: unknown
 }
 
 const AUTH_HINT = /not logged|gh auth login|authentication|HTTP 401|requires authentication/i
@@ -87,7 +79,7 @@ export class RealGhClient implements GhClient {
             throw new Error(`fetchPrd: issue number must be a positive integer, got ${issueNumber}`)
         }
 
-        const args = ['issue', 'view', String(issueNumber), '--json', 'number,title,body,labels']
+        const args = ['issue', 'view', String(issueNumber), '--json', 'number,title,body,labels,comments']
         if (opts.repo != null && opts.repo.length > 0) {
             args.push('--repo', opts.repo)
         }
@@ -125,7 +117,7 @@ export class RealGhClient implements GhClient {
         }
 
         const rawBody = typeof parsed.body === 'string' ? parsed.body : ''
-        const {body, body_truncated} = this.capBody(rawBody)
+        const {body, body_truncated} = capBody(rawBody, this.bodyMaxBytes)
         const bodyBytes = Buffer.byteLength(rawBody, 'utf8')
         if (body_truncated) {
             log.warn(`PRD body for issue #${issueNumber} exceeded ${this.bodyMaxBytes} bytes; truncated`)
@@ -143,6 +135,8 @@ export class RealGhClient implements GhClient {
                   .filter((l): l is string => l !== null)
             : []
 
+        const comments = parseComments(parsed.comments)
+
         return {
             issue_number: issueNumber,
             title,
@@ -150,18 +144,45 @@ export class RealGhClient implements GhClient {
             labels,
             body_truncated,
             ...(body_truncated ? {body_bytes: bodyBytes} : {}),
+            ...(comments.length > 0 ? {comments} : {}),
         }
     }
+}
 
-    /** Cap the body to `bodyMaxBytes` on a UTF-8 byte boundary. */
-    private capBody(body: string): {body: string; body_truncated: boolean} {
-        const buf = Buffer.from(body, 'utf8')
-        if (buf.length <= this.bodyMaxBytes) {
-            return {body, body_truncated: false}
-        }
-        // Slice on a byte boundary, then decode tolerantly (a clipped multibyte char
-        // is dropped by toString rather than producing a replacement run mid-stream).
-        const clipped = buf.subarray(0, this.bodyMaxBytes).toString('utf8')
-        return {body: clipped, body_truncated: true}
+/** Cap the body to `maxBytes` on a UTF-8 byte boundary. */
+export function capBody(body: string, maxBytes: number): {body: string; body_truncated: boolean} {
+    const buf = Buffer.from(body, 'utf8')
+    if (buf.length <= maxBytes) {
+        return {body, body_truncated: false}
     }
+    // Slice on a byte boundary, then decode tolerantly (a clipped multibyte char
+    // is dropped by toString rather than producing a replacement run mid-stream).
+    return {body: buf.subarray(0, maxBytes).toString('utf8'), body_truncated: true}
+}
+
+/** `gh` returns every comment (it pages internally). */
+function parseComments(raw: unknown): NonNullable<Prd['comments']> {
+    if (!Array.isArray(raw)) {
+        return []
+    }
+    return sortComments(
+        raw.map((c: unknown) => {
+            const o: Record<string, unknown> = c !== null && typeof c === 'object' ? (c as Record<string, unknown>) : {}
+            const author =
+                o.author !== null && typeof o.author === 'object' ? (o.author as {login?: unknown}).login : undefined
+            return {
+                author: typeof author === 'string' ? author : 'unknown',
+                created_at: typeof o.createdAt === 'string' ? o.createdAt : '',
+                body: typeof o.body === 'string' ? o.body : '',
+            }
+        })
+    )
+}
+
+/** Order by creation time, source order breaking ties. */
+export function sortComments<T extends {created_at: string}>(comments: readonly T[]): T[] {
+    return comments
+        .map((c, index) => ({c, index}))
+        .sort((x, y) => x.c.created_at.localeCompare(y.c.created_at) || x.index - y.index)
+        .map(({c}) => c)
 }

@@ -27,7 +27,7 @@ of another version cannot be read; `state --list` skips it with a warning.
 | Field                                             | Meaning                                                                                                                             |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `version`, `run_id`, `repo`, `root`               | Schema version 2, run id, `owner/name`, repository root.                                                                            |
-| `branch`, `worktree`                              | Feature branch `factory/<issue>-<id>` and its worktree `.claude/worktrees/feature-<id>`.                                            |
+| `branch`, `worktree`                              | Feature branch `factory/<prd-key>-<id>` and its worktree `.claude/worktrees/feature-<id>`.                                          |
 | `base_branch`, `remote`                           | Resolved base branch and remote (`origin`).                                                                                         |
 | `ship_mode`                                       | `live`, `no-ship` or `local`.                                                                                                       |
 | `debug`, `e2e`, `ignore_quota`                    | Creation flags; `resume --ignore-quota` also sets `ignore_quota`.                                                                   |
@@ -54,6 +54,26 @@ of another version cannot be read; `state --list` skips it with a warning.
 | `delivery`                                        | `pr_number`, `head_sha`, `url`, `outcome` (`merged`, `no-change`, `review`).                                                        |
 | `audit`                                           | Append-only events: `at`, `event`, `stage`, `head_sha`, `details`.                                                                  |
 
+`<prd-key>` is the GitHub issue number (`123`) or the Linear id (`COM-123`); stored
+spec ids have the form `<prd-key>-<slug>`.
+
+## PRD snapshot
+
+`spec.prd` freezes the PRD the spec was generated from (`PrdSchema`,
+`src/spec/schema.ts`). Its digest is compared with the live PRD at `run create`.
+
+| Field                          | Meaning                                                                                                                                                   |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `issue_number` \| `linear_id`  | Exactly one: a GitHub issue number, or a Linear id matching `TEAM-123` (upper case).                                                                      |
+| `title`, `labels`              | Issue title and label names (Linear labels sorted).                                                                                                       |
+| `body`                         | The description, capped at `spec.prdBodyMaxBytes`; the only source of requirements.                                                                       |
+| `body_truncated`, `body_bytes` | Whether the description was clipped, and its unclipped UTF-8 size (present only when clipped).                                                            |
+| `comments`                     | Optional, both sources: `{author, created_at, body}[]` ordered by `created_at`. Context, not requirements. Omitted when empty.                            |
+| `attachments`                  | Optional, Linear only: `{ref, title, content?}[]`, each referenced by the description or a comment; non-text ones carry no `content`. Omitted when empty. |
+
+Optional fields are omitted rather than empty, so a PRD without comments or
+attachments has the same digest as before they existed.
+
 ## Stages
 
 `prepare`, `tests`, `implement`, `task-check`, `task-review`, `slice-check`,
@@ -62,15 +82,15 @@ of another version cannot be read; `state --list` skips it with a warning.
 
 ## Statuses and stop reasons
 
-| Status             | Terminal | Meaning                                                                               |
-| ------------------ | -------- | ------------------------------------------------------------------------------------- |
-| `running`          | no       | Advancing.                                                                            |
-| `waiting`          | no       | Waiting on quota (never in `deliver`) or a transient failure; `next-action` rechecks. |
-| `awaiting-merge`   | no       | PR open; waiting for required checks and merge.                                       |
-| `parked`           | no       | Stopped until `factory resume`.                                                       |
-| `ready-for-review` | yes      | No-ship, debug or `main`-based live delivery finished.                                |
-| `completed`        | yes      | Merge observed (PRD issue closed), or verified no-change.                             |
-| `cancelled`        | yes      | Cancelled; branch and work preserved.                                                 |
+| Status             | Terminal | Meaning                                                                                    |
+| ------------------ | -------- | ------------------------------------------------------------------------------------------ |
+| `running`          | no       | Advancing.                                                                                 |
+| `waiting`          | no       | Waiting on quota (never in `deliver`) or a transient failure; `next-action` rechecks.      |
+| `awaiting-merge`   | no       | PR open; waiting for required checks and merge.                                            |
+| `parked`           | no       | Stopped until `factory resume`.                                                            |
+| `ready-for-review` | yes      | No-ship, debug or `main`-based live delivery finished.                                     |
+| `completed`        | yes      | Merge observed (GitHub PRD closed, or Linear write-back requested), or verified no-change. |
+| `cancelled`        | yes      | Cancelled; branch and work preserved.                                                      |
 
 `stop_reason.kind` is one of `operator`, `quota`, `ci`, `environment`, `producer`,
 `spec`, `context`, `authorization`.

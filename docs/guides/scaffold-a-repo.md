@@ -136,7 +136,8 @@ This is idempotent. It:
   rulesets together, and warns when administrators can bypass the checks.
 
 Scaffold does not create any other branch. Each run creates its own feature branch
-`factory/<issue>-<run-id>` from the base branch at `run create`.
+`factory/<prd-key>-<run-id>` (the issue number or Linear id) from the base branch
+at `run create`.
 
 It prints a `ScaffoldReport`: `files_created`, `files_present`, `files_updated`
 (outdated managed files auto-refreshed while their bytes match the hash in the

@@ -13,8 +13,8 @@
  * no real LLM spawn.
  */
 import {z} from 'zod'
-import type {Prd} from './gh.js'
-import {SpecTasksSchema, type SpecTask} from './schema.js'
+import {identityOf, prdRefOf} from './prd-ref.js'
+import {SpecTasksSchema, type Prd, type SpecTask} from './schema.js'
 import type {ReviewVerdict} from './review.js'
 
 /** Decision-21 apex pin — invariant by construction, deliberately NOT config. */
@@ -27,13 +27,28 @@ const SPEC_REVIEWER_AGENT_TYPE = 'spec-reviewer'
 /** The two spec-agent roles. */
 export type SpecAgentRole = 'spec-generator' | 'spec-reviewer'
 
+type PrdIdentityFields = {issue_number: number} | {linear_id: string}
+
+/** Comments and attachments clarify the PRD; they are never requirements (those come from `body` only). */
+type PrdDiscussion = Pick<Prd, 'comments' | 'attachments'>
+
+function prdIdentity(prd: Prd): PrdIdentityFields {
+    return identityOf(prdRefOf(prd))
+}
+
+function prdDiscussion(prd: Prd): PrdDiscussion {
+    return {
+        ...(prd.comments !== undefined ? {comments: prd.comments} : {}),
+        ...(prd.attachments !== undefined ? {attachments: prd.attachments} : {}),
+    }
+}
+
 /** PRD context every generator spawn carries (fresh generate AND revise). */
-export interface GenerateContext {
-    issue_number: number
+export type GenerateContext = PrdIdentityFields & {
     title: string
     body: string
     labels: string[]
-}
+} & PrdDiscussion
 
 /**
  * Revise-round context: the PRD fields PLUS the prior spec + blockers the
@@ -42,19 +57,18 @@ export interface GenerateContext {
  * point: it closes the regression where a PRD-only re-spawn re-authored the spec
  * from scratch and dropped previously-satisfied requirements.
  */
-export interface ReviseContext extends GenerateContext {
+export type ReviseContext = GenerateContext & {
     prior_spec_md: string
     prior_tasks: SpecTask[]
     review_feedback: readonly string[]
 }
 
 /** Reviewer spawn context: the PRD + the generated spec under review. */
-export interface ReviewContext {
-    issue_number: number
+export type ReviewContext = PrdIdentityFields & {
     prd_body: string
     spec_md: string
     tasks: SpecTask[]
-}
+} & PrdDiscussion
 
 /**
  * A spawn spec the runner consumes to launch the agent. `model` and
@@ -132,10 +146,11 @@ export function buildGenerateSpawn(prd: Prd): SpecSpawnSpec<GenerateContext> {
         model: APEX_MODEL,
         effort: APEX_EFFORT,
         context: {
-            issue_number: prd.issue_number,
+            ...prdIdentity(prd),
             title: prd.title,
             body: prd.body,
             labels: prd.labels,
+            ...prdDiscussion(prd),
         },
     }
 }
@@ -173,10 +188,11 @@ export function buildReviewSpawn(prd: Prd, generated: GenerateResult): SpecSpawn
         model: APEX_MODEL,
         effort: APEX_EFFORT,
         context: {
-            issue_number: prd.issue_number,
+            ...prdIdentity(prd),
             prd_body: prd.body,
             spec_md: generated.specMd,
             tasks: generated.tasks,
+            ...prdDiscussion(prd),
         },
     }
 }
